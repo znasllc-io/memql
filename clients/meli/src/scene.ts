@@ -23,6 +23,7 @@ export const summary = (v: unknown): string =>
         : String(v);
 export interface Tool {
   subject?: string;
+  label?: string;
   collection?: string;
   name: string;
   app: string;
@@ -50,6 +51,11 @@ export function toolsOf(manual: unknown): Tool[] {
     const app = String(meta.app || tag("app") || ""),
       kind = String(meta.kind || tag("kind") || "");
     if (!app || !kind || kind === "builtin") return [];
+    const label = [meta.label, t.title].find(
+      (value): value is string => typeof value === "string" &&
+        value.trim().length > 0 && value.trim().length <= 256 &&
+        value.trim() !== t.name && !/[\u0000-\u001f\u007f]/.test(value),
+    );
     const inputs = record(t.inputs) ? t.inputs : {},
       properties = record(inputs.properties) ? inputs.properties : {};
     const namespace =
@@ -59,6 +65,7 @@ export function toolsOf(manual: unknown): Tool[] {
     return [
       {
         name: t.name,
+        ...(label ? { label: label.trim() } : {}),
         ...(namespace ? { subject: namespace.split("/")[0] } : {}),
         app,
         kind,

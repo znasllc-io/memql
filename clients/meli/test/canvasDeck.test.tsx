@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Canvas, type CanvasView } from "../src/Canvas";
 import type { ChoiceDeck } from "../src/choiceDeck";
+import { JourneyRail, singleStop } from "../src/journeyRail";
 import type { Frame } from "../src/graphics.js";
 
 const gpu = vi.hoisted(() => ({
@@ -74,7 +75,6 @@ function Surface({
   const [start, selectStart] = useState(0);
   const view: CanvasView = {
     key: "apps",
-    headingLayout: "overview",
     heading: "Apps",
     subtitle: "Choose an app.",
     actions: [{ label: "Search", invoke: vi.fn() }],
@@ -193,7 +193,7 @@ it("fits a section caption and full setting target above the footer on a landsca
   vi.stubGlobal("innerHeight", 375);
   const deck = makeDeck(1);
   render(<Canvas view={{
-    key: "settings", headingLayout: "overview", heading: "Settings",
+    key: "settings", heading: "Settings",
     subtitle: "Choose an appearance for this device.", ask: vi.fn(),
     actions: [{ label: "Search", invoke: vi.fn() }],
     hiveHome: { label: "Your Hive", invoke: vi.fn() },
@@ -215,20 +215,31 @@ it("fits a section caption and full setting target above the footer on a landsca
   expect(marker.y + marker.h / 2).toBeCloseTo(body.y + body.h / 2);
 });
 
-it("places a generated result's return action on the shelf and its context under the title", () => {
-  const back = vi.fn();
-  render(<Canvas view={{
-    key: "result", heading: "List signals", headingLayout: "overview", trail: "Fleet",
-    subtitle: "8 records", back: { label: "Back to previous view", invoke: back },
+it("returns from a generated result through the same rail as its originating work", () => {
+  const journey = new JourneyRail();
+  const work = {}, result = {}, go = vi.fn();
+  journey.forVisit([work], 0, go, vi.fn()).bind(singleStop("New work"), "New work");
+  journey.push(work, result, { type: "settings" });
+  const ui = render(<Canvas view={{
+    key: "result", heading: "List signals", trail: "Fleet", subtitle: "8 records",
+    journeyRail: journey.forVisit([work, result], 1, go, vi.fn()),
     hiveHome: { label: "Your Hive", invoke: vi.fn() },
     deck: { ...makeDeck(1), start: 0, selectStart: vi.fn() },
   }} />);
   expect(screen.getByRole("status").textContent).toContain("Fleet · 8 records");
-  const shelf = screen.getByRole("toolbar", { name: "Work actions" });
-  const returnAction = within(shelf).getByRole("button", { name: "Back to previous view" });
-  expect(screen.getAllByRole("button", { name: "Back to previous view" })).toHaveLength(1);
-  fireEvent.click(returnAction);
-  expect(back).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: /back to previous view/i })).toBeNull();
+  const center = rect(current());
+  fireEvent.click(card("Go to group 1 of 2"));
+  expect(go).toHaveBeenCalledWith(0);
+  journey.leave(result, work, -1);
+  ui.rerender(<Canvas view={{
+    key: "work", heading: "New work", journeyRail: journey.forVisit([work, result], 0, go, vi.fn()),
+    ask: vi.fn(), entries: [],
+  }} />);
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 2");
+  expect(rect(current())).toEqual(center);
+  fireEvent.click(card("Go to group 2 of 2"));
+  expect(go).toHaveBeenCalledWith(1);
 });
 
 it("clips the body to the space between its header and composer when a software keyboard reduces height", () => {
@@ -292,7 +303,6 @@ it("appends a filtered group, restores a specific previous page, and keeps the l
         view={{
           key: "search",
           heading: "Directory",
-          headingLayout: "overview",
           deck,
           ask: vi.fn(),
           actions: [
@@ -362,7 +372,7 @@ it("announces the visible revision step and keeps its previous-group target avai
   const prior = vi.fn();
   const progress = { id: "second", message: "Saving your Settings layout", state: "loading" as const };
   render(<Canvas view={{
-    key: "settings", heading: "Settings", subtitle: "Workspace preferences", headingLayout: "overview", ask: vi.fn(),
+    key: "settings", heading: "Settings", subtitle: "Workspace preferences", ask: vi.fn(),
     deck: {
       ...makeDeck(0), start: 0, selectStart: vi.fn(), controls: [], noun: "Settings", progress, progressTotal: 4,
       trail: { authorityKey: "owner", active: 1, groups: [
@@ -431,7 +441,7 @@ it("uses one tab stop and keyboard selection within a segmented setting, leaving
   function Options() {
     const [choice, choose] = useState(0);
     return <Canvas view={{
-      key: "settings", heading: "Settings", headingLayout: "overview",
+      key: "settings", heading: "Settings",
       deck: {
         noun: "Settings", start: 0, selectStart: vi.fn(), controls: [],
         choices: { layout: "segmented", items: [

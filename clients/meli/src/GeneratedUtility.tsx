@@ -30,6 +30,8 @@ import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 export interface UtilityItem {
   id: string;
   data: Data;
+  /** Current editable input, painted locally and kept outside scene metadata. */
+  inputValue?: string;
   open?: (origin?: DeckAnchor) => void;
   selected?: boolean;
   icon?: WorkChoice["icon"];
@@ -46,6 +48,7 @@ export interface UtilityPagination extends PageRequest {
   sourceKey?: string;
   selectStart: (start: number, request?: PageRequest) => void;
   noun: string;
+  viewLabel?: string;
   register?: (step: DirectoryPageStep | null) => void;
 }
 export interface UtilityControls {
@@ -193,7 +196,7 @@ export function GeneratedUtility({
         deck: paged,
         controls: hasControls,
         segmented,
-        viewLabel: pagination?.noun ?? scope,
+        viewLabel: pagination?.viewLabel ?? pagination?.noun ?? scope,
       },
       historyOwner:
         pagination?.trail?.groups[pagination.trail.active]?.id ??
@@ -263,7 +266,7 @@ export function GeneratedUtility({
   } | null>(null);
   const diagramPart = scene?.parts?.find((p) => p.type === "diagram");
   const graph = diagramPart
-    ? relationship(model, diagramPart.fields, grouped)
+    ? relationship(model, diagramPart.fields, grouped, sectionField)
     : null;
   const branch =
     graph && focus?.scope === scope && graph.field === focus.field
@@ -425,7 +428,7 @@ export function GeneratedUtility({
       if (row && (!chosen || chosen.has(row))) records.push(row);
     }
     const ordered = grouped
-      ? groupRows(records, grouped).flatMap((g) =>
+      ? groupRows(records, grouped, grouped === sectionField).flatMap((g) =>
           g.records.map((row) => ({ row, label: g.label })),
         )
       : records.map((row) => ({ row, label: "" }));
@@ -469,7 +472,7 @@ export function GeneratedUtility({
           detail:
             part?.type === "segmented" && typeof row.description === "string"
               ? row.description
-              : detail || undefined,
+              : [item.inputValue, detail].filter(Boolean).join(" · ") || undefined,
           ...(part?.type === "segmented" && item.selected !== undefined
             ? { exclusiveGroup, icon: item.icon }
             : {}),
@@ -626,7 +629,6 @@ export function GeneratedUtility({
     <Canvas
       view={{
         ...view,
-        headingLayout: "overview",
         key: receiptId ? "utility/" + scope + "/" + receiptId : view.key,
         ...(deck
           ? { deck: visual.withHistory(deck), receipt: undefined, entries: [] }

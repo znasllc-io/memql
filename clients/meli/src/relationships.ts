@@ -62,7 +62,7 @@ export function membershipKey(model: Content, keys: string[]) {
     groupable(model, k),
   );
 }
-export function groupRows(rows: Data[], field: string): Branch[] {
+export function groupRows(rows: Data[], field: string, preserveOrder = false): Branch[] {
   const groups = new Map<string, Branch>();
   for (const row of rows) {
     const names = values(row[field]);
@@ -77,7 +77,9 @@ export function groupRows(rows: Data[], field: string): Branch[] {
       if (label && group.samples.length < 2) group.samples.push(label);
     }
   }
-  return [...groups.values()].sort(
+  const branches = [...groups.values()];
+  if (preserveOrder) return branches;
+  return branches.sort(
     (a, b) =>
       b.records.length - a.records.length || a.label.localeCompare(b.label),
   );
@@ -86,12 +88,13 @@ export function relationship(
   model: Content,
   keys: string[],
   groupBy?: string,
+  sectionField?: string,
 ): Relationship | null {
   if (!model.rows.length) return null;
   const field =
     groupBy && groupable(model, groupBy) ? groupBy : membershipKey(model, keys);
   if (field) {
-    const branches = groupRows(model.rows, field);
+    const branches = groupRows(model.rows, field, field === sectionField);
     if (model.relation || groupBy || branches.length > 1)
       return { label: model.relation?.label ?? "", field, branches };
   }

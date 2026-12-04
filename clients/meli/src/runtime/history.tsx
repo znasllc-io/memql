@@ -1370,7 +1370,6 @@ const PeriodData = memo(function PeriodData({
         !calendar && leaves && (!!page.cursor || planned.length > 6)
           ? { count: total, entry: entryAt, reveal }
           : undefined,
-      back: undefined,
       trail: undefined,
       hiveHome: undefined,
       hiveDepth: {

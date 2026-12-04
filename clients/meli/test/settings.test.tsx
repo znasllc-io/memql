@@ -1,12 +1,13 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { directorySearch } from "../src/catalog";
 import { AppPicker } from "../src/AppPicker";
 import { Settings, workspaceDestinations } from "../src/Settings";
 import type { GeneratedUtility } from "../src/GeneratedUtility";
-import { useAppearance } from "../src/appearance";
+import { useAppearance, useInheritedAppearance } from "../src/appearance";
 import { Journey, type Place } from "../src/navigation";
+import { singleStop } from "../src/journeyRail";
 import type { CanvasView } from "../src/Canvas";
 
 let visual: ComponentProps<typeof GeneratedUtility>;
@@ -28,7 +29,6 @@ const action = (label: string) =>
 const view = (): CanvasView => ({
   key: "utility",
   heading: "",
-  back: { label: "Back", invoke: vi.fn() },
   position: {},
 });
 
@@ -59,7 +59,6 @@ it("previews appearance without writing, saves explicitly, and restores the curr
     </>
   );
   const { rerender, getByText } = render(canvas());
-  expect(visual.view.back).toBeUndefined();
   expect(option("workspace")).toBeUndefined();
   expect(option("dark")?.selected).toBe(true);
   expect(action("Save").disabled).toBe(true);
@@ -123,7 +122,6 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
     />
   );
   const { rerender } = render(picker(apps, ["ask", "fleet"]));
-  expect(visual.view.back).toBeUndefined();
   expect(action("Save").disabled).toBe(true);
   act(() => option("fleet")!.open!());
   expect(save).not.toHaveBeenCalled();
@@ -317,7 +315,7 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
     description: "List your external connections.", input: {}, output: {} };
   const command = { ...query, kind: "mutation", name: "disconnectExternalConnection" };
   const unrelated = { ...query, app: "other", name: "privateOperation" };
-  const ui = (allowed: boolean, tools = [query, command, unrelated]) => {
+  const ui = (allowed: boolean, tools = [command, query, unrelated]) => {
     const search = directorySearch(place, (next) => {
       expect(journey.replace(place, next, true)).toBe(true);
       place = next as typeof place;
@@ -332,14 +330,17 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   mounted.rerender(ui(true));
   expect(journey.entries).toHaveLength(1);
   expect(visual.pagination!.trail!.groups[1]!.after).toEqual({ group: "search-0/layout-1", start: 2 });
-  expect(visual.view.back).toBeUndefined();
-  expect(visual.items.map((i) => i.id)).toEqual([command.name, query.name]);
+  expect(visual.controls).toBeUndefined();
+  expect(visual.items.map((i) => i.id)).toEqual([query.name, command.name]);
   expect(option(query.name)!.data.category).toBe("Read from cluster");
   expect(option(command.name)!.data.category).toBe("Plan with agent");
   expect(visual.view.appearance!.night).toBe(true);
   expect(localStorage.getItem("contour.appearance")).toBeNull();
+  act(() => option(query.name)!.open!());
   act(() => option(command.name)!.open!());
-  expect(select).toHaveBeenCalledWith(command);
+  expect(select.mock.calls).toEqual([[query], [command]]);
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(base.position?.appearanceDraft).toBe("dark");
   act(() => visual.view.actions!.find((action) => action.label === "Start work here")!.invoke());
   expect(startWork).toHaveBeenCalledOnce();
   const authority = visual.pagination!.trail!.authorityKey;
@@ -351,6 +352,7 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   act(() => visual.view.command!.submit("external"));
   mounted.rerender(ui(true, [query]));
   expect(visual.pagination!.trail!.active).toBe(2);
+  expect(Object.keys(visual.controls!)).toEqual(["clearFilter"]);
   expect(visual.items.map((i) => i.id)).toEqual([query.name]);
   act(() => action("Clear filter").invoke());
   mounted.rerender(ui(true, [query]));
@@ -360,4 +362,54 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   expect(visual.items.map((i) => i.id)).toEqual(["system", "light", "dark"]);
   expect(option("dark")!.selected).toBe(true);
   expect(startWork).toHaveBeenCalledOnce();
+});
+
+it("previews a staged theme throughout a Settings drill and returns the theme control to the saved preference after leaving it", () => {
+  vi.stubGlobal("matchMedia", () => new EventTarget());
+  localStorage.setItem("contour.appearance", "light");
+  const journey = new Journey({ type: "settings" });
+  const owner = journey.positions[0]!;
+  owner.appearanceDraft = "dark";
+  journey.push({ type: "operation", app: "settings", tool: "externalConnectionsMine" });
+  const { result, rerender } = renderHook(() => useInheritedAppearance(journey.settingsAppearanceOwner));
+  expect(result.current?.night).toBe(true);
+  journey.push({ type: "result", app: "settings", tool: "externalConnectionsMine", label: "Connection",
+    schema: {}, data: {}, path: "root/record" });
+  rerender();
+  act(() => result.current!.toggle());
+  expect(result.current?.night).toBe(false);
+  expect(owner.appearanceDraft).toBe("light");
+  act(() => result.current!.toggle());
+  expect(owner.appearanceDraft).toBe("dark");
+  expect(localStorage.getItem("contour.appearance")).toBe("light");
+  journey.push({ type: "apps" });
+  journey.push({ type: "operation", app: "settings", tool: "externalConnectionsMine" });
+  rerender();
+  expect(result.current).toBeUndefined();
+  journey.at(1);
+  rerender();
+  expect(result.current?.night).toBe(true);
+  journey.at(0);
+  expect(journey.settingsAppearanceOwner).toBe(owner);
+});
+
+it("recovers the originating preview when an archived Workspace operation is revisited from Apps", () => {
+  const journey = new Journey({ type: "settings" });
+  const owner = journey.positions[0]!;
+  owner.appearanceDraft = "dark";
+  const bind = (label: string) => journey.rail.forVisit(journey.positions, journey.index,
+    (step) => journey.at(step), (place, id) => journey.push(place, id)).bind(singleStop(label), label);
+  bind("Settings");
+  journey.push({ type: "operation", app: "settings", tool: "externalConnectionsMine" });
+  bind("Your connections");
+  journey.at(0);
+  bind("Settings");
+  journey.push({ type: "apps" });
+  const rail = bind("Apps");
+  expect(journey.settingsAppearanceOwner).toBeUndefined();
+  const connection = Array.from({ length: rail.count }, (_, i) => rail.at(i))
+    .find((stop) => stop.description === "Your connections")!;
+  connection.open();
+  expect(journey.entries[journey.index - 1]?.type).toBe("apps");
+  expect(journey.settingsAppearanceOwner).toBe(owner);
 });

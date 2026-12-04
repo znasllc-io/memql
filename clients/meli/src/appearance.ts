@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useReducer, useSyncExternalStore } from "react";
 
 export type Appearance = "system" | "light" | "dark";
 const storageKey = "contour.appearance";
@@ -53,5 +53,19 @@ export function useAppearance(preview?: Appearance): {
   return {
     preference: value === "light" || value === "dark" ? value : "system",
     night: value === "dark" || value === "system-dark",
+  };
+}
+
+// A Settings drill-in previews and updates the originating form's draft.
+export function useInheritedAppearance(owner?: { appearanceDraft?: Appearance }) {
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const { night } = useAppearance(owner?.appearanceDraft);
+  if (!owner) return undefined;
+  return {
+    night,
+    toggle() {
+      owner.appearanceDraft = night ? "light" : "dark";
+      refresh();
+    },
   };
 }

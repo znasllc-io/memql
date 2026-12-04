@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   buildCatalog,
   directorySearch,
+  operationLabel,
   operationPurpose,
 } from "../src/catalog";
 import { Journey, type Place } from "../src/navigation";
@@ -74,6 +75,36 @@ describe("browsing an authorized Meli catalog", () => {
     expect(JSON.stringify(detail)).not.toContain("SeedMaterializer");
     expect(operationPurpose(tools[1]!)).toBe("Returns all cluster node rows.");
     expect(operationPurpose(tools[7]!)).toBe("Create a new AI agent template.");
+  });
+  it("displays and searches authored operation labels while dispatching their stable tool IDs", () => {
+    const available = toolsOf({
+      tools: [
+        {
+          name: "externalConnectionsMine",
+          x_memql: { app: "settings", kind: "query", label: "Your external connections" },
+          description: "See the services connected to your account.",
+        },
+        {
+          name: "disconnectExternalConnection",
+          x_memql: { app: "settings", kind: "mutation", label: "disconnectExternalConnection" },
+          title: "Disconnect an external connection",
+        },
+        {
+          name: "savedViews",
+          x_memql: { app: "settings", kind: "query", label: "savedViews" },
+        },
+      ],
+    });
+    expect(available.map(operationLabel)).toEqual([
+      "Your external connections", "Disconnect an external connection", title("savedViews"),
+    ]);
+    const place = { type: "context" as const, app: "settings", search: "your external" };
+    const c = visit(place, available, new Map([["settings", "Settings"]]));
+    const choices = c.render().view.entries!.filter((entry) => entry.action);
+    expect(choices.map((entry) => entry.title)).toEqual(["Your external connections"]);
+    expect(choices[0]!.detail).toBe("See the services connected to your account. · Read from cluster");
+    choices[0]!.action!();
+    expect(c.selected).toHaveBeenCalledWith(expect.objectContaining({ name: "externalConnectionsMine" }));
   });
   it("appends only requested batches and restores earlier batches through the same semantic action", () => {
     const c = visit({ type: "context", app: "cluster", topic: "Cluster" });

@@ -34,7 +34,8 @@ import {
 } from "./runtime/client";
 import { GoalPlanReview, isGoalExecutionApproval } from "./runtime/Review";
 import { AskQuestion } from "./runtime/Question";
-import { ConversationSession, type AskActivity } from "./runtime/conversation";
+import type { AskActivity } from "./runtime/conversation";
+import { WorkSessions } from "./runtime/workSessions";
 import { useVoice } from "./runtime/voice";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import { api } from "./data";
@@ -48,14 +49,13 @@ import {
   readCommand,
 } from "./collection";
 import {
-  Receipt,
   sectionGroups,
   flattenGroups,
   type ReceiptGroup,
 } from "./receipt";
 import { contentOf, fieldsOf, rowLabel } from "./scene";
 import { Operation } from "./Operation";
-import { buildCatalog, directorySearch, type DirectoryPageStep } from "./catalog";
+import { buildCatalog, directorySearch, operationLabel, type DirectoryPageStep } from "./catalog";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
@@ -66,6 +66,7 @@ import {
   type Work,
 } from "./navigation";
 import { productName } from "./identity";
+import { useInheritedAppearance } from "./appearance";
 import { useStageInvestigations } from "./investigations";
 
 import "./style.css";
@@ -91,9 +92,8 @@ function Workspace() {
   const accessEpoch = scope.accessKey,
     connection = client.connection,
     request = useMemo(() => api(authSource), [authSource]);
-  const [session] = useState(() => new ConversationSession(client));
-  const state = useSyncExternalStore(session.subscribe, session.getSnapshot),
-    historyAllowed = scope.readable.includes("app:ask"),
+  const sessions = useMemo(() => new WorkSessions(client), [client]);
+  const historyAllowed = scope.readable.includes("app:ask"),
     workAllowed = historyAllowed || scope.readable.includes("app:nexus");
   const runs = useFeed("runs", workAllowed),
     approvals = useFeed("approvals", workAllowed),
@@ -116,6 +116,15 @@ function Workspace() {
   const [start] = useState<Place>(() => ({ type: "time", path: [] })),
     journey = useJourney(start),
     { place } = journey;
+  const inheritedAppearance = useInheritedAppearance(
+    place.type === "settings" ? undefined : journey.settingsAppearanceOwner,
+  );
+  const receiptId = sessions.key(place, journey.position);
+  const getReceipt = (key = receiptId) => sessions.receipt(key);
+  const session = place.type === "session"
+    ? sessions.open(receiptId)
+    : sessions.find(receiptId) ?? sessions.directory;
+  const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const inbox = useMemo(() => new NoticeInbox("meli.notices." + JSON.stringify([
     access.userId, access.role, [...(access.accountIds ?? [])].sort(), accessEpoch,
   ]), request), [access, accessEpoch, request]);
@@ -177,53 +186,23 @@ function Workspace() {
     current = useRef(place);
   current.current = place;
   const activeSubmission = useRef("");
-  const stores = useMemo(
-    () => new Map<string, Receipt>(),
-    [accessEpoch, request],
-  );
-  const receiptAliases = useRef(new Map<string, string>());
+  const initiatingVisit = useRef<Place | undefined>(undefined);
   const reader = useRef<ReadInput | null>(null);
-  const receiptId =
-    place.receiptId ??
-    (place.type === "session"
-      ? (receiptAliases.current.get(place.id ?? "") ??
-        place.id ??
-        "session/" + journey.index)
-      : "browse/" + journey.index);
-
-  function getReceipt(id = receiptId) {
-    let r = stores.get(id);
-    if (!r) {
-      r = new Receipt();
-      stores.set(id, r);
-    }
-    return r;
-  }
-  if (
-    place.type === "session" &&
-    state.selectedId &&
-    !state.loading &&
-    (!place.id || place.id === state.selectedId)
-  ) {
-    receiptAliases.current.set(state.selectedId, receiptId);
-    getReceipt().conversationId = state.selectedId;
-  }
   const allowedReads = new Set(
     manual.filter((t) => t.kind === "query").map((t) => t.app + "/" + t.name),
   );
-  for (const r of stores.values()) r.prune(allowedReads);
+  for (const r of sessions.receipts.values()) r.prune(allowedReads);
 
-  const newSessionIds = useRef(new WeakMap<object, string>()),
-    handled = useRef(new Set<string>());
+  const handled = useRef(new Set<string>());
   useEffect(() => {
     alive.current = true;
-    session.activate();
+    sessions.activate();
     return () => {
       alive.current = false;
       op.current?.abort();
-      session.dispose();
+      sessions.dispose();
     };
-  }, [session]);
+  }, [sessions]);
   useEffect(() => {
     if (!connection || !historyAllowed) return;
     return session.retainHistory();
@@ -265,25 +244,13 @@ function Workspace() {
     setReading(false);
     setNote("");
     if (place.type === "session") {
-      const id = place.id || newSessionIds.current.get(place);
-      if (id && id !== session.getSnapshot().selectedId)
-        void session.select(id);
-      else if (!id && place.run) {
-        session.newConversation();
-        void session.openWork(place.run);
+      const opened = session.getSnapshot();
+      if (!opened.selectedId && !opened.loading && !opened.busy) {
+        if (place.id) void session.select(place.id);
+        else if (place.run) void session.openWork(place.run);
       }
     }
   }, [place, session]);
-  useEffect(() => {
-    if (
-      place.type === "session" &&
-      !place.id &&
-      state.selectedId &&
-      !state.loading &&
-      !state.openingId
-    )
-      newSessionIds.current.set(place, state.selectedId);
-  }, [place, state.selectedId, state.loading, state.openingId]);
   const seenKey =
     "contour.events." + JSON.stringify([access?.userId, access?.accountIds]);
   const [seenAt, markSeen] = useState(() => {
@@ -353,7 +320,6 @@ function Workspace() {
       "context" | "draftSeed" | "focusComposer"
     > = {},
   ) {
-    session.newConversation();
     push({ type: "session", ...options });
   }
   const ledger = useMemo(
@@ -452,7 +418,6 @@ function Workspace() {
 
     const p = pipelineRows.find((p) => "pipeline/" + p.id === row.id);
     if (p) {
-      session.newConversation();
       push({
         type: "session",
         run: p.workRunId || undefined,
@@ -617,17 +582,19 @@ function Workspace() {
           ...(activeTurn?.goalId ? { goalId: activeTurn.goalId } : {}),
         });
     }
+    const target = sessions.open(receiptId);
+    let destination = place;
     if (place.type !== "session") {
       const linked = getReceipt().conversationId;
-      if (!linked) session.newConversation();
-      else if (linked !== state.selectedId) {
-        await session.select(linked);
-        if (session.getSnapshot().selectedId !== linked) return;
+      if (linked && linked !== target.getSnapshot().selectedId) {
+        await target.select(linked);
+        if (current.current !== place || target.getSnapshot().selectedId !== linked) return;
       }
-      push({ type: "session", id: linked, context, receiptId });
+      destination = { type: "session", id: linked, context, receiptId };
+      push(destination);
     }
     if (
-      !session.send(
+      !target.send(
         prompt,
         context ?? null,
         undefined,
@@ -637,7 +604,8 @@ function Workspace() {
     )
       setNote(new MeliFailure("The agent could not start this request."));
     else {
-      activeSubmission.current = session.getSnapshot().turns.at(-1)?.id ?? "";
+      activeSubmission.current = target.getSnapshot().turns.at(-1)?.id ?? "";
+      initiatingVisit.current = destination;
       setRoute(undefined);
     }
   }
@@ -678,7 +646,7 @@ function Workspace() {
         !abort.signal.aborted
       ) {
         const model = contentOf(result, tool.output);
-        const name = model.relation?.field ?? title(tool.name);
+        const name = model.relation?.field ?? operationLabel(tool);
         if (
           model.many &&
           (model.rows.length > 10 || getReceipt().sections.length > 0)
@@ -717,7 +685,7 @@ function Workspace() {
           tool: tool.name,
           data: proposal ? { scene: proposal, data: result } : result,
           schema: tool.output,
-          label: title(tool.name),
+          label: operationLabel(tool),
           path: "root",
         });
       }
@@ -743,11 +711,17 @@ function Workspace() {
     } else if (app) push({ type: "context", app });
   }
   useEffect(() => {
+    // Only the originating visit may follow a live agent action. A saved
+    // transcript still exposes its actions as buttons when the user returns.
+    if (initiatingVisit.current !== place) {
+      initiatingVisit.current = undefined;
+      return;
+    }
     if (
       place.type !== "session" ||
+      !activeTurn || activeTurn.id !== activeSubmission.current ||
       state.loading ||
       state.openingId ||
-      !activeTurn ||
       !manual.length
     )
       return;
@@ -758,8 +732,7 @@ function Workspace() {
         (item) =>
           item.kind === "action" &&
           ((item.navigate === true && appFor(item.app)) ||
-            (activeSubmission.current === activeTurn.id &&
-              item.phase === "completed" &&
+            (item.phase === "completed" &&
               manual.some((t) => t.kind === "query" && t.name === item.name))),
       );
     if (a && !handled.current.has(a.id)) {
@@ -797,6 +770,8 @@ function Workspace() {
     focusComposer:
       place.type === "session" && place.focusComposer && !state.turns.length,
     position: journey.position,
+    journeyRail: journey.rail,
+    appearance: inheritedAppearance,
     heading: "",
     activity:
       voice?.state.phase === "listening" || state.busy || reading
@@ -806,7 +781,7 @@ function Workspace() {
           : 0,
     trail: context
       ? (allApps.get(context) ?? title(context))
-      : "MemQL workspace",
+      : undefined,
     ask:
       historyAllowed || manual.some((t) => !!t.collection) ? input : undefined,
     locked: !connection || state.busy || state.loading || !!state.openingId,
@@ -820,17 +795,6 @@ function Workspace() {
     viewNotifications: notif,
     reportNotice,
     badge: newEvents,
-    back: journey.canGoBack
-      ? { label: "Back to previous view", invoke: journey.back }
-      : place.type === "time" && place.path.length
-        ? {
-            label: "Zoom out",
-            invoke: () => {
-              if (place.type === "time")
-                push({ type: "time", path: place.path.slice(0, -1) });
-            },
-          }
-        : undefined,
     menu: [
       ...(place.type === "session"
         ? fleetApps.map((app) => {
@@ -1038,10 +1002,8 @@ function Workspace() {
     );
   }
   if (place.type === "result") {
-    if (
-      !allApps.has(place.app) ||
-      !manual.some((t) => t.app === place.app && t.name === place.tool)
-    )
+    const tool = manual.find((t) => t.app === place.app && t.name === place.tool && t.kind === "query");
+    if (!allApps.has(place.app) || !tool)
       return (
         <Canvas
           view={{
@@ -1053,6 +1015,7 @@ function Workspace() {
       );
     return (
       <Result
+        catalogLabel={operationLabel(tool)}
         key={base.key}
         place={place}
         request={request}
@@ -1086,6 +1049,9 @@ function Workspace() {
         key={base.key}
         tool={tool}
         view={base}
+        request={request}
+        open={push}
+        authorityKey={JSON.stringify([scope.userId, accessEpoch])}
         submit={(args) => operate(tool, args)}
       />
     ) : (
@@ -1123,13 +1089,16 @@ function Workspace() {
             throw new InputHint("Wait for the current request to finish.");
           const id = await suggestionRequestId(s.id);
           if (current.current !== place || !alive.current) return;
-          session.newConversation();
+          const receiptId = "suggestion/" + s.id;
+          const target = sessions.open(receiptId);
           if (
-            !session.send(s.prompt, null, id, () => void suggestions.used(s.id))
+            !target.send(s.prompt, null, id, () => void suggestions.used(s.id))
           )
             throw Error("Meli could not start this work.");
           activeSubmission.current = id;
-          push({ type: "session", receiptId: "suggestion/" + s.id });
+          const destination: Place = { type: "session", receiptId };
+          initiatingVisit.current = destination;
+          push(destination);
         }}
       />
     );
@@ -1157,7 +1126,7 @@ function Workspace() {
         cancel={dismissUtility}
         save={(app) => {
           if (allApps.has(app))
-            journey.replace(place, { type: "context", app, receiptId });
+            push({ type: "context", app, receiptId });
         }}
       />
     );

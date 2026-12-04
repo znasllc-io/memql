@@ -31,6 +31,10 @@ export interface AppDirectory extends PageRequest {
 const batchSize = 6;
 const topicsPerMap = 4;
 
+export function operationLabel(tool: Tool) {
+  return tool.label ?? title(tool.name);
+}
+
 // Meli plans all writes through the harness. A name in the catalog describes
 // the task; the detail tells the operator whether opening it leads to a plan.
 export function operationMode(tool: Tool) {
@@ -381,12 +385,15 @@ export function buildCatalog(
       tools.filter((tool) => title(tool.subject ?? tool.app) === topic))
     : tools;
   const matches = matchChoices(
-    topicTools.map((tool) => ({
-      id: tool.name,
-      title: title(tool.name),
-      detail: operationMode(tool),
-      action: () => select(tool),
-    })),
+    topicTools.map((tool) => {
+      const purpose = tool.label && operationPurpose(tool);
+      return {
+        id: tool.name,
+        title: operationLabel(tool),
+        detail: purpose ? purpose + " · " + operationMode(tool) : operationMode(tool),
+        action: () => select(tool),
+      };
+    }),
   );
   const total = map ? groups.length : matches.length;
   const size = map ? topicsPerMap : batchSize;

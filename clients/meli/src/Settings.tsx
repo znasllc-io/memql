@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { setAppearance, useAppearance, type Appearance } from "./appearance";
 import type { CanvasView } from "./Canvas";
-import { operationMode, operationPurpose, type DirectoryPageStep, type DirectorySearch } from "./catalog";
-import { title, type Tool } from "./scene";
+import { operationLabel, operationMode, operationPurpose, type DirectoryPageStep, type DirectorySearch } from "./catalog";
+import { type Tool } from "./scene";
 import type { Request } from "./data";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 
@@ -117,18 +117,21 @@ export function Settings({
     });
   // Search a name first: “Dark” names one mode, even though the Light
   // description also mentions dark ink. Broader terms can match category or copy.
-  const tools = workspace?.tools.filter((tool) => tool.app === "settings") ?? [];
+  const tools = (workspace?.tools.filter((tool) => tool.app === "settings") ?? []).sort(
+    (a, b) => Number(b.kind === "query") - Number(a.kind === "query") ||
+      operationLabel(a).localeCompare(operationLabel(b)),
+  );
   const inWorkspace = !!workspace && search.destination === "workspace";
   const choices: UtilityItem[] = inWorkspace
     ? tools.map((tool) => ({
         id: tool.name,
         data: {
-          name: title(tool.name),
+          name: operationLabel(tool),
           description: operationPurpose(tool) ?? "",
           category: operationMode(tool),
         },
         open: () => workspace.select(tool),
-      })).sort((a, b) => a.data.name.localeCompare(b.data.name))
+      }))
     : items;
   const named = choices.filter((item) => search.matches(String(item.data.name)));
   const matches = named.length
@@ -144,7 +147,7 @@ export function Settings({
   const authorityKey = JSON.stringify([
     accessKey,
     items.map((item) => item.id),
-    tools.map((tool) => [tool.name, tool.kind, tool.subject, tool.collection, tool.description]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    tools.map((tool) => [tool.name, tool.kind, tool.subject, tool.collection, operationLabel(tool), tool.description]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   ]);
   const pagination = search.pagination;
   return (
@@ -165,7 +168,7 @@ export function Settings({
       schema={inWorkspace ? operationSchema : schema}
       request={request}
       receiptId={receiptId}
-      controls={{
+      controls={inWorkspace ? (search.clear ? { clearFilter: search.clear } : undefined) : {
         clearFilter: search.clear,
         save: {
           label: "Save",
@@ -187,7 +190,6 @@ export function Settings({
           (inWorkspace
             ? tools.length ? "Choose a workspace operation." : "No workspace operations available."
             : "Choose an appearance for this device."),
-        back: undefined,
         trail: undefined,
         appearance: {
           night: preview.night,

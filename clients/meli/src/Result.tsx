@@ -222,8 +222,10 @@ export function Result({
   request,
   view,
   open,
+  catalogLabel,
 }: {
   place: ResultPlace;
+  catalogLabel?: string;
   request: Request;
   view: CanvasView;
   open: (place: Place) => void;
@@ -238,7 +240,14 @@ export function Result({
       resetOn: place,
       reportNotice: view.reportNotice,
       position: view.position,
-      capabilities: { viewLabel: place.tool, deck: true, pagination: true },
+      historyPosition: view.position,
+      enabled: model.rows.length > 0,
+      capabilities: {
+        // A visible title can come from a record, including on a root result.
+        viewLabel: catalogLabel ?? place.tool,
+        deck: true,
+        pagination: true,
+      },
     },
   );
   const navigator = useRef(open);
@@ -285,14 +294,13 @@ export function Result({
       view={{
         ...view,
         heading: place.label,
-        headingLayout: "overview",
-        subtitle: model.many
+        subtitle: !model.rows.length ? "No records found." : model.many
           ? model.rows.length +
             (model.rows.length === 1 ? " record" : " records")
           : view.subtitle,
         trail: view.trail ?? title(place.app),
         deck: visual.withHistory(deck),
-        feedbackActions: visual.progress ? [] : visual.actions,
+        feedbackActions: !model.rows.length || visual.progress ? [] : visual.actions,
         command: visual.command,
         message: visual.message || view.message,
       }}

@@ -123,7 +123,6 @@ export function AppPicker({
       receiptId={receiptId}
       view={{
         ...view,
-        back: undefined,
         trail: undefined,
         subtitle: [
           selectedName

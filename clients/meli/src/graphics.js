@@ -70,7 +70,9 @@ color=vec4(ink,1.);}`,
     return texture;
   }
   let tex = atlas(), oldTex = null, oldBox, railFrom, paintedCursor, paintedDeck, turnAt = 0, direction = 0;
+  let entrySerial, entering = false;
   function finishTurn() {
+    entering = false;
     if (oldTex) gl.deleteTexture(oldTex);
     oldTex = null;
     oldBox = undefined;
@@ -245,9 +247,28 @@ void main(){
     if (changed && glyphs) {
       const deck = state.deck;
       const turn = !reduced.matches && turnDirection(paintedDeck, deck);
-      if (turn || (!reduced.matches && revealsRevision(paintedDeck, deck))) {
+      const entry = deck?.entry;
+      const arrived = entry && entry.serial !== entrySerial;
+      if (arrived) entrySerial = entry.serial;
+      if (arrived && !reduced.matches && now - entry.at < 550) {
+        finishTurn();
+        const source = entry.take();
+        const compatible = source && source.night === night && source.image.width === canvas.width && source.image.height === canvas.height;
+        oldTex = atlas();
+        if (compatible) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source.image);
+        } else {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+        }
+        oldBox = compatible ? source.box : deck.box;
+        railFrom = compatible ? source.cursor : (deck.rail?.active ?? 0) - entry.direction;
+        direction = entry.direction;
+        turnAt = now;
+        entering = true;
+      } else if (turn || (!reduced.matches && revealsRevision(paintedDeck, deck))) {
         // During a turn only, keep the last uploaded sheet on the GPU.
         // A quick second turn can reuse the oldest texture for the new page.
+        entering = false;
         const nextTex = oldTex ?? atlas();
         oldTex = tex;
         tex = nextTex;
@@ -255,7 +276,7 @@ void main(){
         oldBox = paintedDeck.box;
         railFrom = paintedCursor;
         direction = turn || 0;
-      } else if (!sameDeck(paintedDeck, deck) || deck?.suspended) finishTurn();
+      } else if (!deck || deck.suspended || (!entering && !sameDeck(paintedDeck, deck))) finishTurn();
       paintedDeck = deck;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);

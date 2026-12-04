@@ -18,6 +18,7 @@ import {
   type MonthGrid,
 } from "./calendar";
 import { useAppearance, setAppearance } from "./appearance";
+import { singleStop, type ViewRail, type RailStops } from "./journeyRail";
 import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
 import { createHiveLayoutCache, pickHiveAt } from "./hiveGeometry.js";
@@ -94,7 +95,7 @@ export interface CanvasView {
   key: string;
   position?: CanvasPosition;
   heading: string;
-  headingLayout?: "overview";
+
   wrapHeading?: boolean;
   activity?: number;
   subtitle?: string;
@@ -118,7 +119,7 @@ export interface CanvasView {
   actions?: Action[];
   secondaryActions?: Action[];
   menu?: Action[];
-  back?: Action;
+  journeyRail?: ViewRail;
   message?: MeliMessage;
   ask?: (text: string) => void;
   command?: {
@@ -274,7 +275,6 @@ function wrapped(
   return result;
 }
 const symbols: Record<string, string> = {
-  back: "M15 5l-7 7 7 7",
   theme: "M20 15a8 8 0 0 1-11-11 8.5 8.5 0 1 0 11 11Z",
   bell: "M4 17l2-3v-4a6 6 0 0 1 12 0v4l2 3ZM10 20h4",
   send: "M12 20V4M5 11l7-7 7 7",
@@ -305,17 +305,14 @@ export function Canvas({ view }: { view: CanvasView }) {
           : [entry];
       })
     : view.entries;
-  // Fitted views reserve the top line for the title. Their context belongs
-  // in the subtitle and their return action belongs on the action shelf.
-  const subtitle = view.deck && view.trail
-    ? [view.trail, view.subtitle].filter(Boolean).join(" · ")
-    : view.subtitle;
+  const context = view.trail && view.trail !== view.heading && view.trail !== view.subtitle
+    ? view.trail : undefined;
+  const subtitle = [context, view.subtitle].filter(Boolean).join(" · ");
   return (
       <CanvasSurface
         view={{
           ...view,
-          back: view.deck ? undefined : view.back,
-          trail: view.deck ? undefined : view.trail,
+          trail: undefined,
           entries: blocker?.errorId
             ? [{ title: "Error ID " + blocker.errorId }, ...(entries ?? [])]
             : entries,
@@ -323,7 +320,6 @@ export function Canvas({ view }: { view: CanvasView }) {
           subtitle:
             blocker?.message || (!view.ask && guidance) || subtitle,
           draftHint: guidance || view.draftHint,
-          actions: view.deck && view.back ? [view.back, ...(view.actions ?? [])] : view.actions,
         }}
       />
   );
@@ -373,7 +369,7 @@ function CanvasSurface({
     [controls, showControls] = useState<Hit[]>([]);
   const savedAppearance = useAppearance();
   const night = view.appearance?.night ?? savedAppearance.night;
-  const [draft, write] = useState(""),
+  const [draft, setDraft] = useState(() => view.position?.draft ?? view.draftSeed ?? ""),
     [scroll, setScroll] = useState(0),
     [introScroll, setIntroScroll] = useState(0),
     [offset, setOffset] = useState(0),
@@ -381,11 +377,12 @@ function CanvasSurface({
     [actionsOpen, setActionsOpen] = useState(false),
     [focused, focus] = useState("");
   useLayoutEffect(() => {
-    if (view.draftSeed && !view.position?.draftSeeded) {
-      write(view.draftSeed);
-      if (view.position) view.position.draftSeeded = true;
-    }
+    setDraft(view.position?.draft ?? view.draftSeed ?? "");
   }, [view.key, view.draftSeed, view.position]);
+  function write(value: string) {
+    if (view.position) view.position.draft = value;
+    setDraft(value);
+  }
   const terrain = useMemo<Terrain[]>(
     () =>
       view.hiveMap?.items ??
@@ -414,12 +411,16 @@ function CanvasSurface({
   const [depthPreview, setDepthPreview] = useState<number | null>(null);
   const [depthFocused, setDepthFocused] = useState(false);
   const short = h < 620;
+  const railRight = w - (small ? 6 : 12);
+  const railCenter = Math.min(h - 32, h / 2 + (short ? 11 : small ? 23 : 42));
+  const documentWidth = Math.max(1, Math.min(950, w - 2 * margin,
+    view.journeyRail || view.receipt ? railRight - 56 - margin : Infinity));
   const bodyEdge = short ? 62 : small ? 68 : 76;
   // A landscape keyboard can leave less than a height of two ordinary rows.
   // Share the heading line with the horizontal shelf before fitting any cards.
   // Short landscape has room for the actions beside the title. This leaves
   // vertical space for a section caption and its complete touch target.
-  const inlineDeckShelf = !!view.deck && (h < 355 || (w >= 520 && h < 420));
+  const inlineDeckShelf = !!(view.deck || view.journeyRail) && (h < 355 || (w >= 520 && h < 420));
   const shelfX = inlineDeckShelf ? margin + Math.min(300, Math.max(86, w * .33)) + 12 : margin;
   const overviewHeadingY = bodyEdge + (short ? 14 : small ? 18 : 25);
   const overviewSubtitleY = overviewHeadingY + (short ? 25 : small ? 32 : 43);
@@ -427,7 +428,6 @@ function CanvasSurface({
   const overviewSectionGap = short ? 12 : small ? 17 : 23;
   const depth = view.hiveDepth;
   const hiveShell = !!view.hive || !!view.hiveToolbar;
-  const overviewHeading = hiveShell || view.headingLayout === "overview";
   const hasHive = !!view.hive && terrain.length > 0;
   const railBesideHeading = w >= 900 || (short && w >= 600);
   const railWidth = Math.min(
@@ -544,11 +544,11 @@ function CanvasSurface({
     if (!view.entries?.some(entry => entry.choices)) return layouts;
     const ctx = document.createElement("canvas").getContext("2d");
     if (!ctx) return layouts;
-    const width = Math.min(w - 2 * margin - (view.receipt ? 36 : 0), 950);
+    const width = documentWidth;
     for (const entry of view.entries)
       if (entry.choices) layouts.set(entry.choices, layoutChoices(ctx, entry, width, wrapped));
     return layouts;
-  }, [view.entries, !!view.receipt, w, margin]);
+  }, [view.entries, documentWidth]);
   const feedbackWidth = useMemo(() => {
     const entries = view.entries ?? [];
     for (let i = entries.length - 1; i >= 0; i--) {
@@ -563,7 +563,7 @@ function CanvasSurface({
     if (!view.entries?.some((entry) => entry.controls)) return layouts;
     const ctx = document.createElement("canvas").getContext("2d");
     if (!ctx) return layouts;
-    const width = Math.min(w - 2 * margin - (view.receipt ? 36 : 0), 950);
+    const width = documentWidth;
     for (const entry of view.entries)
       if (entry.controls)
         layouts.set(
@@ -571,7 +571,7 @@ function CanvasSurface({
           layoutWorkControls(ctx, entry.controls, width),
         );
     return layouts;
-  }, [view.entries, !!view.receipt, w, margin]);
+  }, [view.entries, documentWidth]);
   const railMemory = useMemo<RailMemory>(() => {
     const memory = view.position?.deckRail ?? { signature: "", pages: new Map() };
     if (view.position) view.position.deckRail = memory;
@@ -592,11 +592,11 @@ function CanvasSurface({
     submittedCommand.current = false;
   }, [progressId, command?.id]);
   useLayoutEffect(() => {
-    if (!focusMarker.current || !surface.current) return;
+    if (!surface.current) return;
     const current = surface.current.querySelector<HTMLButtonElement>(
       "[data-deck-marker][aria-current=page]",
     );
-    if (current && current.dataset.deckMarker === focusMarker.current) {
+    if (current && (view.journeyRail?.takeFocus(current.dataset.deckMarker ?? "") || current.dataset.deckMarker === focusMarker.current)) {
       focusMarker.current = null;
       current.focus({ preventScroll: true });
     }
@@ -610,7 +610,8 @@ function CanvasSurface({
   } | null>(null);
   const deckNavigation = useRef<{
     middle: Rect;
-    rail: ReturnType<typeof deckRail>;
+    rail: RailStops;
+    document?: boolean;
   } | null>(null);
   const reportedPages = useRef<{
     key: string;
@@ -649,7 +650,10 @@ function CanvasSurface({
     const rail = deckNavigation.current?.rail;
     if (!rail || index < 0 || index >= rail.count || index === rail.active) return;
     const stop = rail.at(index);
-    if (keepFocus) focusMarker.current = "deck-page/" + stop.key;
+    if (keepFocus) {
+      focusMarker.current = "deck-page/" + stop.key;
+      view.journeyRail?.focusOnArrival(focusMarker.current);
+    }
     stop.open();
   }
   const receiptIndex = useMemo(() => {
@@ -661,7 +665,7 @@ function CanvasSurface({
       view.entries ?? [],
       small,
       ctx
-        ? (s) => wrapped(ctx, s, Math.min(w - 2 * margin - 36, 950) - 32)
+        ? (s) => wrapped(ctx, s, documentWidth - 32)
         : undefined,
       (entry) => {
         const height = entry.controls
@@ -670,7 +674,7 @@ function CanvasSurface({
             ? choiceLayouts.get(entry.choices)?.height
             : entry.diagram
               ? diagramGeometry(
-                  Math.min(w - 2 * margin - 36, 950),
+                  documentWidth,
                   entry.diagram.branches.length,
                 ).height + 8
               : undefined;
@@ -948,10 +952,7 @@ function CanvasSurface({
     }
     // Global controls occupy the first 52 CSS pixels. The content navigation
     // has its own 44-pixel targets, spacing, and alignment with the document.
-    const hasNavigation = view.back || view.trail;
-    const trailY = (short ? 84 : small ? 94 : 107) -
-      (view.feedbackActions && !hasNavigation ? (short ? 32 : small ? 34 : 54) : 0);
-    const headerScroll = hiveShell || view.deck ? 0 : introScroll;
+    const headerScroll = hiveShell || view.deck || view.journeyRail ? 0 : introScroll;
     c.save();
     c.beginPath();
     c.rect(0, bodyEdge, w, Math.max(1, h - bodyEdge));
@@ -959,35 +960,6 @@ function CanvasSurface({
     c.translate(0, -headerScroll);
     chromeOffset = headerScroll;
     chromeClip = bodyEdge;
-    let trailX = margin;
-    if (view.back && !hiveShell) {
-      const backText =
-        view.back.label === "Zoom out one level" ? "Zoom out" : "Back";
-      const backWidth = backText === "Back" ? 69 : 91,
-        by = trailY - 22;
-      c.save();
-      c.translate(margin + 1, trailY - 8);
-      c.scale(0.69, 0.69);
-      c.strokeStyle = muted;
-      c.lineWidth = 1.8;
-      c.lineCap = "round";
-      c.lineJoin = "round";
-      c.stroke(new Path2D(symbols.back));
-      c.restore();
-      text(backText, margin + 22, trailY, 13, fg, 550, backWidth - 22);
-      hit(view.back, margin - 3, by, backWidth, 44);
-      trailX += backWidth + 11;
-    }
-    if (view.trail && !hiveShell)
-      text(
-        view.trail,
-        trailX,
-        trailY,
-        short ? 12 : 13,
-        muted,
-        520,
-        w - margin - trailX,
-      );
     const headingWidth =
       inlineDeckShelf && strip ? shelfX - margin - 12 : depthBox && railBesideHeading ? depthBox.x - margin - 24 : w - margin * 2;
     let headingSize = short ? 24 : small ? 31 : 46;
@@ -1002,17 +974,17 @@ function CanvasSurface({
       }
     }
     font(headingSize, 530);
-    const headingLines = view.wrapHeading
-      ? wrapped(c, view.heading, headingWidth)
-      : [view.heading];
+    function headerLines(value: string, width: number, limit: number) {
+      const lines = wrapped(c, value, width);
+      if (lines.length <= limit) return lines;
+      return [...lines.slice(0, limit - 1), lines[limit - 1]!.trimEnd() + "…"];
+    }
+    const wrapTitle = !inlineDeckShelf && (view.wrapHeading || (!!view.journeyRail && !hiveShell && h >= 400));
+    const headingLines = wrapTitle ? headerLines(view.heading, headingWidth, h >= 630 ? 3 : 2) : [view.heading];
     const headingStep = headingSize + 4;
     const extraHeadingHeight = (headingLines.length - 1) * headingStep;
-    const headingY = overviewHeading
-      ? overviewHeadingY
-      : trailY + (short ? 32 : small ? 42 : 53);
-    const subtitleY = (overviewHeading
-      ? overviewSubtitleY + (inlineDeckShelf ? 11 : 0)
-      : trailY + (short ? 55 : small ? 75 : 96)) + extraHeadingHeight;
+    const headingY = overviewHeadingY;
+    const subtitleY = overviewSubtitleY + (inlineDeckShelf ? 11 : 0) + extraHeadingHeight;
     headingLines.forEach((line, i) => {
       text(
         line,
@@ -1024,16 +996,15 @@ function CanvasSurface({
         headingWidth,
       );
     });
-    if (view.subtitle)
-      text(
-        view.subtitle,
-        margin,
-        subtitleY,
-        small ? 13 : 15,
-        muted,
-        450,
-        inlineDeckShelf ? w - 2*margin : headingWidth,
-      );
+    const subtitleWidth = inlineDeckShelf ? w - 2 * margin : headingWidth;
+    const subtitleSize = small ? 13 : 15;
+    font(subtitleSize, 450);
+    const subtitleLines = !view.subtitle ? [] :
+      view.journeyRail && !hiveShell && !inlineDeckShelf && h >= 400
+        ? headerLines(view.subtitle, subtitleWidth, 2) : [view.subtitle];
+    const subtitleStep = subtitleSize + 4;
+    subtitleLines.forEach((line, i) =>
+      text(line, margin, subtitleY + i * subtitleStep, subtitleSize, muted, 450, subtitleWidth));
     if (depth && depthBox) {
       drawHiveDepth(c, depthBox, depth, depthPreview, depthFocused, {
         fg,
@@ -1043,26 +1014,9 @@ function CanvasSurface({
         accent: blue,
       });
     }
-    let top =
-      trailY +
-      extraHeadingHeight +
-      (short
-        ? view.subtitle
-          ? 66
-          : 44
-        : view.subtitle
-          ? small
-            ? 99
-            : 123
-          : small
-            ? 77
-            : 98);
-    if (overviewHeading) {
-      top = (view.subtitle ? subtitleY : headingY + extraHeadingHeight) + overviewActionGap;
-      if (depthBox)
-        top = Math.max(top, depthBox.y + depthBox.h + (short ? 10 : 16));
-    }
-    const titleBlockEnd = top;
+    const headerBottom = subtitleLines.length ? subtitleY + (subtitleLines.length - 1) * subtitleStep : headingY + extraHeadingHeight;
+    let top = headerBottom + overviewActionGap;
+    if (depthBox) top = Math.max(top, depthBox.y + depthBox.h + (short ? 10 : 16));
     let actionsAt = { x: margin, y: top };
     if (strip) {
       const drawing = view.hiveToolbar ? strip : {...strip, clip:{...strip.clip, y:inlineDeckShelf ? bodyEdge : top}};
@@ -1088,9 +1042,9 @@ function CanvasSurface({
     c.restore();
     // Utility actions scroll with their heading so the next batch can use the
     // whole content area, including on a short landscape screen.
-    const introSize = hiveShell
+    const introSize = hiveShell || view.journeyRail
       ? 0
-      : Math.max(0, (overviewHeading ? top : titleBlockEnd) - bodyEdge);
+      : Math.max(0, top - bodyEdge);
     chromeOffset = 0;
     chromeClip = 0;
     top -= headerScroll;
@@ -1255,6 +1209,21 @@ function CanvasSurface({
       return layout.height;
     }
     let deckFrame: DeckFrame | undefined;
+    let documentStops = singleStop(view.heading);
+    const markerHits = (rail: RailStops, indicator: ReturnType<typeof railGeometry>) => {
+      if (indicator.step <= 0 || menu || actionsOpen) return;
+      const group = { key: "deck-pages", label: "Page navigation" };
+      for (let rel = -indicator.neighbors; rel <= indicator.neighbors; rel++) {
+        const page = rail.active + rel;
+        if (page < 0 || page >= rail.count) continue;
+        const stop = rail.at(page);
+        hit({
+          label: (rel === 0 ? "Current group " : "Go to group ") + (page + 1) + " of " + rail.count,
+          description: stop.description, identity: "deck-page/" + stop.key,
+          circle: true, currentPage: rel === 0, controlGroup: group, invoke: stop.open,
+        }, indicator.x - 22, indicator.y + rel * indicator.step - 22, 44, 44);
+      }
+    };
     deckNavigation.current = null;
     if (!view.deck) {
       focusMarker.current = null;
@@ -1320,16 +1289,24 @@ function CanvasSurface({
       ]);
       if (railMemory.signature !== railSignature)
         focusMarker.current = null;
-      const rail = deckRail(
+      const fitted = deckRail(
         deck,
         starts,
         active,
         railMemory,
         railSignature,
       );
+      const local: RailStops = { ...fitted, at: (i) => {
+        const stop = fitted.at(i);
+        const page = stop.description ?? pageLabels?.[i];
+        const description = view.journeyRail && page && !page.startsWith(view.heading)
+          ? view.heading + " · " + page : page;
+        return { ...stop, description };
+      } };
+      const rail = view.journeyRail?.bind(local, view.heading) ?? local;
       const railTop = inlineDeckShelf && strip ? bodyEdge + strip.clip.h : box.y;
       const indicator = (deck.choices.items.length || deck.sections?.length || rail.count > 1 || deck.filtered) && middle.h > 0
-        ? railGeometry(markerX, markerY, railTop, box.y + box.h, rail.active, rail.count)
+        ? railGeometry(markerX, view.journeyRail ? railCenter : markerY, view.journeyRail ? bodyEdge : railTop, box.y + box.h, rail.active, rail.count)
         : undefined;
       const pagesKey = JSON.stringify([
         view.key,
@@ -1465,39 +1442,11 @@ function CanvasSurface({
       c.restore();
       top = box.y;
       c.restore();
-      if (indicator && indicator.step > 0 && !menu && !actionsOpen) {
-        const { neighbors, step } = indicator;
-        const controlGroup = { key: "deck-pages", label: "Page navigation" };
-        for (let rel = -neighbors; rel <= neighbors; rel++) {
-          const page = rail.active + rel;
-          if (page < 0 || page >= rail.count) continue;
-          const stop = rail.at(page);
-          const y = markerY + rel * step;
-          hit(
-            {
-              label:
-                (rel === 0 ? "Current group " : "Go to group ") +
-                (page + 1) +
-                " of " +
-                rail.count,
-              description: stop.description ?? pageLabels?.[page],
-              identity: "deck-page/" + stop.key,
-              circle: true,
-              currentPage: rel === 0,
-              controlGroup,
-              invoke: stop.open,
-            },
-            markerX - 22,
-            y - step / 2,
-            44,
-            step,
-          );
-        }
-      }
+      if (indicator) markerHits(rail, indicator);
     } else if (hasHive) {
       const count = view.hiveList?.count ?? entries.length;
       const { list: listPane, model } = hivePanes(
-        w,
+        view.journeyRail ? Math.min(w, railRight - 56 + margin) : w,
         margin,
         top,
         bottom,
@@ -1790,7 +1739,7 @@ function CanvasSurface({
       }
     } else if (view.receipt && receiptIndex) {
       const height = Math.max(1, bottom - top),
-        column = Math.min(w - margin * 2 - 36, 950),
+        column = documentWidth,
         groups = receiptIndex.groups;
       fitScroll(
         receiptIndex.height +
@@ -1975,47 +1924,19 @@ function CanvasSurface({
       c.restore();
       inBody = false;
       if (groups.length) {
-        const centerY = (top + bottom) / 2,
-          cx = w - Math.max(16, margin * 0.48),
-          active = nearestGroup(groups, offset + 1);
-        const neighbors = height >= 210 ? 2 : height >= 90 ? 1 : 0,
-          step = Math.min(44, Math.max(27, height / 5));
-        for (let rel = -neighbors; rel <= neighbors; rel++) {
-          const index = active + rel,
-            g = groups[index];
-          if (!g) continue;
-          const yy = centerY + rel * step;
-          c.beginPath();
-          c.arc(cx, yy, rel === 0 ? 4.7 : 3.8, 0, Math.PI * 2);
-          c.strokeStyle = muted;
-          c.fillStyle = fg;
-          c.lineWidth = 1;
-          rel === 0 ? c.fill() : c.stroke();
-          hit(
-            {
-              label:
-                (rel === 0 ? "Current group " : "Go to group ") +
-                (index + 1) +
-                " of " +
-                groups.length +
-                " · " +
-                g.label,
-              circle: true,
-              currentStep: rel === 0,
-              invoke: () => {
-                setIntroScroll(index === 0 ? 0 : introLimit.current);
-                setScroll(g.y);
-              },
-            },
-            cx - 15,
-            yy - step / 2,
-            30,
-            step,
-          );
-        }
+        documentStops = {
+          count: groups.length, active: nearestGroup(groups, offset + 1),
+          at: index => {
+            const group = groups[index]!;
+            return { key: group.key, description: group.label, open: () => {
+              setIntroScroll(index === 0 ? 0 : introLimit.current);
+              setScroll(group.y);
+            } };
+          },
+        };
       }
     } else {
-      const column = Math.min(w - 2 * margin, 950);
+      const column = documentWidth;
       let yy = top - scroll;
       c.save();
       c.beginPath();
@@ -2190,6 +2111,40 @@ function CanvasSurface({
     inBody = false;
     if (bounds && cameraTools && !menu && !actionsOpen)
       drawCameraToolbar(c, bounds, panMode, focused, { fg, panel, line });
+    if (!view.deck && (view.journeyRail || documentStops.count > 1)) {
+      const rail = view.journeyRail?.bind(documentStops, view.heading) ?? documentStops;
+      const markerX = railRight - 22, markerY = view.journeyRail ? railCenter : (top + bottom) / 2;
+      const box = { x: margin, y: top, w: documentWidth, h: Math.max(1, bottom - top) };
+      const indicator = railGeometry(markerX, markerY, view.journeyRail ? bodyEdge : top, bottom, rail.active, rail.count);
+      if (!menu && !actionsOpen) {
+        markerHits(rail, indicator);
+        // Long documents retain their normal scrolling and native editors. Their
+        // right gutter always turns the rail, even beside a scrollable receipt.
+        const scrollable = !!scrollHive.current || !!view.hive || maxScroll.current + introLimit.current > 0;
+        deckNavigation.current = {
+          middle: scrollable ? { x: railRight - 44, y: top, w: 44, h: box.h }
+            : { ...box, w: railRight - margin }, rail, document: scrollable,
+        };
+        deckFrame = { revision: 0, page: rail.active, box, rail: { ...indicator, ink: fg } };
+      }
+    }
+    if (view.journeyRail) {
+      if (deckFrame) deckFrame.entry = view.journeyRail.turn;
+      const frame = deckFrame;
+      view.journeyRail.capture(() => {
+        if (!frame || !frame.rail || document.hidden || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+        const { x, y, w: width, h: height } = frame.box;
+        if (width <= 0 || height <= 0) return;
+        const sheet = document.createElement("canvas");
+        sheet.width = buffer.width;
+        sheet.height = buffer.height;
+        const paint = sheet.getContext("2d");
+        if (!paint) return;
+        paint.drawImage(buffer, x*density, y*density, width*density, height*density,
+          x*density, y*density, width*density, height*density);
+        return { image: sheet, box: frame.box, cursor: frame.rail.active, night };
+      });
+    }
     if (hasComposer) {
       pill(boxX, boxY, boxW, 45, panel, line);
       if (command) {
@@ -2395,12 +2350,17 @@ function CanvasSurface({
         e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
       const delta = e.deltaY * unit;
       const deck = deckNavigation.current;
-      if (deck && !insideDeck(e.clientX,e.clientY)) return;
+      const inRail = !!deck && insideDeck(e.clientX, e.clientY);
+      if (deck && !inRail && !deck.document) return;
+      if (deck?.document && !inRail && !scrollHive.current) {
+        moveDocument(scrollPosition.current + delta);
+        return;
+      }
       if (scrollHive.current || deck) {
         const onMarker = (e.target as Element).closest(
           'input[aria-orientation="vertical"]',
         );
-        if (!deck && !onMarker && !overWorkList(e.clientX, e.clientY)) return;
+        if (!inRail && !onMarker && !overWorkList(e.clientX, e.clientY)) return;
         if (!delta) return;
         const now = performance.now();
         const gesture = listWheel.current;
@@ -2414,7 +2374,7 @@ function CanvasSurface({
         gesture.at = now;
         gesture.distance += delta;
         if (!gesture.turned && Math.abs(gesture.distance) >= 24) {
-          if (deck) jumpDeck(deck.rail.active + Math.sign(delta));
+          if (deck && inRail) jumpDeck(deck.rail.active + Math.sign(delta));
           else scrollHive.current?.(delta);
           gesture.turned = true;
         }
@@ -2437,7 +2397,7 @@ function CanvasSurface({
       )
         return;
       const rail = deckNavigation.current?.rail;
-      if (rail) {
+      if (rail && (!deckNavigation.current?.document || (target instanceof HTMLElement && target.closest("[data-deck-marker]")))) {
         const index = { Home:0, End:rail.count-1,
           ArrowUp:rail.active-1, PageUp:rail.active-1, ArrowDown:rail.active+1, PageDown:rail.active+1 }[e.key];
         if (index !== undefined) {
@@ -2516,6 +2476,10 @@ function CanvasSurface({
       }}
       onClick={(e) => {
         if (e.detail > 0 && a.movingChoice && engine.current?.isDeckTurning?.()) return;
+        if (e.detail === 0 && document.activeElement === e.currentTarget && a.controlGroup?.key === "deck-pages" && !a.currentPage && a.identity) {
+          focusMarker.current = a.identity;
+          view.journeyRail?.focusOnArrival(a.identity);
+        }
         if (e.detail === 0 || !drag.current) a.invoke();
         drag.current = false;
       }}
@@ -2562,7 +2526,7 @@ function CanvasSurface({
           !e.isPrimary ||
           e.pointerType === "mouse" ||
           zoomed ||
-          (scrollHive.current && !overWorkList(e.clientX, e.clientY)) ||
+          (scrollHive.current && !insideDeck(e.clientX, e.clientY) && !overWorkList(e.clientX, e.clientY)) ||
           (e.target as Element).closest(
             "input, textarea, select, .device-error, .hive-plot, .hive-action-strip[data-fixed-hive], .hive-view-switch",
           )
@@ -2589,7 +2553,7 @@ function CanvasSurface({
           e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = true;
         }
-        if (!scrollHive.current && !deckNavigation.current) moveDocument(start.origin + dy);
+        if (!scrollHive.current && (!deckNavigation.current || (deckNavigation.current.document && !insideDeck(start.x, start.y)))) moveDocument(start.origin + dy);
       }}
       onPointerUp={(e) => {
         const start = swipe.current;
@@ -2764,10 +2728,13 @@ function CanvasSurface({
           {hasComposer && (
             <input
               ref={input}
-              autoFocus={view.focusComposer}
+              autoFocus={view.focusComposer && !view.position?.composerFocused}
               className="compose"
               data-command={command ? command.label : undefined}
-              onFocus={() => focus("")}
+              onFocus={() => {
+                focus("");
+                if (view.focusComposer && view.position) view.position.composerFocused = true;
+              }}
               aria-label={
                 command
                   ? command.purpose === "filter"

@@ -1,3 +1,4 @@
+import { JourneyRail } from "./journeyRail";
 import type { CalendarWork } from "./calendar";
 import type { HiveGoal } from "./runtime/history";
 import { useEffect, useRef, useState } from "react";
@@ -104,23 +105,48 @@ export interface CanvasPosition {
   };
   resultOffset?: number;
   schedule?: import("./WorkCalendar").ScheduleEditor;
-  draftSeeded?: boolean;
+  draft?: string;
+  composerFocused?: boolean;
+  receiptId?: string;
   hiveCamera?: import("./hiveCamera").HivePose;
   hiveRow?: number;
   calendarRow?: number;
   appSelection?: string;
   appearanceDraft?: import("./appearance").Appearance;
+  operation?: {
+    request: import("./data").Request;
+    key: string;
+    values: Record<string, string>;
+    result?: Extract<Place, { type: "result" }>;
+  };
   receipt?: { key: string; intro: number; offset: number };
 }
 export class Journey {
   readonly entries: Place[];
+  readonly rail = new JourneyRail();
   readonly positions: CanvasPosition[] = [{}];
   index = 0;
   constructor(start: Place) {
     this.entries = [start];
   }
-  push(next: Place) {
+  get settingsAppearanceOwner(): CanvasPosition | undefined {
+    const isWorkspaceDetail = (place: Place) =>
+      (place.type === "operation" || place.type === "result" || place.type === "collection") && place.app === "settings";
+    const place = this.entries[this.index]!;
+    const current = this.positions[this.index]!;
+    if (place.type === "settings") return current;
+    if (!isWorkspaceDetail(place)) return;
+    for (const parent of this.rail.ancestors(current, this.positions)) {
+      const entry = this.entries[this.positions.indexOf(parent)]!;
+      if (entry.type === "settings") return parent;
+      if (!isWorkspaceDetail(entry)) return;
+    }
+  }
+  push(next: Place, restored?: number) {
     const current = this.entries[this.index];
+    if (restored === undefined && current?.type === "operation" && next.type === "operation" &&
+        current.app === next.app && current.tool === next.tool && current.receiptId === next.receiptId)
+      return this.index;
     const prior = this.positions[this.index]!;
     const position: CanvasPosition = {};
     if (current?.type === "time" && next.type === "time") {
@@ -140,19 +166,25 @@ export class Journey {
         position.calendarRow = prior.calendarRow;
       }
     }
+    this.rail.push(prior, position, next, restored);
     this.entries.splice(this.index + 1, Infinity, next);
     this.positions.splice(this.index + 1, Infinity, position);
+    this.rail.prune(this.positions);
     return ++this.index;
   }
   replace(from: Place, next: Place, preservePosition = false) {
     const at = this.entries.indexOf(from);
     if (at < 0) return false;
     this.entries[at] = next;
-    if (!preservePosition) this.positions[at] = {};
+    const prior = this.positions[at]!;
+    const position = preservePosition ? prior : {};
+    this.rail.replace(prior, position, next);
+    this.positions[at] = position;
     return at === this.index;
   }
   at(i: number) {
     if (!Number.isInteger(i) || i < 0 || i >= this.entries.length) return null;
+    if (i !== this.index) this.rail.leave(this.positions[this.index]!, this.positions[i]!, i > this.index ? 1 : -1);
     this.index = i;
     return this.entries[i]!;
   }
@@ -172,15 +204,22 @@ export function useJourney(start: Place) {
     window.addEventListener("popstate", handle);
     return () => window.removeEventListener("popstate", handle);
   }, [journey]);
+  function push(next: Place, restored?: number) {
+    const previous = journey.index;
+    const step = journey.push(next, restored);
+    if (step === previous) return;
+    history.pushState({ canvas: id.current, step }, "");
+    set(next);
+  }
   return {
     place,
+    settingsAppearanceOwner: journey.settingsAppearanceOwner,
     canGoBack: journey.index > 0,
+    rail: journey.rail.forVisit(journey.positions, journey.index, (step) => {
+      if (step !== journey.index) history.go(step - journey.index);
+    }, push),
     position: journey.positions[journey.index]!,
-    push: (next: Place) => {
-      const step = journey.push(next);
-      history.pushState({ canvas: id.current, step }, "");
-      set(next);
-    },
+    push,
     replace: (from: Place, next: Place, preservePosition = false) => {
       if (journey.replace(from, next, preservePosition)) set(next);
     },

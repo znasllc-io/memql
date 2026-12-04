@@ -117,6 +117,18 @@ const items = (): UtilityItem[] => [
   { id: "three", data: { name: "Unavailable", category: "Operators" } },
 ];
 describe("generated utility views", () => {
+  it("keeps explicitly ordered operation sections in read-first order, even when more plans exist", async () => {
+    const { request } = scenes();
+    const options = [
+      { id: "read", data: { name: "Your connections", category: "Read from cluster" } },
+      { id: "add", data: { name: "Add a connection", category: "Plan with agent" } },
+      { id: "change", data: { name: "Change a connection", category: "Plan with agent" } },
+    ];
+    render(<GeneratedUtility scope="settings" sectionField="category" items={options}
+      request={request} view={view} schema={schema} />);
+    await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
+    expect(choices().map((c) => c.id)).toEqual(["read", "add", "change"]);
+  });
   it("shows the first registration winner immediately and honors un-favorite on reopen", async () => {
     let winner: Scene | null = null;
     let favorite = true;

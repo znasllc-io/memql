@@ -289,7 +289,7 @@ it("restores only the original result's fitted offset on back, and starts a new 
   const section = rendered.deck!.sections![0]!;
   if (!("choices" in section)) throw new Error("Expected a record collection");
   act(() => section.choices.items[17]!.action!());
-  expect(position).toEqual({ resultOffset: 17 });
+  expect(position).toMatchObject({ resultOffset: 17, visuals: { scope: "people/root", request } });
   initial.unmount();
   const drill = mount(open.mock.calls[0]![0], {});
   await waitFor(() =>

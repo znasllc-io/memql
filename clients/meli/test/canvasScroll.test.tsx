@@ -89,6 +89,29 @@ describe("Meli canvas scrolling", () => {
     vi.unstubAllGlobals();
   });
 
+  it("restores unsent work to its own rail entry and seeds the composer only once", () => {
+    const first = { ...session(0), key: "first", draftSeed: "First idea", focusComposer: true };
+    const other = { ...session(0), key: "other" };
+    const { rerender, unmount } = render(<Canvas view={first} />);
+    const input = () => screen.getByRole("textbox", { name: "Ask the agent" }) as HTMLInputElement;
+    expect(input().value).toBe("First idea");
+    fireEvent.change(input(), { target: { value: "Finish the first idea" } });
+    rerender(<Canvas view={other} />);
+    expect(input().value).toBe("");
+    fireEvent.change(input(), { target: { value: "Other work" } });
+    unmount();
+    const restored = render(<Canvas view={first} />);
+    expect(input().value).toBe("Finish the first idea");
+    expect(document.activeElement).not.toBe(input());
+    expect(first.ask).not.toHaveBeenCalled();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(first.ask).toHaveBeenCalledExactlyOnceWith("Finish the first idea");
+    restored.rerender(<Canvas view={other} />);
+    expect(input().value).toBe("Other work");
+    restored.rerender(<Canvas view={first} />);
+    expect(input().value).toBe("");
+  });
+
   it.each([320, 1440])(
     "paints every status above a single-status Hive list at %ipx",
     (width) => {
@@ -359,7 +382,6 @@ describe("Meli canvas scrolling", () => {
             ...view,
             key: heading,
             heading,
-            headingLayout: "overview",
             hiveHome: action("Your Hive"),
             secondaryActions: [action(heading === "Settings" ? "Apps" : "Settings")],
             entries: [{ title: group, kind: "section" }],
@@ -726,7 +748,7 @@ describe("Meli canvas scrolling", () => {
     const peerName = name === "Apps" ? "Settings" : "Apps";
     const openHive = vi.fn(), openPeer = vi.fn(), find = vi.fn();
     const view:CanvasView = {
-      ...session(50), heading:name, headingLayout:"overview", subtitle:"Choose an item.",
+      ...session(50), heading:name, subtitle:"Choose an item.",
       actions:[{label:"Search",invoke:find}],
       secondaryActions:[{label:peerName,invoke:openPeer}],
       hiveHome:{label:"Your Hive",invoke:openHive},
