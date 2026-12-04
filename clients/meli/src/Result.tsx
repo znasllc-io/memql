@@ -256,15 +256,17 @@ export function Result({
     navigator.current = open;
   }, [open]);
   const drill: Drill = useCallback(
-    (label, data, path) =>
+    (label, data, path) => {
+      visual.observe("open");
       navigator.current({
         ...place,
         label,
         data,
         schema: {},
         path: place.path + "/" + path,
-      }),
-    [place],
+      });
+    },
+    [place, visual.observe],
   );
   const parts = useMemo(
     () => sections(model, visual.spec, place, drill),
@@ -277,7 +279,10 @@ export function Result({
       choices: { layout: "stack", items: [] },
       sourceKey: place.tool + "/" + place.path,
       start: visual.page,
-      selectStart: visual.setPage,
+      selectStart: offset => {
+        if (offset !== visual.page) visual.observe("page");
+        visual.setPage(offset);
+      },
       limit: visual.spec?.layout?.pageSize,
       controls: [],
     }),
@@ -287,6 +292,7 @@ export function Result({
       place.path,
       visual.page,
       visual.setPage,
+      visual.observe,
       visual.spec?.layout?.pageSize,
     ],
   );
@@ -301,8 +307,9 @@ export function Result({
           : view.subtitle,
         trail: view.trail ?? title(place.app),
         deck: visual.withHistory(deck),
+        ask: view.ask ? text => visual.ask(text, view.ask) : undefined,
         feedbackSlots: model.rows.length ? visual.actions.length + 1 : 0,
-        feedbackActions: !model.rows.length || visual.progress ? [] : visual.actions,
+        feedbackActions: !model.rows.length || visual.conversation || visual.progress ? [] : visual.actions,
         command: visual.command,
         message: visual.message || view.message,
       }}

@@ -341,11 +341,13 @@ export function GeneratedUtility({
           : Math.min(maxUtilityPageSize, Math.max(1, Math.floor(count)));
       if (direction === "show") {
         if (!limit) return false;
+        visual.observe("page");
         pagination.selectStart(from, { limit, origin: from });
         return true;
       }
       const next = starts[active + (direction === "next" ? 1 : -1)];
       if (next === undefined) return false;
+      visual.observe("page");
       if (
         limit === undefined ||
         limit === (pagination.limit ?? scene?.layout?.pageSize)
@@ -360,7 +362,7 @@ export function GeneratedUtility({
       }
       return true;
     },
-    [pagination, sourceKey, authorityKey, scene?.layout?.pageSize],
+    [pagination, sourceKey, authorityKey, scene?.layout?.pageSize, visual.observe],
   );
   const register = pagination?.register;
   useEffect(() => {
@@ -423,7 +425,10 @@ export function GeneratedUtility({
         emphasis,
         invoke: () => {
           const current = currentControls.current?.[key];
-          if (current && !current.disabled) current.invoke();
+          if (current && !current.disabled) {
+            if (key === "clearFilter") visual.observe("filter");
+            current.invoke();
+          }
         },
       });
   }
@@ -493,10 +498,13 @@ export function GeneratedUtility({
           group: label || undefined,
           ...(item.selected !== undefined ? { selected: item.selected } : {}),
           ...(item.open
-            ? { action: () => latest.current.get(id)?.open?.({
-                group: visual.groupId,
-                start: pages.current?.starts[pages.current.active] ?? pagination?.start,
-              }) }
+            ? { action: () => {
+                const current = latest.current.get(id);
+                if (!current?.open) return;
+                visual.observe(current.selected === undefined ? "open" : "select");
+                current.open({ group: visual.groupId,
+                  start: pages.current?.starts[pages.current.active] ?? pagination?.start });
+              } }
             : {}),
         };
       }),
@@ -578,7 +586,10 @@ export function GeneratedUtility({
           limit: pagination.limit ?? scene?.layout?.pageSize,
           sourceKey,
           fitKey,
-          selectStart: pagination.selectStart,
+          selectStart: (offset: number, options?: PageRequest) => {
+            if (offset !== pagination.start || options) visual.observe("page");
+            pagination.selectStart(offset, options);
+          },
           onPages,
           progressTotal: deckChoices.items.length,
         }
@@ -638,7 +649,13 @@ export function GeneratedUtility({
       progressTotal: filteredIds.length,
     };
   }
-  const command = visual.command ?? view.command;
+  const localCommand = view.command;
+  const command = visual.command ?? (localCommand?.purpose === "filter" ? {
+    ...localCommand, submit: (value: string) => {
+      if (value.trim()) visual.observe(localCommand.label === "Search" ? "search" : "filter");
+      return localCommand.submit(value);
+    },
+  } : localCommand);
   return (
     <Canvas
       view={{
@@ -652,8 +669,9 @@ export function GeneratedUtility({
                 view.heading || title(scope), false, 0, filteredIds.length, filteredIds.length,
               ),
             }),
+        ask: view.ask ? text => visual.ask(text, view.ask) : undefined,
         feedbackSlots: visual.actions.length + 1,
-        feedbackActions: visual.progress
+        feedbackActions: visual.conversation || visual.progress
           ? []
           : visual.actions.map((a) => ({
               ...a,

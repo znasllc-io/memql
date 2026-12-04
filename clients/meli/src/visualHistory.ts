@@ -11,6 +11,14 @@ export interface VisualRevision {
   progress?: ChoiceDeck["progress"];
   note: string;
   recovery?: LayoutRecovery;
+  conversation?: {
+    id: string;
+    previous: Scene;
+    confirmed: boolean;
+    eligible?: boolean;
+    reply: string;
+    start: number;
+  };
 }
 
 interface LayoutGroup {
@@ -54,7 +62,7 @@ export class VisualHistory {
       group.selected = owner;
       return;
     }
-    const matching = group.revisions.find(r => !r.progress && key === sceneKey(r.scene));
+    const matching = group.revisions.find(r => (!r.conversation || r.conversation.confirmed) && !r.progress && key === sceneKey(r.scene));
     if (matching) {
       group.selected = matching.id;
       return;
@@ -62,7 +70,7 @@ export class VisualHistory {
     // The default may have changed on another device. Keep the previous
     // baseline and all existing revision addresses available in this work.
     const previous = sceneKey(group.original);
-    if (!group.revisions.some(r => !r.progress && previous === sceneKey(r.scene))) {
+    if (!group.revisions.some(r => (!r.conversation || r.conversation.confirmed) && !r.progress && previous === sceneKey(r.scene))) {
       const requestId = crypto.randomUUID();
       group.revisions.unshift({
         id: owner + "/layout-" + requestId, requestId, label: "Earlier layout",
@@ -72,27 +80,52 @@ export class VisualHistory {
     group.original = scene;
     group.selected = owner;
   }
-  restore(owner: string, shape: string, current: Scene, stops: { id: string; previous: Scene; result: Scene }[]) {
+  restore(owner: string, shape: string, current: Scene, stops: {
+    id: string; previous: Scene; result?: Scene; instruction?: string; eligible?: boolean; reply?: string;
+  }[]) {
     if (!stops.length) return false;
     this.remember(owner, shape, current, 0);
     const group = this.groups.get(owner)!;
     if (group.shape !== shape) return false;
-    const known = new Set(group.revisions.map(r => r.id));
     const scenes = new Set([sceneKey(group.original), ...group.revisions.map(r => sceneKey(r.scene))]);
     let changed = false;
     for (const stop of stops) {
       const id = owner + "/layout-" + stop.id;
-      if (known.has(id)) continue;
-      // A subsequently chosen default can differ from the layout that was on
-      // screen during generation. Keep both available for historical review.
+      const known = group.revisions.find(r => r.id === id);
+      if (known) {
+        if (known.conversation && stop.instruction === known.note && stop.reply &&
+            (known.conversation.reply !== stop.reply || known.conversation.eligible !== stop.eligible)) {
+          known.conversation.reply = stop.reply;
+          known.conversation.eligible = stop.eligible;
+          changed = true;
+        }
+        if (stop.result && known.conversation && (!known.conversation.confirmed || known.progress?.state === "error")) {
+          known.conversation.confirmed = true;
+          if (stop.reply) known.conversation.reply = stop.reply;
+          known.scene = stop.result;
+          known.progress = undefined;
+          known.recovery = undefined;
+          changed = true;
+        }
+        continue;
+      }
+      if (!stop.result && !stop.instruction) continue;
+      // If another layout became the default, retain the original source so
+      // the stored exchange and its result remain in context.
       const previous = sceneKey(stop.previous);
       if (!scenes.has(previous)) {
         group.revisions.push({ id: id + "-source", requestId: stop.id, label: "Earlier layout", scene: stop.previous, start: 0, note: "" });
         scenes.add(previous);
       }
-      group.revisions.push({ id, requestId: stop.id, label: "Layout " + (group.revisions.length + 2), scene: stop.result, start: 0, note: "" });
-      scenes.add(sceneKey(stop.result));
-      known.add(id);
+      group.revisions.push({
+        id, requestId: stop.id, label: "Layout " + (group.revisions.length + 2),
+        scene: stop.result ?? stop.previous, start: 0, note: stop.instruction ?? "",
+        conversation: stop.instruction ? {
+          id: owner + "/conversation-" + stop.id, previous: stop.previous,
+          eligible: stop.eligible, reply: stop.reply ?? "", confirmed: !!stop.result, start: 0,
+        } : undefined,
+      });
+      if (stop.result) scenes.add(sceneKey(stop.result));
       changed = true;
     }
     return changed;
@@ -104,9 +137,13 @@ export class VisualHistory {
     const group = this.groups.get(owner);
     return group?.revisions.find((r) => r.id === group.selected);
   }
+  conversation(owner: string) {
+    const group = this.groups.get(owner);
+    return group?.revisions.find(r => r.conversation?.id === group.selected);
+  }
   scene(owner: string, current: Scene | null) {
     return (
-      this.selected(owner)?.scene ?? this.groups.get(owner)?.original ?? current
+      this.conversation(owner)?.conversation?.previous ?? this.selected(owner)?.scene ?? this.groups.get(owner)?.original ?? current
     );
   }
   add(
@@ -127,25 +164,31 @@ export class VisualHistory {
     this.groups.set(owner, group);
     const last = this.selected(owner);
     if (last) last.start = start;
-    else group.start = start;
+    else if (!this.conversation(owner)) group.start = start;
     const requestId = crypto.randomUUID();
     const id = owner + "/layout-" + requestId;
     const revision: VisualRevision = {
       requestId,
       id,
-      label:
-        "Layout " +
-        (group.revisions.length + 2) +
-        (note.trim() ? " · " + note.trim() : ""),
-      scene,
-      note,
-      start: 0,
-      progress: { id, state: "loading", message: "Preparing your layout…" },
+      label: "Layout " + (group.revisions.length + 2),
+      scene, note, start: 0,
+      conversation: { id: owner + "/conversation-" + requestId, previous: scene,
+        reply: "Checking this layout request…", confirmed: false, start: 0 },
     };
     group.revisions.push(revision);
-    this.recordTurn(group.selected, id, true, searchSerial);
-    group.selected = id;
+    const conversation = revision.conversation!;
+    this.recordTurn(group.selected, conversation.id, true, searchSerial);
+    group.selected = conversation.id;
     return revision;
+  }
+  confirm(owner: string, revision: VisualRevision, searchSerial: number) {
+    const group = this.groups.get(owner);
+    const conversation = revision.conversation;
+    if (!group || !conversation || group.selected !== conversation.id || conversation.confirmed || conversation.eligible !== true) return false;
+    conversation.confirmed = true;
+    group.selected = revision.id;
+    this.recordTurn(conversation.id, revision.id, true, searchSerial);
+    return true;
   }
   private recordTurn(
     from: string,
@@ -169,7 +212,7 @@ export class VisualHistory {
     owner: string,
     authority: string,
     repaint: () => void,
-    recovery: ChoiceDeck["controls"],
+    controls: ChoiceDeck["controls"],
   ): ChoiceDeck {
     const parent = deck.trail;
     const base: ChoiceDeckTrail["groups"] = parent?.groups ?? [
@@ -181,10 +224,11 @@ export class VisualHistory {
       },
     ];
     const current = this.selected(owner);
-    const currentId = current?.id ?? owner;
+    const exchange = this.conversation(owner);
+    const currentId = exchange?.conversation?.id ?? current?.id ?? owner;
     const origin = this.groups.get(owner);
     if (current && !current.progress) current.start = deck.start;
-    else if (!current && origin) origin.start = deck.start;
+    else if (!current && !exchange && origin) origin.start = deck.start;
     const groups: ChoiceDeckTrail["groups"] = base.flatMap((entry) => {
       const group = this.groups.get(entry.id);
       const open = (id: string, start: number) => {
@@ -197,7 +241,13 @@ export class VisualHistory {
           index > groups.findIndex((g) => g.id === currentId),
           parent?.transition?.serial ?? 0,
         );
-        if (entry.id !== owner) entry.open(start);
+        const exchange = group?.revisions.find(r => r.conversation?.id === id)?.conversation;
+        if (exchange) {
+          // Conversation pages index wrapped messages, independently of the
+          // source collection's row offset.
+          exchange.start = start;
+          if (entry.id !== owner) entry.open(group!.start);
+        } else if (entry.id !== owner) entry.open(start);
         else if (deck.start !== start) deck.selectStart(start);
         repaint();
       };
@@ -208,13 +258,22 @@ export class VisualHistory {
           open: (start?: number) =>
             open(entry.id, start ?? group?.start ?? entry.start),
         },
-        ...(group?.revisions ?? []).map((r, index) => ({
-          id: r.id,
-          after: entry.after ? { group: group!.revisions[index - 1]?.id ?? entry.id } : undefined,
-          label: r.label,
-          start: r.start,
-          open: (start?: number) => open(r.id, start ?? r.start),
-        })),
+        ...(group?.revisions ?? []).flatMap((revision, index) => {
+          const prior = group!.revisions[index - 1];
+          const previousId = prior?.conversation && !prior.conversation.confirmed ? prior.conversation.id : prior?.id;
+          const conversation = revision.conversation;
+          const after = entry.after ? { group: previousId ?? entry.id } : undefined;
+          const stops: ChoiceDeckTrail["groups"] = [];
+          if (conversation) stops.push({
+            id: conversation.id, after, label: "Layout request", start: conversation.start,
+            open: start => open(conversation.id, start ?? conversation.start),
+          });
+          if (!conversation || conversation.confirmed) stops.push({
+            id: revision.id, after: entry.after && conversation ? { group: conversation.id } : after,
+            label: revision.label, start: revision.start, open: start => open(revision.id, start ?? revision.start),
+          });
+          return stops;
+        }),
       ];
     });
     const own =
@@ -230,7 +289,8 @@ export class VisualHistory {
       to: this.groups.get(outerTurn.to)?.selected ?? outerTurn.to,
       serial: this.serial + outerTurn.serial,
       allowLayoutChange: outerTurn.allowLayoutChange ||
-        !!this.selected(outerTurn.from) || !!this.selected(outerTurn.to),
+        !!this.selected(outerTurn.from) || !!this.selected(outerTurn.to) ||
+        !!this.conversation(outerTurn.from) || !!this.conversation(outerTurn.to),
     };
     const turn = own
       ? { ...own, serial: own.serial + (outerTurn?.serial ?? 0) }
@@ -238,12 +298,19 @@ export class VisualHistory {
     const progress = current?.progress;
     return {
       ...deck,
+      ...(exchange?.conversation ? {
+        sourceKey: exchange.conversation.id, start: exchange.conversation.start,
+        selectStart: (start: number) => { exchange.conversation!.start = start; repaint(); },
+        conversation: { request: exchange.note, reply: exchange.conversation.reply },
+        sections: undefined, choices: { layout: "stack" as const, items: [] }, controls,
+        onPages: undefined, notice: undefined,
+      } : {}),
       ...(progress
         ? {
             sections: undefined,
             choices: { layout: "stack", items: [] },
             start: 0,
-            controls: recovery,
+            controls,
             onPages: undefined,
             notice: undefined,
             progress,

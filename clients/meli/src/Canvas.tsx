@@ -41,7 +41,8 @@ import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkContr
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeader } from "./workFeedback";
 import { deckRail, railGeometry, type RailMemory } from "./deckRail";
 import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
-import { paragraphFont, paragraphLeading } from "./paragraphPages";
+import { paragraphFont, paragraphLeading, paragraphLines } from "./paragraphPages";
+import { paintConversation, paintConversationMessage, type Speaker } from "./conversationLayout";
 import { DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
 import type { DeckFrame } from "./graphics.js";
 import { drawChoices, layoutChoices, type WorkChoices, type ChoicesLayout } from "./workChoices";
@@ -75,6 +76,7 @@ export interface Action {
 }
 export interface Entry extends Partial<Terrain> {
   title: string;
+  speaker?: Speaker;
   inline?: { id: string; content: ReactNode };
   collectionHeading?: CollectionHeading;
   failure?: MeliFailure;
@@ -602,16 +604,17 @@ function CanvasSurface({
   const status = useRef<HTMLDivElement>(null);
   const submittedCommand = useRef(false);
   const progressId = view.deck?.progress?.id;
+  const conversationGroup = view.deck?.conversation ? feedbackOwner ?? view.key : undefined;
   useLayoutEffect(() => {
-    if (submittedCommand.current && progressId && !command) {
-      // Dismiss the composer keyboard at the live revision announcement.
+    if (submittedCommand.current && (progressId || conversationGroup) && !command) {
+      // Dismiss the composer keyboard when the conversation or revision arrives.
       // Only intentional keyboard navigation transfers focus to a rail dot.
       focusMarker.current = null;
       focus("");
       status.current?.focus({ preventScroll: true });
     }
     submittedCommand.current = false;
-  }, [progressId, command?.id]);
+  }, [progressId, conversationGroup, command?.id]);
   useLayoutEffect(() => {
     if (!surface.current) return;
     const current = surface.current.querySelector<HTMLButtonElement>(
@@ -655,6 +658,7 @@ function CanvasSurface({
       deck.limit,
       deck.origin,
       sectionRevision.current.id,
+      !!deck.conversation,
       layout,
       items.map((i) => [i.id, i.title, i.detail, i.group, i.selected, i.exclusiveGroup, i.icon]),
     ]);
@@ -686,7 +690,9 @@ function CanvasSurface({
       view.entries ?? [],
       small,
       ctx
-        ? (s) => wrapped(ctx, s, documentWidth - 32)
+        ? (s, row) => row.speaker
+          ? paragraphLines(ctx, s, Math.max(1, Math.min(640, documentWidth - 8))).map(line => line.text)
+          : wrapped(ctx, s, documentWidth - 32)
         : undefined,
       (entry) => {
         const height = entry.controls
@@ -1308,7 +1314,7 @@ function CanvasSurface({
         right,
         markerX,
         markerY,
-        heading, headerY, headingWidth, notice, graph, paragraph, pageLabels,
+        heading, headerY, headingWidth, notice, graph, paragraph, conversationPage, pageLabels,
       } = deckLayout.current.value;
       const scope = deck.trail?.groups[deck.trail.active];
       const railSignature = JSON.stringify([
@@ -1337,7 +1343,7 @@ function CanvasSurface({
       } };
       const rail = routeRail?.bind(local, view.heading) ?? local;
       const railTop = inlineDeckShelf && strip ? bodyEdge + strip.clip.h : box.y;
-      const indicator = (deck.choices.items.length || deck.sections?.length || rail.count > 1 || deck.filtered) && middle.h > 0
+      const indicator = (deck.choices.items.length || deck.sections?.length || deck.conversation || rail.count > 1 || deck.filtered) && middle.h > 0
         ? railGeometry(markerX, routeRail ? railCenter : markerY, routeRail ? bodyEdge : railTop, box.y + box.h, rail.active, rail.count)
         : undefined;
       const pagesKey = JSON.stringify([
@@ -1417,6 +1423,7 @@ function CanvasSurface({
           tint: night ? "#292934" : "#edeef5",
         },
       );
+      if (conversationPage) paintConversation(c, conversationPage, middle.x, contentY, { fg, muted, accent: blue });
       if (paragraph) {
         c.font = paragraphFont;
         c.fillStyle = fg;
@@ -1812,6 +1819,7 @@ function CanvasSurface({
       if (view.position)
         view.position.receipt = {
           key: view.key,
+          group: groups[nearestGroup(groups, offset)]?.key,
           offset,
           intro: restoration
             ? saved.intro
@@ -1881,6 +1889,10 @@ function CanvasSurface({
           continue;
         }
         const lines = receiptIndex.lines.get(i);
+        if (row.speaker && lines) {
+          paintConversationMessage(c, row.speaker, lines, margin + 4, y + 4, { fg, muted, accent: blue }, false, { top, bottom });
+          continue;
+        }
         if (lines) {
           const spacing = small ? 20 : 22;
           const start = Math.max(0, Math.floor((top - y - 16) / spacing)),
@@ -2712,6 +2724,12 @@ function CanvasSurface({
           </div>
           <div className="sr">
             <h1>{view.heading}</h1>
+            {view.deck?.conversation && (
+              <section aria-label="Conversation">
+                {view.deck.conversation.request && <><h2>You</h2><p>{view.deck.conversation.request}</p></>}
+                {view.deck.conversation.reply && <><h2>Meli</h2><p>{view.deck.conversation.reply}</p></>}
+              </section>
+            )}
             {view.deck && deckReading && <p>{deckReading}</p>}
             {!view.hive && <p>{view.trail}</p>}
             {view.hive && (
@@ -2734,7 +2752,9 @@ function CanvasSurface({
               : view.receipt
                 ? view.entries?.slice(visibleRows.from, visibleRows.to)
                 : view.entries
-            )?.map((e, i) => (
+            )?.map((e, i) => e.speaker ? (
+              <section key={i} aria-label={e.speaker}><h2>{e.speaker}</h2><p>{e.title}</p></section>
+            ) : (
               <p key={i}>
                 {e.title}. {e.detail}
                 {e.diagram

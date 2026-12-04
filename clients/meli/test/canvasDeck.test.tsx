@@ -582,3 +582,52 @@ it.each([[320, 265], [320, 568], [1280, 850]])(
     expect(saved).not.toHaveBeenCalled();
   },
 );
+
+it("keeps exact conversation text available to readers while sighted users page through it and explicitly confirm", () => {
+  vi.stubGlobal("innerWidth", 320);
+  vi.stubGlobal("innerHeight", 620);
+  const request = "Use a clear list.\n\n  Preserve both spaces.";
+  const reply = "I can show the matching apps in a list. ".repeat(35);
+  const confirm = vi.fn();
+  function Conversation() {
+    const [start, setStart] = useState(0);
+    return <Canvas view={{ key: "exchange", heading: "Settings", ask: vi.fn(), deck: {
+      noun: "Settings", start, selectStart: setStart, conversation: { request, reply },
+      choices: { layout: "stack", items: [] }, controls: [{ label: "Generate layout", invoke: confirm }],
+    } }} />;
+  }
+  render(<Conversation />);
+  const conversation = screen.getByRole("region", { name: "Conversation" });
+  expect(within(conversation).getAllByRole("heading").map(el => el.textContent)).toEqual(["You", "Meli"]);
+  expect(conversation.querySelectorAll("p")[0]!.textContent).toBe(request);
+  expect(conversation.querySelectorAll("p")[1]!.textContent).toBe(reply);
+  const action = rect(card("Generate layout"));
+  const oldGroup = current().getAttribute("aria-label");
+  fireEvent.keyDown(current(), { key: "ArrowDown" });
+  expect(current().getAttribute("aria-label")).not.toBe(oldGroup);
+  expect(rect(card("Generate layout"))).toEqual(action);
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(card("Generate layout"));
+  expect(confirm).toHaveBeenCalledOnce();
+});
+
+it("renders spoken receipt rows speaker-first and keeps non-conversation answer rows intact", () => {
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  const painted = vi.fn();
+  ctx.fillText = painted;
+  render(<Canvas view={{
+    key: "work", heading: "Your work", receipt: { anchor: "turn-1" }, entries: [
+      { title: "Work exchange", kind: "section", anchor: "turn-1" },
+      { title: "My  exact request", kind: "utterance", detail: "You", speaker: "You" },
+      { title: "First reply.\n  Second line.", kind: "answer", detail: "Meli", speaker: "Meli" },
+      { title: "A record property", kind: "answer", detail: "Status" },
+    ],
+  }} />);
+  const positions = new Map(painted.mock.calls.map(([text, , y]) => [text, y]));
+  expect(positions.get("You")).toBeLessThan(positions.get("My  exact request"));
+  expect(positions.get("My  exact request")).toBeLessThan(positions.get("Meli"));
+  expect(positions.get("Meli")).toBeLessThan(positions.get("First reply."));
+  expect(positions.get("First reply.")).toBeLessThan(positions.get("  Second line."));
+  expect(positions.get("Status")).toBeGreaterThan(positions.get("A record property"));
+  expect(screen.getByRole("region", { name: "Meli" }).querySelector("p")!.textContent).toBe("First reply.\n  Second line.");
+});

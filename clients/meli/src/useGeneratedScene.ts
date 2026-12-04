@@ -13,6 +13,7 @@ import { fetchScene, type Request } from "./data";
 import type { Action } from "./Canvas";
 import type { ChoiceDeck } from "./choiceDeck";
 import { VisualHistory, type VisualRevision } from "./visualHistory";
+import { observeLayoutAction, observeLayoutAsk, type LayoutAction } from "./layoutUsage";
 import { failureRecovery, LayoutRequestHint, remainingWait, useRecoveryCountdown } from "./generationRecovery";
 
 import {
@@ -42,6 +43,19 @@ import {
 
 // The verified API client belongs to one signed-in Meli. The same UTC budget
 // covers its utility and result views. A completed receipt may still be replayed.
+export const defaultLayoutRequest = "Give this view a fresh, different layout that fits the same content.";
+
+function asksForLayout(text: string) {
+  const words = text.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ")
+    .replace(/^(?:please )?(?:(?:can|could|would) you )?(?:please )?/i, "");
+  // A current-view imperative stays scoped to the preview assessor, including
+  // any trailing instructions. A request for a different view of other data
+  // belongs to ordinary Ask.
+  return /^(?:regenerate|redesign|restyle|rearrange|change|switch) (?:this|the current|my current) (?:view|layout)\b/i.test(words)
+    || /^(?:give|show) me (?:a (?:fresh|new|different)|another) (?:view|layout)(?:$| please$| (?:as|in|using|with|and)\b| (?:for|of) (?:this|the current) (?:view|screen|data|content)\b)/i.test(words)
+    || /^give this view a (?:fresh,? |different |new )+layout\b/i.test(words);
+}
+
 const knownDailyLimit = new WeakMap<Request, LayoutRequestHint>();
 
 export function useGeneratedScene(
@@ -93,6 +107,11 @@ export function useGeneratedScene(
     if (historyPosition) historyPosition.visuals = { request, scope, authority: authorityKey, history };
     return history;
   }, [request, scope, resetOn, position, historyPosition, authorityKey]);
+  const activeHistory = useRef<VisualHistory | null>(history);
+  useLayoutEffect(() => {
+    activeHistory.current = history;
+    return () => { activeHistory.current = null; };
+  }, [history]);
   const currentSignature = useRef(signature);
   currentSignature.current = signature;
   const [, repaint] = useReducer((n: number) => n + 1, 0);
@@ -114,6 +133,15 @@ export function useGeneratedScene(
   const ready = saved?.signature === signature;
   const spec = history.scene(historyOwner, ready ? cached : initial);
   const activeRevision = history.selected(historyOwner);
+  const conversation = history.conversation(historyOwner);
+  const owner = useRef(historyOwner);
+  owner.current = historyOwner;
+  const shapeKey = ready ? saved.key : undefined;
+  const presentation = spec?.parts?.[0]?.type;
+  const observe = useCallback((action: LayoutAction) => {
+    if (shapeKey && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)
+      observeLayoutAction(request, shapeKey, action, presentation);
+  }, [shapeKey, request, presentation, history, historyOwner, signature]);
   const isDefault = !!(
     spec &&
     saved?.starred &&
@@ -136,6 +164,7 @@ export function useGeneratedScene(
   const [command, edit] = useState<{
     action: FeedbackAction;
     id: number;
+    initialValue?: string;
   } | null>(null);
   const token = useRef(0),
     pending = useRef<AbortController | null>(null);
@@ -233,7 +262,11 @@ export function useGeneratedScene(
         if (!record(row) || typeof row.id !== "string") return [];
         const previous = checkedScene(row.previous, model.fields, model.segmented);
         const result = checkedScene(row.result, model.fields, model.segmented);
-        return previous && result ? [{ id: row.id, previous, result }] : [];
+        const instruction = typeof row.instruction === "string" && row.instruction.trim() ? row.instruction : undefined;
+        if (!previous || (row.result != null && !result) || (!result && !instruction)) return [];
+        const reply = typeof row.reply === "string" ? row.reply.trim() : undefined;
+        const eligible = reply && typeof row.eligible === "boolean" ? row.eligible : undefined;
+        return [{ id: row.id, previous, result: result ?? undefined, instruction, eligible, reply }];
       });
       if (history.restore(historyOwner, signature, cached, stops)) repaint();
     }).catch(error => {
@@ -262,16 +295,17 @@ export function useGeneratedScene(
     feedbackJob.current = null;
     pending.current = null;
   }, [history]);
-  function begin(action: FeedbackAction) {
+  function begin(action: FeedbackAction, initialValue?: string) {
     if (!spec || !saved || !ready || pending.current) return;
     flushSync(() => {
       explain("");
       notify("");
-      edit({ id: ++token.current, action });
+      edit({ id: ++token.current, action, initialValue });
     });
   }
   function closeCommand() {
     if (!command) return;
+    token.current++;
     const label = feedbackName[command.action] + " visual";
     edit(null);
     explain("");
@@ -282,20 +316,56 @@ export function useGeneratedScene(
       control?.focus({ preventScroll: true });
     });
   }
-  async function regenerate(noteText: string, retry?: VisualRevision) {
-    if (!spec || !saved || !ready || pending.current) return;
-    if (retry && (retry !== activeRevision || !retry.recovery || remainingWait(retry.recovery) > 0)) return;
-    const previousRecovery = retry?.recovery;
-    const revision =
-      retry ??
-      history.add(
-        historyOwner,
-        signature,
-        spec,
-        start ?? page,
-        noteText,
-        searchTurn,
-      );
+  async function draftLayout(text: string) {
+    if (!spec || !saved || !ready || pending.current || activeHistory.current !== history || owner.current !== historyOwner || currentSignature.current !== signature) {
+      notify("Wait for this view to finish loading before requesting a layout.");
+      return;
+    }
+    const revision = history.add(historyOwner, signature, spec, start ?? page, text.trim() || defaultLayoutRequest, searchTurn);
+    const ctrl = new AbortController();
+    pending.current = ctrl;
+    flushSync(() => {
+      edit(null);
+      explain("");
+      notify("");
+      lock(true);
+      repaint();
+    });
+    try {
+      const result = await request("/meli/scenes/" + saved.key + "/preview", "POST", {
+        instruction: revision.note, context: generationContext(model, choices, capabilities), scene: spec,
+        ...(directory ? { directory: { ...directory, group: historyOwner, id: revision.requestId } } : {eventId: revision.requestId}),
+      }, ctrl.signal);
+      ctrl.signal.throwIfAborted();
+      if (!record(result) || result.instruction !== revision.note || typeof result.eligible !== "boolean"
+          || typeof result.reply !== "string" || !result.reply.trim() || (result.id !== undefined && result.id !== revision.requestId))
+        throw new Error("Invalid layout preview");
+      revision.conversation!.eligible = result.eligible;
+      revision.conversation!.reply = result.reply.trim();
+    } catch (e) {
+      revision.conversation!.reply = "Meli couldn’t check this request. You can revise it and try again.";
+      if (!ctrl.signal.aborted && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)
+        notify(problem(e, "Meli couldn’t check your layout request."));
+    } finally {
+      if (pending.current === ctrl) {
+        pending.current = null;
+        lock(false);
+      }
+    }
+  }
+  async function generate(revision: VisualRevision, retry = false) {
+    if (!saved || !ready || pending.current || activeHistory.current !== history || owner.current !== historyOwner || currentSignature.current !== signature) return;
+    if (retry) {
+      if (history.selected(historyOwner) !== revision || !revision.recovery || remainingWait(revision.recovery) > 0) return;
+    } else if (history.conversation(historyOwner) !== revision || revision.conversation?.confirmed) return;
+    const ctrl = new AbortController();
+    pending.current = ctrl;
+    const previousRecovery = revision.recovery;
+    if (!retry && !history.confirm(historyOwner, revision, searchTurn)) {
+      pending.current = null;
+      return;
+    }
+    const source = revision.conversation?.previous ?? revision.scene;
     if (previousRecovery?.kind === "newAttempt") revision.requestId = crypto.randomUUID();
     const limit = knownDailyLimit.get(request);
     if (limit && remainingWait(limit.recovery) <= 0) knownDailyLimit.delete(request);
@@ -303,11 +373,11 @@ export function useGeneratedScene(
       revision.recovery = limit.recovery;
       revision.progress = { id: revision.id, state: "error", message: limit.message };
       edit(null);
+      pending.current = null;
+      lock(false);
       repaint();
       return;
     }
-    const ctrl = new AbortController();
-    pending.current = ctrl;
     feedbackJob.current = { revision };
     revision.recovery = undefined;
     const began = performance.now();
@@ -316,6 +386,7 @@ export function useGeneratedScene(
       repaint();
     };
     flushSync(() => {
+      revision.progress = { id: revision.id, state: "loading", message: "Codex is designing your layout…" };
       lock(true);
       edit(null);
       explain("");
@@ -323,7 +394,6 @@ export function useGeneratedScene(
       repaint();
     });
     try {
-      progress("loading", "Codex is designing your layout…");
       const result = await request(
         "/meli/scenes/" + saved.key + "/regenerate",
         "POST",
@@ -331,8 +401,9 @@ export function useGeneratedScene(
           requestId: revision.requestId,
           ...(directory && { directory: { ...directory, group: historyOwner, id: revision.id.slice((historyOwner + "/layout-").length) } }),
           provider: "codex",
-          scene: spec,
-          instruction: noteText,
+          confirmed: true,
+          scene: source,
+          instruction: revision.note,
           context: generationContext(model, choices, capabilities),
         },
         ctrl.signal,
@@ -340,7 +411,7 @@ export function useGeneratedScene(
       if (ctrl.signal.aborted) return;
       const next = generatedScene(
         record(result) && result.scene,
-        spec,
+        source,
         model,
         choices,
         capabilities,
@@ -417,6 +488,7 @@ export function useGeneratedScene(
       );
       if (ctrl.signal.aborted) return;
       if (currentSignature.current !== signature) return;
+      observe(action);
       const other = (s: Scene) => !sceneEquals(s, spec);
       const liked = action === "like" ? [spec, ...saved.liked.filter(other)] :
         action === "dislike" ? saved.liked.filter(other) : saved.liked;
@@ -436,15 +508,25 @@ export function useGeneratedScene(
     }
   }
   async function submit(noteText: string) {
-    if (!command) return;
-    if (command.action === "regenerate") return regenerate(noteText);
+    if (!command || command.id !== token.current) return;
+    if (command.action === "regenerate") {
+      token.current++;
+      return draftLayout(noteText);
+    }
     return vote(command.action, noteText);
   }
   const recovery = activeRevision?.progress?.state === "error" ? activeRevision.recovery : undefined;
   const duration = useRecoveryCountdown(recovery);
   const openingWait = useRecoveryCountdown(openRecovery);
   const recoveryActions: Action[] = [];
-  if (recovery?.kind === "revise") {
+  if (conversation?.conversation && !conversation.conversation.confirmed) {
+    if (conversation.conversation.eligible !== true) {
+      if (!busy) recoveryActions.push({label: "Revise request", invoke: () => begin("regenerate", conversation.note)});
+    } else recoveryActions.push({
+      label: "Generate layout", emphasis: "primary", disabled: !ready || busy,
+      invoke: () => generate(conversation),
+    });
+  } else if (recovery?.kind === "revise") {
     recoveryActions.push({ label: "Revise request", invoke: () => begin("regenerate") });
   } else if (activeRevision && recovery && recovery.kind !== "none") {
     recoveryActions.push({
@@ -452,11 +534,11 @@ export function useGeneratedScene(
       detailLabel: duration,
       description: duration ? "Available in " + duration : undefined,
       disabled: !!duration || !ready || busy,
-      invoke: () => void regenerate(activeRevision.note, activeRevision),
+      invoke: () => void generate(activeRevision, true),
     });
   }
   const disabled =
-    !enabled || !ready || !spec || busy || !!activeRevision?.progress;
+    !enabled || !ready || !spec || busy || !!activeRevision?.progress || !!conversation;
   const actions: Action[] = (["like", "dislike", "regenerate"] as const).map(
     (action) => ({
       label: feedbackName[action] + " visual",
@@ -479,7 +561,20 @@ export function useGeneratedScene(
   return {
     spec,
     cached,
+    observe,
+    ask: (text: string, fallback?: (words: string) => void) => {
+      // Only a request to change this presentation belongs to the layout path.
+      // Other work and directory commands keep their current routing.
+      if (asksForLayout(text)) {
+        void draftLayout(text);
+      } else if (fallback) {
+        if (shapeKey && text.trim() && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)
+          observeLayoutAsk(request, shapeKey, text, presentation);
+        fallback(text);
+      }
+    },
     progress: opening ?? activeRevision?.progress,
+    conversation: !!conversation,
     hasRevisions: history.hasRevisions(historyOwner),
     withHistory: (deck: ChoiceDeck): ChoiceDeck => opening ? {
       ...deck, sections: undefined, choices: {layout: "stack", items: []}, progress: opening, start: 0,
@@ -498,7 +593,7 @@ export function useGeneratedScene(
         },
         recoveryActions,
       ),
-    groupId: activeRevision?.id ?? historyOwner,
+    groupId: conversation?.conversation?.id ?? activeRevision?.id ?? historyOwner,
     ready,
     page,
     setPage,
@@ -506,11 +601,12 @@ export function useGeneratedScene(
     command: command
       ? {
           id: command.id,
+          initialValue: command.initialValue,
           label: feedbackName[command.action],
           busy,
           placeholder:
             command.action === "regenerate"
-              ? "Describe the layout for Codex…"
+              ? defaultLayoutRequest
               : command.action === "like"
                 ? "What do you like? (optional)"
                 : "What could be better? (optional)",

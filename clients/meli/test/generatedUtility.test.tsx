@@ -40,6 +40,10 @@ function choices() {
     surface.entries!.flatMap((e) => e.choices?.items ?? [])
   );
 }
+async function confirmed(text: string) {
+  await act(async () => surface.command!.submit(text));
+  await act(async () => surface.deck!.controls.find(a => a.label === "Generate layout")!.invoke());
+}
 function layout() {
   return (
     surface.deck?.choices.layout ??
@@ -62,7 +66,9 @@ function scenes() {
   }));
   const request = vi.fn(
     async (path: string, method = "GET", body?: unknown) => {
-      const pref = body as { scene: Scene; action?: string; reason?: string };
+      const pref = body as { scene: Scene; action?: string; reason?: string; instruction?: string };
+      if (path.endsWith("/usage")) return {};
+      if (path.endsWith("/preview")) return { instruction: pref.instruction, eligible: true, reply: "Ready to generate a different layout for this view." };
       const key = path.replace(/\/(feedback|regenerate)$/, "");
       const state = () => ({
           scene:
@@ -200,7 +206,9 @@ describe("generated utility views", () => {
     act(() => choices()[0]!.action!());
     expect(rows[1]!.open).toHaveBeenCalledOnce();
     expect(replacement).toHaveBeenCalledOnce();
-    expect(request.mock.calls.map(([, m]) => m)).toEqual(["GET", "GET", "PUT"]);
+    expect(request.mock.calls.filter(([path]) => !path.endsWith("/usage")).map(([, m]) => m)).toEqual(["GET", "GET", "PUT"]);
+    const usage = request.mock.calls.filter(([path]) => path.endsWith("/usage")).map(([, , body]) => body);
+    expect(usage).toEqual(["page","select","select"].map(action => ({action, presentation:"summary", eventId:expect.any(String)})));
     const writes = JSON.stringify(request.mock.calls);
     expect(writes).not.toMatch(
       /Same label|Operators|Developers|test-receipt|Unavailable/,
@@ -297,7 +305,7 @@ describe("generated utility views", () => {
     });
     const request = vi.fn(
       async (path: string, method = "GET", body?: unknown) => {
-        if (method === "POST") await writing;
+        if (path.endsWith("/regenerate")) await writing;
         return saved.request(path, method, body);
       },
     );
@@ -315,18 +323,20 @@ describe("generated utility views", () => {
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     const note = "Just select a different view for Settings please";
     let completion: unknown;
-    act(() => {
-      completion = surface.command!.submit(note);
-    });
+    await act(async () => surface.command!.submit(note));
+    const preview = request.mock.calls.find(([path]) => path.endsWith("/preview"))?.[2] as {eventId:string};
+    expect(preview.eventId).toEqual(expect.any(String));
+    expect(surface.deck!.conversation).toEqual({ request: note, reply: "Ready to generate a different layout for this view." });
+    expect(surface.deck!.trail!.groups).toHaveLength(2);
+    expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate"))).toHaveLength(0);
+    const confirm = surface.deck!.controls.find(a => a.label === "Generate layout")!;
+    act(() => { completion = confirm.invoke(); confirm.invoke(); });
     const turn = surface.deck!.trail!;
     expect(surface.command).toBeUndefined();
     expect(surface.deck!.notice).toBeUndefined();
     expect(surface.deck!.progress).toMatchObject({ state: "loading" });
-    expect(turn.active).toBe(1);
-    expect(turn.groups[1]?.label).toContain(note);
-    expect(
-      request.mock.calls.filter(([, method]) => method === "POST"),
-    ).toHaveLength(1);
+    expect(turn.active).toBe(2);
+    expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate"))).toHaveLength(1);
     act(() => turn.groups[0]!.open());
     expect(surface.deck!.trail!.active).toBe(0);
     expect(surface.deck!.progress).toBeUndefined();
@@ -338,8 +348,11 @@ describe("generated utility views", () => {
     expect(surface.deck!.trail!.active).toBe(0);
     expect(layout()).toBe(original);
     act(() => surface.deck!.trail!.groups[1]!.open());
+    expect(surface.deck!.conversation?.request).toBe(note);
+    expect(surface.deck!.controls.some(action => action.label === "Generate layout")).toBe(false);
+    act(() => surface.deck!.trail!.groups[2]!.open());
     expect(surface.deck!.progress).toBeUndefined();
-    expect(surface.deck!.trail!.groups).toHaveLength(2);
+    expect(surface.deck!.trail!.groups).toHaveLength(3);
     expect(layout()).not.toBe(original);
     expect(surface.message).toBeUndefined();
     expect(
@@ -347,9 +360,9 @@ describe("generated utility views", () => {
         path.endsWith("/regenerate"),
       )[0]?.[2],
     ).toMatchObject({
-      provider: "codex",
+      provider: "codex", confirmed: true,
       instruction: note,
-      requestId: expect.any(String),
+      requestId: preview.eventId,
     });
   });
 
@@ -380,11 +393,11 @@ describe("generated utility views", () => {
         expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
       );
       act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
-      await act(async () => surface.command!.submit("use a vertical list"));
+      await confirmed("use a vertical list");
       expect(surface.deck!.progress).toMatchObject({ state: "error" });
       const id = surface.deck!.progress!.id;
       expect(surface.deck!.notice).toBeUndefined();
-      expect(surface.deck!.trail!.groups).toHaveLength(2);
+      expect(surface.deck!.trail!.groups).toHaveLength(3);
       fail = false;
       act(() =>
         surface
@@ -396,7 +409,7 @@ describe("generated utility views", () => {
       expect(layout()).toBe("stack");
       expect(ids).toHaveLength(2);
       expect(ids[0] === ids[1]).toBe(status !== 410);
-      expect(surface.deck!.trail!.groups).toHaveLength(2);
+      expect(surface.deck!.trail!.groups).toHaveLength(3);
     },
   );
 
@@ -407,7 +420,7 @@ describe("generated utility views", () => {
       done = resolve;
     });
     const request = async (path: string, method = "GET", body?: unknown) => {
-      if (method === "POST") await writing;
+      if (path.endsWith("/regenerate")) await writing;
       return saved.request(path, method, body);
     };
     const ui = (active: number) => (
@@ -443,9 +456,8 @@ describe("generated utility views", () => {
     rerender(ui(1));
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     let completion: unknown;
-    act(() => {
-      completion = surface.command!.submit("use a list");
-    });
+    await act(async () => surface.command!.submit("use a list"));
+    act(() => { completion = surface.deck!.controls.find(a => a.label === "Generate layout")!.invoke(); });
     rerender(ui(0));
     expect(surface.deck!.progress).toBeUndefined();
     await act(async () => {
@@ -456,7 +468,7 @@ describe("generated utility views", () => {
     expect(surface.deck!.trail!.active).toBe(0);
     rerender(ui(1));
     expect(layout()).toBe("stack");
-    expect(surface.deck!.trail!.active).toBe(2);
+    expect(surface.deck!.trail!.active).toBe(3);
   });
 
   it("finishes a revision in its originating shape and restores it after returning from an operation", async () => {
@@ -486,7 +498,8 @@ describe("generated utility views", () => {
     await waitFor(() => expect(regenerate().disabled).toBe(false));
     act(() => regenerate().invoke());
     let completion: unknown;
-    act(() => { completion = surface.command!.submit("A different view please"); });
+    await act(async () => surface.command!.submit("A different view please"));
+    act(() => { completion = surface.deck!.controls.find(a => a.label === "Generate layout")!.invoke(); });
     mounted.rerender(ui(1));
     expect(surface.deck!.progress).toBeUndefined();
     await act(async () => { finish(); await completion; });
@@ -521,9 +534,9 @@ describe("generated utility views", () => {
     );
     expect(surface.deck).toBeUndefined();
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
-    await act(async () => surface.command!.submit("use a list"));
+    await confirmed("use a list");
     const deck = surface.deck!;
-    expect(deck.trail!.groups).toHaveLength(2);
+    expect(deck.trail!.groups).toHaveLength(3);
     expect(deck.sections?.[0]).toMatchObject({
       noun: "First batch",
       choices: { layout: "stack" },
@@ -546,9 +559,9 @@ describe("generated utility views", () => {
     act(() => button("like").invoke());
     const reason = "I like seeing my theme choices side by side";
     await act(async () => surface.command!.submit(reason));
-    expect(request.mock.calls.at(-1)?.[2]).toMatchObject({ action: "like", reason });
+    expect(request.mock.calls.filter(([path]) => path.endsWith("/feedback")).at(-1)?.[2]).toMatchObject({ action: "like", reason });
     act(() => button("regenerate").invoke());
-    await act(async () => surface.command!.submit("just come up with something different"));
+    await confirmed("just come up with something different");
     expect(layout()).not.toBe(original);
     expect(button("bookmark").pressed).toBe(false);
     await act(async () => button("bookmark").invoke());
@@ -761,9 +774,7 @@ describe("generated utility views", () => {
       layout: { ...s.layout, pageSize: 3, rowDividers: "line" },
     }));
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
-    await act(async () =>
-      surface.command!.submit("put actions above the choices"),
-    );
+    await confirmed("put actions above the choices");
     expect(surface.deck?.progress?.message).toMatch(/below the choices/);
     expect(surface.deck?.notice).toBeUndefined();
     act(() =>
@@ -771,9 +782,7 @@ describe("generated utility views", () => {
         .deck!.controls.find((a) => a.label === "Revise request")!
         .invoke(),
     );
-    await act(async () =>
-      surface.command!.submit("show 3 per page and show dividers"),
-    );
+    await confirmed("show 3 per page and show dividers");
     expect(surface.deck?.limit).toBe(3);
     expect(surface.deck?.choices).toMatchObject({
       layout: "stack",
@@ -825,9 +834,7 @@ describe("generated utility views", () => {
     rerender(ui(rows.slice(0, 1), "one", 2));
     expect(surface.deck!.fitKey).toBe(original);
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
-    await act(async () =>
-      surface.command!.submit("use a vertical list and compact rows"),
-    );
+    await confirmed("use a vertical list and compact rows");
     const revised = surface.deck!.fitKey;
     expect(revised).toBeTruthy();
     expect(revised).not.toBe(original);
@@ -848,7 +855,7 @@ describe("generated utility views", () => {
     );
     expect(surface.deck!.fitKey).toBe(revised);
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
-    await act(async () => surface.command!.submit("show 4 per page"));
+    await confirmed("show 4 per page");
     expect(surface.deck!.fitKey).not.toBe(revised);
   });
   it("ignores a previous search's measurements until the current fit arrives and keeps a visible staged choice during reflow", async () => {
@@ -891,7 +898,7 @@ describe("generated utility views", () => {
       ...s,
       layout: { ...s.layout, pageSize: 3 },
     }));
-    await act(async () => surface.command!.submit("3 apps per page"));
+    await confirmed("3 apps per page");
     expect(selectStart).toHaveBeenLastCalledWith(9, {});
   });
   it("reuses a legacy visual while allowing measured capacity and preserves an explicitly saved six on remount", async () => {
@@ -937,7 +944,7 @@ describe("generated utility views", () => {
       ...s,
       layout: { ...s.layout, pageSize: 6 },
     }));
-    await act(async () => surface.command!.submit("show 6 per page"));
+    await confirmed("show 6 per page");
     expect(surface.deck?.limit).toBe(6);
     expect(current.get(oldKey)).toEqual(old);
     await act(async () => surface.feedbackActions!.find(a => a.glyph === "bookmark")!.invoke());
@@ -993,7 +1000,7 @@ describe("generated utility views", () => {
       expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
-    await act(async () => surface.command!.submit("use a list"));
+    await confirmed("use a list");
     expect(surface.deck?.progress?.message).toMatch(/doesn’t fit this view/);
     expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
       true,
@@ -1010,7 +1017,7 @@ describe("generated utility views", () => {
     await act(async () => surface.command!.submit("list"));
     expect(surface.feedbackActions!.find((a) => a.glyph === "like")?.pressed).toBe(true);
     expect(
-      request.mock.calls.filter(([, method]) => method === "POST"),
+      request.mock.calls.filter(([path, method]) => method === "POST" && !path.endsWith("/preview") && !path.endsWith("/usage")),
     ).toHaveLength(2);
   });
   it("preserves the local search command, receipt anchors and the distinct utility schema scopes", async () => {
@@ -1038,7 +1045,7 @@ describe("generated utility views", () => {
     await waitFor(() =>
       expect(request.mock.calls.filter(([, m]) => m === "PUT")).toHaveLength(1),
     );
-    expect(surface.command).toBe(find);
+    expect(surface.command).toMatchObject({label:find.label, purpose:find.purpose, cancel:find.cancel});
     expect(surface.feedbackHeading).toMatchObject({ label: "Services", detail: "2 total" });
     expect(surface.feedbackActions?.every((a) => a.disabled)).toBe(true);
     expect(surface.entries?.map((e) => e.anchor ?? e.kind)).toEqual([
@@ -1079,7 +1086,7 @@ it("shares a quota receipt across Settings, Apps and results, then retries the o
     const action = () => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!;
     await waitFor(() => expect(action().disabled).toBe(false));
     act(() => action().invoke());
-    await act(async () => surface.command!.submit("Another view please"));
+    await confirmed("Another view please");
     expect(surface.deck!.controls.map((a) => a.label)).toEqual(["Try again"]);
     const retry = surface.deck!.controls[0]!;
     expect(retry).toMatchObject({ disabled: true, detailLabel: "4m 00s" });
@@ -1165,5 +1172,113 @@ it("reopens a daily directory on its default with previously generated versions 
   await waitFor(() => expect(bookmark().pressed).toBe(true));
   expect(surface.deck!.choices.layout).toBe("stack");
   expect(surface.deck!.trail!.groups.map(g => g.id)).toEqual(rail.groups.map(g => g.id));
-  expect(request.mock.calls.every(([, method = "GET"]) => method === "GET")).toBe(true);
+  expect(request.mock.calls.every(([path, method = "GET"]) => method === "GET" || path.endsWith("/usage"))).toBe(true);
+});
+
+it("assesses typed layout requests before confirmation, keeps other Ask routing, and fails closed on denial or errors", async () => {
+  const saved = scenes(), ordinary = vi.fn();
+  const fallback = "Give this view a fresh, different layout that fits the same content.";
+  const reply = "Ready to generate a different layout for this view.";
+  let decision: "pending" | "allowed" | "denied" | "offline" | "malformed" = "pending";
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const request = vi.fn(async (path: string, method = "GET", body?: unknown) => {
+    if (path.endsWith("/preview")) {
+      const {instruction} = body as { instruction: string };
+      if (decision === "pending") await gate;
+      if (decision === "denied") return {instruction, eligible: false, reply: "Try a layout change, such as a list."};
+      if (decision === "offline") throw new TypeError("offline");
+      if (decision === "malformed") return {instruction, eligible: "true", reply};
+      return {instruction, eligible: true, reply};
+    }
+    return saved.request(path, method, body);
+  });
+  render(<GeneratedUtility scope="settings" directoryGoal="work" items={items()} schema={schema}
+    request={request} view={{...view, ask: ordinary}} pagination={{noun:"Settings", start:0, selectStart:vi.fn(),
+      trail:{active:0, authorityKey:"work", groups:[{id:"search-0",label:"All settings",start:0,open:vi.fn()}]}}} />);
+  const calls = (ending: string) => request.mock.calls.filter(([path]) => path.endsWith(ending));
+  const action = (label: string) => surface.deck!.controls.find(a => a.label === label);
+  act(() => surface.ask!("regenerate this view"));
+  expect(ordinary).not.toHaveBeenCalled();
+  expect(calls("/preview")).toHaveLength(0);
+  await waitFor(() => expect(surface.feedbackActions!.some(a => !a.disabled)).toBe(true));
+  act(() => surface.ask!("Summarize my last meeting"));
+  expect(ordinary).toHaveBeenCalledWith("Summarize my last meeting");
+  expect(calls("/usage").map(call => call[2])).toEqual([
+    {action:"ask.explain",presentation:expect.any(String),eventId:expect.any(String)},
+  ]);
+  act(() => surface.feedbackActions!.find(a => a.glyph === "regenerate")!.invoke());
+  expect(surface.command!.placeholder).toBe(fallback);
+  let checking: unknown;
+  act(() => { checking = surface.command!.submit("   "); });
+  expect(surface.deck!.conversation?.request).toBe(fallback);
+  expect(action("Generate layout")).toBeUndefined();
+  expect(surface.deck!.progress).toBeUndefined();
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+  await act(async () => { decision = "allowed"; release(); await checking; });
+  expect(surface.deck!.conversation).toEqual({request:fallback, reply});
+  const proposal = calls("/preview")[0]![2] as {directory:{id:string}};
+  expect(proposal).toMatchObject({instruction:fallback, directory:{goal:"work", surface:"settings", group:"search-0", id:expect.any(String)}});
+  const confirm = action("Generate layout")!;
+  act(() => surface.deck!.trail!.groups[0]!.open());
+  await act(async () => confirm.invoke());
+  expect(calls("/regenerate")).toHaveLength(0);
+  act(() => surface.deck!.trail!.groups[1]!.open(2));
+  expect(surface.deck!.start).toBe(2);
+  await act(async () => {
+    const again = action("Generate layout")!;
+    const started = again.invoke(); again.invoke(); await started;
+  });
+  expect(calls("/regenerate")).toHaveLength(1);
+  expect(calls("/regenerate")[0]![2]).toMatchObject({confirmed:true, instruction:fallback, directory:proposal.directory});
+  expect(surface.deck!.trail!.groups).toHaveLength(3);
+  act(() => surface.ask!("Show me a different view of last month's sales"));
+  expect(ordinary).toHaveBeenCalledWith("Show me a different view of last month's sales");
+  for (const [outcome, words] of [
+    ["denied", "Please redesign this layout and send a message"],
+    ["offline", "Regenerate this view as a grid"],
+    ["malformed", "give me a different layout"],
+  ] as const) {
+    decision = outcome;
+    await act(async () => surface.ask!(words));
+    await waitFor(() => expect(action("Revise request")).toBeDefined());
+    expect(ordinary).toHaveBeenCalledTimes(2);
+    expect(action("Generate layout")).toBeUndefined();
+    expect(surface.deck!.conversation?.request).toBe(words);
+    if (decision === "denied") expect(surface.deck!.conversation?.reply).toBe("Try a layout change, such as a list.");
+    else expect(surface.deck!.conversation?.reply).toContain("couldn’t check");
+    act(() => action("Revise request")!.invoke());
+    expect(surface.command!.initialValue).toBe(words);
+    act(() => surface.command!.cancel());
+  }
+  expect(calls("/regenerate")).toHaveLength(1);
+});
+
+it("restores the verified replies, draft permissions, and completed conversations without fabricating legacy turns", async () => {
+  const fields = ["name","category"];
+  const original: Scene = { version:1, kind:"collection", accent:"fern", fields, parts:[{type:"summary",fields}] };
+  const result: Scene = {...original, parts:[{type:"records",fields}]};
+  const rows = [
+    {id:"first", previous:original, instruction:"use cards", reply:"Ready to try cards.", eligible:true},
+    {id:"second", previous:original, instruction:"order a pizza", reply:"I can help with this layout.", eligible:false},
+    {id:"third", previous:original, result, instruction:"try a list", reply:"Ready to try a list.", eligible:true},
+    {id:"legacy", previous:original, result},
+  ];
+  const request = vi.fn(async (p: string) => p.includes("/session-layouts?") ? rows : {scene:original, default:original});
+  render(<GeneratedUtility scope="settings" schema={schema} items={items()} directoryGoal="verified-work"
+    request={request} view={{...view,position:{}}} pagination={{noun:"Settings",start:0,selectStart:vi.fn()}} />);
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(6));
+  const select = (index: number) => act(() => surface.deck!.trail!.groups[index]!.open());
+  select(1);
+  expect(surface.deck!.conversation).toEqual({request:"use cards",reply:"Ready to try cards."});
+  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Generate layout"]);
+  select(2);
+  expect(surface.deck!.conversation).toEqual({request:"order a pizza",reply:"I can help with this layout."});
+  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Revise request"]);
+  select(3);
+  expect(surface.deck!.conversation?.reply).toBe("Ready to try a list.");
+  expect(surface.deck!.controls).toEqual([]);
+  select(4); expect(surface.deck!.conversation).toBeUndefined();
+  select(5); expect(surface.deck!.conversation).toBeUndefined();
+  expect(request.mock.calls.every(([p]) => !p.endsWith("/regenerate"))).toBe(true);
 });

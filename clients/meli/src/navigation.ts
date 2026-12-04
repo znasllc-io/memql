@@ -121,7 +121,7 @@ export interface CanvasPosition {
     values: Record<string, string>;
     result?: Extract<Place, { type: "result" }>;
   };
-  receipt?: { key: string; intro: number; offset: number };
+  receipt?: { key: string; intro: number; offset: number; group?: string };
 }
 export class Journey {
   readonly entries: Place[];

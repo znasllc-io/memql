@@ -806,11 +806,18 @@ function Workspace() {
             (item.phase === "completed" &&
               manual.some((t) => t.kind === "query" && t.name === item.name))),
       );
-    if (a && !handled.current.has(a.id)) {
-      handled.current.add(a.id);
-      activity(a);
+    if (a && !handled.current.has(a.id) && (activeTurn.answer || activeTurn.acknowledgement || !state.busy)) {
+      const turnKey = "turn-" + activeTurn.id;
+      const timer = window.setTimeout(() => {
+        if (current.current !== place || handled.current.has(a.id)) return;
+        const visibleGroup = journey.position.receipt?.group;
+        if (visibleGroup && visibleGroup !== turnKey) return;
+        handled.current.add(a.id);
+        activity(a);
+      }, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 500);
+      return () => window.clearTimeout(timer);
     }
-  }, [activeTurn, place, manual, state.loading, state.openingId]);
+  }, [activeTurn, place, manual, state.busy, state.loading, state.openingId]);
   const notif = (failure?: MeliFailure) => {
     const notice = failure ? inbox.record(failure, "work") : undefined;
     const at = Date.now();
@@ -1000,6 +1007,7 @@ function Workspace() {
           .split("\n\nSelected pipeline run: ")[0]!
           .split("\n\nSelected record context: ")[0]!,
         detail: "You",
+        speaker: "You",
         kind: "utterance",
       });
     if (t.answer || t.error || t.acknowledgement)
@@ -1009,6 +1017,7 @@ function Workspace() {
           : t.answer || t.acknowledgement || "",
         failure: t.error instanceof MeliFailure ? t.error : undefined,
         detail: productName,
+        speaker: "Meli",
         kind: "answer",
       });
     if (!t.answer && t.workTitle)
@@ -1496,6 +1505,8 @@ function Workspace() {
         .reverse()
         .find((turn) => sameRow(turn.goalId || "", place.goalId!))
     : undefined;
+  const submittedTurn = initiatingVisit.current === place && activeTurn?.id === activeSubmission.current
+    ? activeTurn : undefined;
   const retryTurn = goalTurn ?? activeTurn;
   const savedTitle = state.conversations.find(
     (c) => c.id === state.selectedId,
@@ -1516,10 +1527,9 @@ function Workspace() {
             ? {
                 anchor: shownReview
                   ? "review-" + shownReview.id
-                  : goalTurn
-                    ? "turn-" + goalTurn.id
-                    : groups.at(-1)!.key,
-                passive: true,
+                  : submittedTurn ? "turn-" + submittedTurn.id
+                  : goalTurn ? "turn-" + goalTurn.id : groups.at(-1)!.key,
+                passive: !submittedTurn,
               }
             : undefined,
           wrapHeading: true,

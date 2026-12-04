@@ -16,6 +16,8 @@ import {
 } from "./workChoices";
 import { layoutWorkControls, workControlRowHeight } from "./workControls";
 import { feedbackHeader } from "./workFeedback";
+import { fitConversation, type ConversationMeasure, type ConversationPage, type ConversationTurn } from "./conversationLayout";
+export type { ConversationTurn } from "./conversationLayout";
 
 export interface DeckAnchor {
   group: string;
@@ -49,6 +51,7 @@ export interface ChoiceDeck {
   progress?: VisualProgress;
   progressTotal?: number;
   sections?: DeckSection[];
+  conversation?: ConversationTurn;
   filtered?: boolean;
   trail?: ChoiceDeckTrail;
   noun: string;
@@ -296,9 +299,11 @@ type ChoiceFrame = ReturnType<typeof layoutChoicePage>;
 interface SectionFrame extends ChoiceFrame {
   graph?: { diagram: Diagram; compact: boolean };
   paragraph?: string[];
+  conversationPage?: ConversationPage;
   pageLabels?: string[];
 }
 export class DeckMeasureCache {
+  readonly conversations = new WeakMap<ConversationTurn, ConversationMeasure>();
   readonly choices = new WeakMap<
     WorkChoices,
     { key: string; starts: number[] }
@@ -324,7 +329,9 @@ function layoutDeckWithFooter(
   paging: boolean,
   cache?: DeckMeasureCache,
 ): SectionFrame {
-  const sections = deck.sections;
+  const sections: (DeckSection | { noun: string; conversation: ConversationTurn })[] | undefined = deck.conversation
+    ? [{ noun: "Conversation", conversation: deck.conversation }]
+    : deck.sections;
   if (!sections?.length)
     return layoutChoicePage(c, deck, box, wrap, feedbackCount, paging, cache);
   const shell = layoutChoicePage(c, deck, box, wrap, feedbackCount, paging);
@@ -407,6 +414,19 @@ function layoutDeckWithFooter(
             extent,
           ).announcement,
       );
+    } else if ("conversation" in section) {
+      const turn = section.conversation;
+      const fitted = fitConversation(c, turn, middle.w, middle.h, cache?.conversations);
+      pages = fitted.map(p => p.start);
+      extent = turn.request.length + turn.reply.length + 2;
+      const at = pageAt(pages, local), page = fitted[at]!;
+      const messages = Number(!!turn.request) + Number(!!turn.reply);
+      const detail = (i: number) => pages.length > 1
+        ? (i + 1) + " of " + pages.length : messages + (messages === 1 ? " message" : " messages");
+      ranges = pages.map((_, i) => section.noun + ", " + detail(i));
+      const heading = { label: section.noun, detail: detail(at), announcement: ranges[at]! };
+      body = { ...shell, conversationPage: page, heading, pageTitle: heading.announcement,
+        contentY: centeredContent(middle, shell.markerY, page.height) };
     } else {
       // Text has no height limit in a backend result. Wrap the full value and
       // partition it at line boundaries using the measured space between rails.

@@ -170,6 +170,7 @@ it("keeps field values local and all form actions available after regenerating a
   } };
   const mock = vi.fn<Request>(async (path, method, body) => {
     const pref = body as { scene: Scene; context?: { view: string } };
+    if (path.endsWith("/preview")) return {instruction: (body as {instruction:string}).instruction, eligible:true, reply:"Ready."};
     if (path.endsWith("/regenerate")) {
       expect(pref.context?.view).toBe("Disconnect an external connection");
       return { scene: { ...pref.scene, parts: [{ type: "records", fields: ["name"] }] } };
@@ -187,6 +188,7 @@ it("keeps field values local and all form actions available after regenerating a
   act(() => canvas.command!.submit("private-connection-id"));
   act(() => feedback("regenerate").invoke());
   await act(async () => canvas.command!.submit("Give me a different view"));
+  await act(async () => canvas.deck!.controls.find(a=>a.label === "Generate layout")!.invoke());
   await act(async () => feedback("bookmark").invoke());
   await waitFor(() => expect(feedback("bookmark").pressed).toBe(true));
   expect(feedback("like").pressed).toBe(false);

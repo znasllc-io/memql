@@ -226,7 +226,9 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
       }),
     )
     .mockResolvedValue({ scene: result });
-  const request = vi.fn(async (_path: string, method: string) =>
+  const request = vi.fn(async (_path: string, method: string, body?: unknown) =>
+    _path.endsWith("/preview") ? { instruction: (body as {instruction:string}).instruction,
+      eligible:true, reply:"Ready to generate a different layout for this view." } :
     method === "GET" ? { scene: shown, rejected: [] } : design(),
   );
   render(
@@ -248,7 +250,7 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   await waitFor(() =>
     expect(rendered.feedbackActions?.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
   );
-  const post = () => request.mock.calls.filter((call) => call[1] === "POST");
+  const post = () => request.mock.calls.filter((call) => call[0].endsWith("/regenerate"));
   act(() => rendered.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
   expect(rendered.command?.label).toBe("Regenerate");
   expect(post()).toHaveLength(0);
@@ -256,6 +258,7 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   expect(post()).toHaveLength(0);
   act(() => rendered.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
   await act(async () => rendered.command!.submit("group by missing"));
+  await act(async () => rendered.deck!.controls.find(a => a.label === "Generate layout")!.invoke());
   expect(rendered.deck?.progress?.message).toMatch(/no groupable/i);
   expect(rendered.command).toBeUndefined();
   expect(rendered.deck?.notice).toBeUndefined();
@@ -266,6 +269,7 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   await act(async () =>
     rendered.command!.submit("group by team, compact rows and show dividers"),
   );
+  await act(async () => rendered.deck!.controls.find(a => a.label === "Generate layout")!.invoke());
   expect(post()).toHaveLength(2);
   expect(post()[1]).toEqual([
     expect.stringMatching(/\/regenerate$/),

@@ -1,3 +1,5 @@
+import { speakerLabelHeight } from "./conversationLayout";
+import { paragraphLeading } from "./paragraphPages";
 import type { Place } from "./navigation";
 import type { Entry } from "./Canvas";
 import type { Browse, BrowsePage } from "./collection";
@@ -53,7 +55,7 @@ export interface ReceiptLayout {
 export function receiptLayout(
   entries: Entry[],
   small: boolean,
-  wrap?: (s: string) => string[],
+  wrap?: (s: string, row: Entry) => string[],
   measureBlock?: (entry: Entry) => number | undefined,
   inlineHeights?: ReadonlyMap<string, number>,
 ): ReceiptLayout {
@@ -76,9 +78,11 @@ export function receiptLayout(
     } else if (measured !== undefined) {
       height += measured;
     } else if (wrap && (row.kind === "answer" || row.kind === "utterance")) {
-      const words = wrap(row.title);
+      const words = wrap(row.title, row);
       lines.set(i, words);
-      height += 24 + words.length * (small ? 20 : 22) + (row.detail ? 20 : 0);
+      height += row.speaker
+        ? 20 + speakerLabelHeight + words.length * paragraphLeading
+        : 24 + words.length * (small ? 20 : 22) + (row.detail ? 20 : 0);
     } else
       height +=
         row.kind === "divider"
