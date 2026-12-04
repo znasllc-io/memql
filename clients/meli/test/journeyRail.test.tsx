@@ -218,6 +218,24 @@ describe("operation branches on the journey rail", () => {
     expect(journey.at(1)).toMatchObject({ search: "Workspace", start: 3 });
   });
 
+  it("returns a directory to its latest Hive visit even when opened from another app", async () => {
+    const { result } = renderHook(() => useJourney({ type: "time", path: [] }));
+    const day: Place = { type: "time", path: ["2026", "12", "04"] };
+    act(() => result.current.push(day));
+    act(() => result.current.push({ type: "apps" }));
+    act(() => result.current.push({ type: "settings" }));
+    act(() => result.current.backToHive());
+    await waitFor(() => expect(result.current.place).toEqual(day));
+    expect(history.state.step).toBe(1);
+  });
+
+  it("opens the Hive in place when a directory has no previous Hive visit", () => {
+    const { result } = renderHook(() => useJourney({ type: "settings" }));
+    act(() => result.current.backToHive());
+    expect(result.current.place).toEqual({ type: "time", path: [] });
+    expect(result.current.index).toBe(0);
+  });
+
   it("maintains native Back and Forward after pushing from a rail return and restoring its old sibling", async () => {
     const { result } = renderHook(() => useJourney({ type: "settings" }));
     const bind = (local: RailStops) =>

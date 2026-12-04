@@ -152,11 +152,14 @@ export function drawWorkControls(
     const primary = action.emphasis === "primary";
     c.beginPath();
     c.roundRect(left + x + 0.5, at + 5.5, w - 1, h - 11, 16);
-    c.fillStyle = primary ? ink.tint : ink.panel;
+    c.save();
+    if (action.disabled) c.globalAlpha *= .45;
+    c.fillStyle = primary && !action.disabled ? ink.tint : ink.panel;
     c.fill();
     c.strokeStyle = ink.line;
     c.lineWidth = 1;
     c.stroke();
+    c.restore();
     const color = action.disabled ? ink.muted : primary ? ink.blue : ink.fg;
     const cx = left + x + w / 2,
       cy = at + h / 2;

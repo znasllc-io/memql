@@ -73,6 +73,15 @@ function followsLayout(text: string, awaitingReply: boolean) {
 
 const knownDailyLimit = new WeakMap<Request, LayoutRequestHint>();
 
+interface DraftDiscard {
+  changes: readonly string[];
+  discard: () => void;
+}
+
+function sameChanges(changes: readonly string[], draft?: DraftDiscard) {
+  return !!draft && draft.changes.length === changes.length && changes.every((change, i) => change === draft.changes[i]);
+}
+
 export function useGeneratedScene(
   request: Request,
   scope: string,
@@ -94,7 +103,9 @@ export function useGeneratedScene(
     reportNotice,
     authorityKey,
     start,
+    discardReview,
   }: {
+    discardReview?: DraftDiscard;
     searchTurn?: number;
     reportNotice?: (failure: MeliFailure) => void;
     rememberSearch?: boolean;
@@ -130,6 +141,16 @@ export function useGeneratedScene(
   const currentSignature = useRef(signature);
   currentSignature.current = signature;
   const [, repaint] = useReducer((n: number) => n + 1, 0);
+  const draft = useRef(discardReview);
+  draft.current = discardReview;
+  const review = history.discardReview(historyOwner);
+  useLayoutEffect(() => () => {
+    const review = history.discardReview(historyOwner);
+    if (review) history.endDiscardReview(review);
+  }, [history, historyOwner, signature]);
+  useLayoutEffect(() => {
+    if (review && !sameChanges(review.changes, discardReview) && history.endDiscardReview(review, searchTurn)) repaint();
+  }, [history, review, discardReview, searchTurn]);
   const [cached, show] = useState(initial),
     [saved, save] = useState<{
       key: string;
@@ -148,8 +169,8 @@ export function useGeneratedScene(
   }, [history, historyOwner, rememberSearch, signature, saved, cached, start]);
   const ready = saved?.signature === signature;
   const spec = history.scene(historyOwner, ready ? cached : initial);
-  const conversation = history.conversation(historyOwner);
-  const activeRevision = conversation?.progress ? conversation : history.selected(historyOwner);
+  const conversation = review ? undefined : history.conversation(historyOwner);
+  const activeRevision = review ? undefined : conversation?.progress ? conversation : history.selected(historyOwner);
   const owner = useRef(historyOwner);
   owner.current = historyOwner;
   const currentSearchTurn = useRef(searchTurn);
@@ -318,7 +339,7 @@ export function useGeneratedScene(
     pending.current = null;
   }, [history]);
   function begin(action: FeedbackAction, initialValue?: string) {
-    if (!spec || !saved || !ready || pending.current) return;
+    if (!spec || !saved || !ready || pending.current || history.discardReview(historyOwner)) return;
     flushSync(() => {
       explain("");
       notify("");
@@ -549,7 +570,7 @@ export function useGeneratedScene(
     action: "like" | "dislike" | "default",
     reason = "",
   ) {
-    if (!spec || !saved || !ready || pending.current) return;
+    if (!spec || !saved || !ready || pending.current || history.discardReview(historyOwner)) return;
     const ctrl = new AbortController();
     pending.current = ctrl;
     lock(true);
@@ -598,7 +619,19 @@ export function useGeneratedScene(
   const duration = useRecoveryCountdown(recovery);
   const openingWait = useRecoveryCountdown(openRecovery);
   const recoveryActions: Action[] = [];
-  if (conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status) {
+  function finishDiscard(discard: boolean) {
+    const current = draft.current;
+    if (!review || !current || !sameChanges(review.changes, current) || activeHistory.current !== history ||
+        owner.current !== historyOwner || currentSignature.current !== signature || !history.endDiscardReview(review, currentSearchTurn.current)) return;
+    repaint();
+    if (discard) current.discard();
+  }
+  if (review) {
+    recoveryActions.push(
+      {label: "Keep editing", invoke: () => finishDiscard(false)},
+      {label: "Discard changes", invoke: () => finishDiscard(true)},
+    );
+  } else if (conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status) {
     if (conversation.conversation.eligible !== undefined) {
       recoveryActions.push({ label: "Cancel", disabled: !ready || busy, invoke: () => cancelProposal(conversation) });
     }
@@ -620,7 +653,7 @@ export function useGeneratedScene(
     });
   }
   const disabled =
-    !enabled || !ready || !spec || busy || !!activeRevision?.progress || !!conversation;
+    !enabled || !ready || !spec || busy || !!activeRevision?.progress || !!conversation || !!review;
   const actions: Action[] = (["like", "dislike", "regenerate"] as const).map(
     (action) => ({
       label: feedbackName[action] + " visual",
@@ -644,7 +677,17 @@ export function useGeneratedScene(
     spec,
     cached,
     observe,
+    requestDiscard: () => {
+      if (!discardReview || !sameChanges(discardReview.changes, draft.current) ||
+          activeHistory.current !== history || owner.current !== historyOwner || currentSignature.current !== signature ||
+          !history.beginDiscardReview(historyOwner, discardReview.changes, currentSearchTurn.current)) return;
+      edit(null);
+      explain("");
+      notify("");
+      repaint();
+    },
     ask: (text: string, fallback?: (words: string) => void) => {
+      if (review && history.endDiscardReview(review, currentSearchTurn.current)) repaint();
       // Only a request to change this presentation belongs to the layout path.
       // Other work and directory commands keep their current routing.
       const pendingProposal = !!conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status;
@@ -661,7 +704,7 @@ export function useGeneratedScene(
       id, label, detail, selected,
       select: () => {
         if (activeHistory.current !== history || owner.current !== historyOwner || currentSignature.current !== signature ||
-            pending.current || !ready || history.conversation(historyOwner)) return;
+            pending.current || !ready || history.conversation(historyOwner) || history.discardReview(historyOwner)) return;
         history.remember(historyOwner, signature, spec, start ?? page);
         if (history.selectVersion(historyOwner, signature, id, saved?.versions)) {
           edit(null);
@@ -670,10 +713,10 @@ export function useGeneratedScene(
         }
       },
     })) : [],
-    progress: opening ?? activeRevision?.progress,
-    conversation: !!conversation,
-    hasRevisions: history.hasRevisions(historyOwner),
-    withHistory: (deck: ChoiceDeck): ChoiceDeck => opening ? {
+    progress: review ? undefined : opening ?? activeRevision?.progress,
+    conversation: !!conversation || !!review,
+    hasRevisions: history.hasRevisions(historyOwner) || !!review,
+    withHistory: (deck: ChoiceDeck): ChoiceDeck => opening && !review ? {
       ...deck, description: undefined, sections: undefined, choices: {layout: "stack", items: []}, progress: opening, start: 0,
       controls: opening.state === "error" && openRecovery?.kind !== "none" ? [{
         label: "Try again", detailLabel: openingWait, description: openingWait ? "Available in " + openingWait : undefined,
@@ -692,7 +735,7 @@ export function useGeneratedScene(
         },
         recoveryActions,
       ),
-    groupId: conversation?.conversation?.id ?? historyOwner,
+    groupId: review?.id ?? conversation?.conversation?.id ?? historyOwner,
     ready,
     page,
     setPage,

@@ -31,6 +31,9 @@ const modes: {
     description: "Light ink on a dark canvas.",
   },
 ];
+function appearanceName(value: Appearance) {
+  return modes.find(mode => mode.value === value)!.name;
+}
 const schema = {
   type: "array",
   items: {
@@ -82,7 +85,7 @@ export function Settings({
   workGoalId?: string;
   request: Request;
   receiptId: string;
-  dismiss: () => void;
+  dismiss: (saved: boolean) => void;
   workspace?: {
     tools: Tool[];
     select: (tool: Tool) => void;
@@ -98,14 +101,15 @@ export function Settings({
   );
   const preview = useAppearance(draft);
   function choose(value?: Appearance) {
-    if (view.position) view.position.appearanceDraft = value;
-    setDraft(value);
+    const changed = value === current.preference ? undefined : value;
+    if (view.position) view.position.appearanceDraft = changed;
+    setDraft(changed);
   }
   function close(save: boolean) {
     if (save && draft !== undefined && draft !== current.preference)
       setAppearance(draft);
     choose(undefined);
-    dismiss();
+    dismiss(save);
   }
   const items: UtilityItem[] = modes.map(
     ({ value, name, description, icon }) => ({
@@ -184,12 +188,11 @@ export function Settings({
       receiptId={receiptId}
       controls={inWorkspace ? (search.clear ? { clearFilter: search.clear } : undefined) : {
         clearFilter: search.clear,
-        save: {
-          label: "Save",
-          disabled: draft === undefined || draft === current.preference,
-          invoke: () => close(true),
+        draft: {
+          changes: draft !== undefined && draft !== current.preference
+            ? [`Appearance: ${appearanceName(current.preference)} → ${appearanceName(draft)}`] : [],
+          close,
         },
-        cancel: { label: "Cancel", invoke: () => close(false) },
       }}
       view={{
         ...view,

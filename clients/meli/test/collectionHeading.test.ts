@@ -8,12 +8,14 @@ describe("generated collection headings", () => {
   it.each([
     [false, 0, 22, 22, "Apps", "22 total"],
     [false, 0, 0, 0, "Apps", "None available"],
+    [false, 0, 0, 4, "Apps", "4 total"],
     [false, 0, 8, 22, "Apps", "1–8 of 22"],
     [false, 21, 22, 22, "Apps", "22 of 22"],
     [true, 0, 1, 1, "Search results", "1 match"],
     [true, 0, 0, 0, "Search results", "No matches"],
     [true, 0, 3, 3, "Search results", "3 matches"],
     [true, 3, 6, 8, "Search results", "4–6 of 8"],
+    [true, 3, 3, 8, "Search results", "8 matches"],
   ] as const)(
     "describes the visible range (%s, %i, %i, %i)",
     (filtered, from, to, total, label, detail) => {

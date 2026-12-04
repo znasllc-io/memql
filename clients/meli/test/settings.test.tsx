@@ -24,8 +24,7 @@ afterEach(() => {
 });
 const request = vi.fn();
 const option = (id: string) => visual.items.find((item) => item.id === id);
-const action = (label: string) =>
-  Object.values(visual.controls ?? {}).find((item) => item?.label === label)!;
+const draft = () => visual.controls!.draft!;
 const view = (): CanvasView => ({
   key: "utility",
   heading: "",
@@ -61,7 +60,7 @@ it("previews appearance without writing, saves explicitly, and restores the curr
   const { rerender, getByText } = render(canvas());
   expect(option("workspace")).toBeUndefined();
   expect(option("dark")?.selected).toBe(true);
-  expect(action("Save").disabled).toBe(true);
+  expect(draft().changes).toEqual([]);
   act(() => option("system")!.open!());
   expect(visual.view.appearance!.night).toBe(false);
   expect(localStorage.getItem("contour.appearance")).toBe("dark");
@@ -73,7 +72,8 @@ it("previews appearance without writing, saves explicitly, and restores the curr
   expect(visual.view.appearance!.night).toBe(true);
   act(() => visual.view.appearance!.toggle());
   expect(option("light")?.selected).toBe(true);
-  act(() => action("Cancel").invoke());
+  expect(draft().changes).toEqual(["Appearance: Dark → Light"]);
+  act(() => draft().close(false));
   expect(dismiss).toHaveBeenCalledOnce();
   expect(localStorage.getItem("contour.appearance")).toBe("dark");
   expect(base.position?.appearanceDraft).toBeUndefined();
@@ -82,7 +82,7 @@ it("previews appearance without writing, saves explicitly, and restores the curr
   act(() => option("workspace")!.open!());
   expect(open).toHaveBeenCalledOnce();
   act(() => option("system")!.open!());
-  act(() => action("Save").invoke());
+  act(() => draft().close(true));
   expect(localStorage.getItem("contour.appearance")).toBeNull();
   act(() => {
     dark = false;
@@ -122,17 +122,22 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
     />
   );
   const { rerender } = render(picker(apps, ["ask", "fleet"]));
-  expect(action("Save").disabled).toBe(true);
+  expect(draft().changes).toEqual([]);
   act(() => option("fleet")!.open!());
   expect(save).not.toHaveBeenCalled();
   rerender(picker(apps, ["ask"]));
   expect(visual.view.subtitle).toContain("Fleet selected");
-  act(() => action("Save").invoke());
+  expect(draft().changes).toEqual(["App selection: None → Fleet"]);
+  act(() => draft().close(true));
+  expect(base.position?.appSelection).toBeUndefined();
+  expect(draft().changes).toEqual([]);
+  rerender(picker(apps, ["ask", "fleet"]));
+  act(() => option("fleet")!.open!());
   expect(save).toHaveBeenCalledWith("fleet");
   rerender(picker(new Map([["ask", "Ask"]]), ["ask"]));
-  expect(action("Save").disabled).toBe(true);
+  expect(draft().changes).toEqual([]);
   act(() => option("ask")!.open!());
-  act(() => action("Cancel").invoke());
+  act(() => draft().close(false));
   expect(cancel).toHaveBeenCalledOnce();
   expect(base.position?.appSelection).toBeUndefined();
   expect(save).toHaveBeenCalledOnce();
@@ -201,7 +206,7 @@ it("searches current settings locally while preserving the staged appearance thr
     "Search “workspace”",
   ]);
   expect(trail()).toMatchObject({ active: 2, authorityKey: authorized });
-  expect(action("Save").disabled).toBe(false);
+  expect(draft().changes).toEqual(["Appearance: Follow device → Dark"]);
   rerender(canvas(true));
   expect(trail().authorityKey).not.toBe(authorized);
   expect(visual.items.map((item) => item.id)).toEqual(["workspace"]);
@@ -218,7 +223,7 @@ it("searches current settings locally while preserving the staged appearance thr
   rerender(canvas(false));
   expect(visual.items).toEqual([]);
   expect(trail().authorityKey).toBe(authorized);
-  act(() => action("Clear filter").invoke());
+  act(() => visual.controls!.clearFilter!.invoke());
   rerender(canvas(false));
   expect(visual.items).toHaveLength(3);
   expect(navigation()).toMatchObject({
@@ -237,7 +242,7 @@ it("searches current settings locally while preserving the staged appearance thr
   rerender(canvas(false));
   expect(trail().authorityKey).toBe(authorized);
   expect(option("dark")?.selected).toBe(true);
-  act(() => action("Save").invoke());
+  act(() => draft().close(true));
   expect(localStorage.getItem("contour.appearance")).toBe("dark");
   expect(dismiss).toHaveBeenCalledOnce();
 });
@@ -301,7 +306,7 @@ it("only authorizes page turns across an unchanged live app/operation scope and 
   expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
   rerender(ui(["ask"], new Map([["ask", "Ask"]])));
   expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
-  expect(action("Save").disabled).toBe(true);
+  expect(draft().changes).toEqual([]);
   rerender(ui(["ask"], registry, "machines", "actor-b"));
   expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
 });
@@ -354,7 +359,7 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   expect(visual.pagination!.trail!.active).toBe(2);
   expect(Object.keys(visual.controls!)).toEqual(["clearFilter"]);
   expect(visual.items.map((i) => i.id)).toEqual([query.name]);
-  act(() => action("Clear filter").invoke());
+  act(() => visual.controls!.clearFilter!.invoke());
   mounted.rerender(ui(true, [query]));
   expect(visual.pagination!.trail!.active).toBe(1);
   mounted.rerender(ui(false));

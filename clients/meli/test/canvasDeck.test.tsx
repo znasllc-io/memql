@@ -879,6 +879,19 @@ it("keeps the ordinary transcript at its reading position on append and jumps di
   expect(screen.getByRole("button",{name:/Review this change/})).toBeTruthy();
 });
 
+it("announces the current discard review and clears its announcement on return", () => {
+  const review = "Leaving will discard the following changes.\n\nAppearance: Light → Dark";
+  const view: CanvasView = { key: "settings", heading: "Settings", deck: {
+    ...makeDeck(0), start: 0, selectStart: vi.fn(),
+  } };
+  const {rerender} = render(<Canvas view={{...view, deck: {
+    ...view.deck!, conversation: { messages: [{ speaker: "Meli", text: review }], announcement: review },
+  }}}/>);
+  expect(screen.getByRole("status").textContent).toContain(review);
+  rerender(<Canvas view={view}/>);
+  expect(screen.getByRole("status").textContent).not.toContain(review);
+});
+
 it("follows the newest generated exchange only when already at the end or explicitly submitted", () => {
   vi.stubGlobal("innerWidth",320);
   vi.stubGlobal("innerHeight",568);

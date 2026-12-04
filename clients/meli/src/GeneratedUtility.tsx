@@ -57,6 +57,8 @@ export interface UtilityPagination extends PageRequest {
   register?: (step: DirectoryPageStep | null) => void;
 }
 export interface UtilityControls {
+  /** Only display-safe change descriptions belong in this local review. */
+  draft?: { changes: readonly string[]; close: (save: boolean) => void };
   save?: Action;
   cancel?: Action;
   clearFilter?: Action;
@@ -172,6 +174,8 @@ export function GeneratedUtility({
   latest.current = live;
   const paged = !!pagination;
   const hasControls = !!controls;
+  const draft = controls?.draft;
+  const dirty = !!draft?.changes.length;
   const optionCount = items.filter(
     (item) => item.selected !== undefined,
   ).length;
@@ -201,6 +205,7 @@ export function GeneratedUtility({
     model,
     {
       choices: true,
+      discardReview: draft && dirty ? { changes: draft.changes, discard: () => draft.close(false) } : undefined,
       workGoalId,
       directory: directoryGoal && (scope === "settings" || scope === "apps") ? { goal: directoryGoal, surface: scope } : undefined,
       enabled: live.size > 0,
@@ -413,8 +418,13 @@ export function GeneratedUtility({
     authorityKey,
     pagination?.start,
   ]);
-  const currentControls = useRef(controls);
-  currentControls.current = controls;
+  const footerControls: UtilityControls | undefined = draft ? {
+    clearFilter: controls?.clearFilter,
+    cancel: { label: dirty ? "Cancel" : "Back", invoke: dirty ? visual.requestDiscard : () => draft.close(false) },
+    save: { label: "Save", disabled: !dirty, invoke: () => draft.close(true) },
+  } : controls;
+  const currentControls = useRef(footerControls);
+  currentControls.current = footerControls;
   const actions: Action[] = [];
   const footerOrder = [
     ["clearFilter", controls?.clearFilter?.emphasis],
@@ -422,14 +432,14 @@ export function GeneratedUtility({
     ["save", "primary"],
   ] as const;
   for (const [key, emphasis] of footerOrder) {
-    const control = controls?.[key];
+    const control = footerControls?.[key];
     if (control)
       actions.push({
         ...control,
         emphasis,
         invoke: () => {
           const current = currentControls.current?.[key];
-          if (current && !current.disabled) {
+          if (current && current.label === control.label && !current.disabled) {
             if (key === "clearFilter") visual.observe("filter");
             current.invoke();
           }

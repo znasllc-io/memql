@@ -42,7 +42,7 @@ const more: Action = { label: "More", invoke: vi.fn() };
 
 describe("generated work controls", () => {
   it.each([false, true])(
-    "uses the navigation tint for primary, including disabled=%s",
+    "uses a neutral surface and label when the primary action is disabled=%s",
     (disabled) => {
       const paint = context(),
         c = paint as unknown as CanvasRenderingContext2D;
@@ -59,7 +59,7 @@ describe("generated work controls", () => {
         ink.muted,
         ink.panel,
         ink.panel,
-        ink.tint,
+        disabled ? ink.panel : ink.tint,
       ]);
       expect(paint.fillText.mock.results.map((r) => r.value)).toEqual([
         ["More", ink.fg],

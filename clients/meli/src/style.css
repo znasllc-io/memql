@@ -382,7 +382,8 @@ html:has(.contour.night),
 .layout-footer-dot {
   transition: left var(--footer-duration) var(--footer-easing), top var(--footer-duration) var(--footer-easing);
 }
-.layout-work-action[data-emphasis=primary]::before { background: var(--footer-tint); }
+.layout-work-action:disabled::before { opacity: .45; }
+.layout-work-action[data-emphasis=primary]:enabled::before { background: var(--footer-tint); }
 .layout-work-action[data-emphasis=primary]:enabled { color: var(--footer-focus); }
 .layout-work-action { box-sizing: border-box; }
 .layout-work-action span {

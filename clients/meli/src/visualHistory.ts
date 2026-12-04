@@ -1,4 +1,5 @@
 import type { ChoiceDeck, ChoiceDeckTrail } from "./choiceDeck";
+import { conversationMessages } from "./conversationLayout";
 import { sceneKey, title, type Scene } from "./scene";
 import type { LayoutRecovery } from "./generationRecovery";
 
@@ -34,6 +35,14 @@ interface LayoutGroup {
   revisions: VisualRevision[];
 }
 
+interface DiscardReview {
+  owner: string;
+  readonly id: string;
+  submission: string;
+  changes: readonly string[];
+  exchange?: VisualRevision;
+}
+
 function layoutDescription(scene: Scene) {
   const names = { records:"List", segmented:"Segmented choices", summary:scene.kind === "collection" ? "Grid" : "Summary",
     metrics:"Metrics", relations:"Related records", diagram:"Diagram", status:"Status" };
@@ -64,6 +73,32 @@ export class VisualHistory {
   private serial = 0;
   private searchSerial = 0;
   private turn?: ChoiceDeckTrail["transition"];
+  private review?: DiscardReview;
+
+  discardReview(owner: string) {
+    return this.review?.owner === owner ? this.review : undefined;
+  }
+  beginDiscardReview(owner: string, changes: readonly string[], searchSerial: number) {
+    const group = this.groups.get(owner);
+    if (!changes.length || this.review || (group && group.selected !== owner)) return false;
+    // A local confirmation can share the open transcript without becoming a
+    // provider proposal or supplanting the proposal's own confirmation.
+    const last = group?.revisions.at(-1);
+    const exchange = last?.conversation && !last.conversation.confirmed && !last.conversation.status && !last.progress
+      ? last : undefined;
+    this.review = {
+      owner, changes: [...changes], exchange, submission: crypto.randomUUID(),
+      get id() { return exchange?.conversation?.id ?? owner + "/unsaved-changes"; },
+    };
+    this.recordTurn(owner, this.review.id, true, searchSerial);
+    return true;
+  }
+  endDiscardReview(review: DiscardReview, searchSerial?: number) {
+    if (this.review !== review) return false;
+    this.review = undefined;
+    if (searchSerial !== undefined) this.recordTurn(review.id, review.owner, false, searchSerial);
+    return true;
+  }
 
   checkShape(owner: string, shape: string) {
     const group = this.groups.get(owner);
@@ -336,14 +371,16 @@ export class VisualHistory {
         open: (start = deck.start) => deck.selectStart(start),
       },
     ];
-    const exchange = this.conversation(owner);
-    const currentId = exchange?.conversation?.id ?? owner;
+    const review = this.discardReview(owner);
+    const exchange = review ? review.exchange : this.conversation(owner);
+    const currentId = review?.id ?? exchange?.conversation?.id ?? owner;
     const origin = this.groups.get(owner);
-    if (!exchange && origin) origin.start = deck.start;
+    if (!exchange && !review && origin) origin.start = deck.start;
     const groups: ChoiceDeckTrail["groups"] = base.flatMap((entry) => {
       const group = this.groups.get(entry.id);
       const open = (id: string, start: number) => {
-        if (id === currentId) return;
+        if (id === currentId || this.discardReview(owner) !== review) return;
+        if (review) this.endDiscardReview(review);
         if (group) group.selected = id;
         const index = groups.findIndex((g) => g.id === id);
         this.recordTurn(
@@ -378,6 +415,8 @@ export class VisualHistory {
           addStop(conversation.id, "Layout request", conversation.start);
         }
       }
+      if (review?.owner === entry.id && !seen.has(review.id))
+        addStop(review.id, "Unsaved changes", 0);
       return stops;
     });
     const own =
@@ -399,7 +438,7 @@ export class VisualHistory {
     const turn = own
       ? { ...own, serial: own.serial + (outerTurn?.serial ?? 0) }
       : searchTurn;
-    const progress = exchange?.progress;
+    const progress = review ? undefined : exchange?.progress;
     let transcript: ChoiceDeck["conversation"];
     if (exchange?.conversation && origin) {
       const segment = exchange.conversation;
@@ -407,7 +446,7 @@ export class VisualHistory {
       const segments = [...new Set(entries.map(r => r.conversation!.id))];
       const index = segments.indexOf(segment.id);
       const jump = (id?: string) => id ? () => {
-        if (origin.selected === segment.id) groups.find(g => g.id === id)?.open();
+        if ((this.discardReview(owner)?.id ?? origin.selected) === segment.id) groups.find(g => g.id === id)?.open();
       } : undefined;
       const turns = entries.filter(r => r.conversation!.id === segment.id);
       transcript = {request:exchange.note, reply:segment.reply,
@@ -421,16 +460,29 @@ export class VisualHistory {
         } : {}),
       };
     }
+    if (review) {
+      const text = "Leaving will discard the following changes.\n\n" + review.changes.join("\n");
+      transcript = {
+        ...transcript, submission: review.submission, announcement: text,
+        messages: [...(transcript ? conversationMessages(transcript) : []), {speaker: "Meli", text}],
+      };
+    }
     return {
       ...deck,
-      ...(exchange?.conversation ? {
-        sourceKey: exchange.conversation.id, start: exchange.conversation.start,
-        selectStart: (start: number) => { exchange.conversation!.start = start; repaint(); },
+      ...(transcript ? {
+        sourceKey: currentId, start: exchange?.conversation?.start ?? 0,
+        selectStart: (start: number) => {
+          if (exchange?.conversation) {
+            exchange.conversation.start = start;
+            repaint();
+          }
+        },
         conversation: transcript,
         description: undefined,
         sections: undefined, choices: { layout: "stack" as const, items: [] }, controls,
         onPages: undefined,
-        notice: exchange.conversation.status === "canceled" ? "Canceled"
+        notice: review || !exchange?.conversation ? undefined
+          : exchange.conversation.status === "canceled" ? "Canceled"
           : exchange.conversation.status === "reserved" ? "Generation requested"
           : exchange.conversation.status === "unavailable" ? "This request is no longer available."
           : !exchange.conversation.confirmed && exchange.conversation.cancelFailed ? "Couldn’t cancel. Try again."

@@ -8,6 +8,7 @@ export interface ConversationTurn extends SegmentLinks {
   reply?: string;
   messages?: readonly ConversationMessage[];
   submission?: string;
+  announcement?: string;
 }
 
 export function conversationMessages(turn: ConversationTurn): readonly ConversationMessage[] {

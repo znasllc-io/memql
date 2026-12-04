@@ -1235,9 +1235,8 @@ function CanvasSurface({
         edge: night ? "#28252b" : "#e5e0d8",
       });
       c.restore();
-      const subtitleClearance = feedbackAvailable && w < 400 && h < 355 ? 9 : 25;
       top = inlineDeckShelf ? Math.max(drawing.clip.y + drawing.clip.h + 4,
-        view.subtitle ? overviewSubtitleY + subtitleClearance : 0) : drawing.clip.y + drawing.clip.h + overviewSectionGap;
+        headerBottom + (short ? 8 : 14)) : drawing.clip.y + drawing.clip.h + overviewSectionGap;
     }
     c.restore();
     // Utility actions scroll with their heading so the next batch can use the
@@ -1554,7 +1553,7 @@ function CanvasSurface({
         deck.onPages?.(starts, active);
       }
       setDeckAnnouncement(
-        (deck.progress ? [deck.progress.message] : [visibleHeading.announcement, notice?.text])
+        (deck.progress ? [deck.progress.message] : [visibleHeading.announcement, notice?.text, deck.conversation?.announcement])
           .filter(Boolean)
           .join(". "),
       );

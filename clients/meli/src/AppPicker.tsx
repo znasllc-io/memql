@@ -107,18 +107,13 @@ export function AppPicker({
         register,
       }}
       controls={{
-        save: {
-          label: "Save",
-          disabled: !selectedName,
-          invoke: () => {
-            if (selected && apps.has(selected)) save(selected);
-          },
-        },
-        cancel: {
-          label: "Cancel",
-          invoke: () => {
+        draft: {
+          changes: selectedName ? [`App selection: None → ${selectedName}`] : [],
+          close(commit) {
+            if (commit && (!selected || !apps.has(selected))) return;
             choose(undefined);
-            cancel();
+            if (commit && selected) save(selected);
+            else cancel();
           },
         },
         clearFilter: directory.clearFilter,

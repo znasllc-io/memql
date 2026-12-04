@@ -1223,9 +1223,9 @@ function Workspace() {
         }}
       />
     );
-  const dismissUtility = () => {
-    if (journey.canGoBack) journey.back();
-    else journey.replace(place, { type: "time", path: [] });
+  const dismissUtility = (saved = false) => {
+    if (saved && journey.canGoBack) journey.back();
+    else journey.backToHive();
   };
   if (place.type === "apps" && catalog?.directory)
     return (

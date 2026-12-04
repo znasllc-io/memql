@@ -154,6 +154,76 @@ describe("generated utility views", () => {
     expect(surface.deck!.description).toBeUndefined();
     expect(design).not.toHaveBeenCalled();
   });
+  it("leaves clean Settings immediately and reviews only outstanding edits before discarding", async () => {
+    const {request, design} = scenes();
+    const dismiss = vi.fn();
+    const position: NonNullable<CanvasView["position"]> = {};
+    localStorage.removeItem("contour.appearance");
+    render(<Settings accessKey="account" view={{...view, position}} request={request} receiptId="settings"
+      dismiss={dismiss} register={vi.fn()} search={directorySearch({type:"settings"}, vi.fn())} />);
+    await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
+    const control = (label: string) => surface.deck!.controls.find(action => action.label === label)!;
+    const choose = (id: string) => act(() => choices().find(choice => choice.id === id)!.action!());
+    const firstBack = control("Back");
+    expect(control("Save").disabled).toBe(true);
+    act(() => control("Save").invoke());
+    expect(dismiss).not.toHaveBeenCalled();
+    act(() => firstBack.invoke());
+    expect(dismiss).toHaveBeenCalledWith(false);
+    dismiss.mockClear();
+
+    choose("light");
+    act(() => firstBack.invoke());
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(control("Save").disabled).toBe(false);
+    choose("system");
+    expect(position.appearanceDraft).toBeUndefined();
+    expect(control("Back")).toBeDefined();
+    expect(control("Save").disabled).toBe(true);
+    choose("dark");
+    act(() => control("Cancel").invoke());
+    expect(surface.deck!.controls.map(action => action.label)).toEqual(["Keep editing", "Discard changes"]);
+    expect(surface.deck!.conversation?.messages?.at(-1)).toMatchObject({
+      speaker: "Meli", text: expect.stringContaining("Appearance: Follow device → Dark"),
+    });
+    expect(dismiss).not.toHaveBeenCalled();
+    const staleDiscard = control("Discard changes");
+    act(() => control("Keep editing").invoke());
+    expect(surface.deck!.conversation).toBeUndefined();
+    expect(choices().find(choice => choice.id === "dark")?.selected).toBe(true);
+    act(() => staleDiscard.invoke());
+    expect(dismiss).not.toHaveBeenCalled();
+    choose("light");
+    act(() => control("Cancel").invoke());
+    expect(surface.deck!.conversation?.messages?.at(-1)?.text).toContain("Appearance: Follow device → Light");
+    act(() => control("Discard changes").invoke());
+    expect(dismiss.mock.calls).toEqual([[false]]);
+    expect(position.appearanceDraft).toBeUndefined();
+    expect(localStorage.getItem("contour.appearance")).toBeNull();
+    expect(design).not.toHaveBeenCalled();
+    expect(request.mock.calls.filter(([path]) => /preview|regenerate/.test(path))).toEqual([]);
+  });
+  it("reviews the complete draft from an empty filtered editor, then invalidates an outdated confirmation", () => {
+    const {request} = scenes(), close = vi.fn(), position = {};
+    const ui = (changes: string[]) => <GeneratedUtility scope="empty-editor" view={{...view, position}}
+      request={request} items={[]} schema={schema} controls={{draft:{changes, close}}} />;
+    const changes = ["Appearance: Light → Dark", "Start view: Day → Week"];
+    const mounted = render(ui(changes));
+    const action = (label: string) => surface.deck!.controls.find(control => control.label === label)!;
+    act(() => action("Cancel").invoke());
+    const message = surface.deck!.conversation?.messages?.at(-1)?.text;
+    for (const change of changes) expect(message).toContain(change);
+    const discard = action("Discard changes");
+    mounted.rerender(ui(changes.slice(0, 1)));
+    act(() => discard.invoke());
+    expect(close).not.toHaveBeenCalled();
+    expect(surface.deck!.conversation).toBeUndefined();
+    act(() => action("Cancel").invoke());
+    expect(surface.deck!.conversation?.messages?.at(-1)?.text).not.toContain("Start view");
+    act(() => action("Discard changes").invoke());
+    expect(close).toHaveBeenCalledExactlyOnceWith(false);
+    expect(request).not.toHaveBeenCalled();
+  });
   it("keeps explicitly ordered operation sections in read-first order, even when more plans exist", async () => {
     const { request } = scenes();
     const options = [

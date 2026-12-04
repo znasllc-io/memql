@@ -21,7 +21,7 @@ export function collectionHeading(
   let detail: string;
   if (total === 0) {
     detail = filtered ? "No matches" : "None available";
-  } else if (from === 0 && to === total) {
+  } else if (to <= from || (from === 0 && to === total)) {
     detail = filtered
       ? total + (total === 1 ? " match" : " matches")
       : total + " total";

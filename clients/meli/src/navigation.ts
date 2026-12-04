@@ -253,6 +253,16 @@ export function useJourney(start: Place) {
     replace: (from: Place, next: Place, preservePosition = false) => {
       if (journey.replace(from, next, preservePosition)) set(next);
     },
+    backToHive: () => {
+      for (let at = journey.index - 1; at >= 0; at--) {
+        if (journey.entries[at]?.type === "time") {
+          history.go(at - journey.index);
+          return;
+        }
+      }
+      const home: Place = { type: "time", path: [] };
+      if (journey.replace(place, home)) set(home);
+    },
     back: () => {
       if (journey.index > 0) history.back();
     },
