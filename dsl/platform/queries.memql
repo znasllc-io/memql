@@ -1613,8 +1613,11 @@ query sourceConnection sourceConnectionById {
   shape sourceConnectionCard
 }
 
-/// Personal saved connections, including removed rows so reauthorization can
-/// restore the same selection. No operator branch borrows somebody's account.
+/// # Your external connections
+///
+/// See the services connected to your account.
+///
+/// Includes removed connections so reconnecting a service can restore the same selection.
 @actor
 @cache(0)
 @requiresCapability("read", "app:settings/connections")

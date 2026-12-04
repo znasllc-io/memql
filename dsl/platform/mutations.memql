@@ -3715,7 +3715,11 @@ mutation externalConnection recordExternalConnection {
   }
 }
 
-/// Removing a personal selection changes no provider grant or deployed site.
+/// # Disconnect an external connection
+///
+/// In Meli, review a plan to disconnect a service from your account.
+///
+/// Executing the change removes the saved connection. The provider grant and deployed site stay active.
 @actor
 @requiresCapability("execute", "app:settings/connections")
 mutation externalConnection disconnectExternalConnection {

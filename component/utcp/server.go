@@ -95,6 +95,25 @@ func (s *Server) definitions(ctx context.Context, selected ...string) ([]map[str
 	return tools, nil
 }
 
+// A declaration can supply its display title as the leading Markdown heading
+// in its documentation. Only that heading becomes the human label. The
+// executable name, call template and authorization continue to use the ID.
+func toolPresentation(d map[string]any, name string) (string, string) {
+	label, _ := d["label"].(string)
+	description, _ := d["description"].(string)
+	first, rest, _ := strings.Cut(strings.TrimSpace(description), "\n")
+	if heading, ok := strings.CutPrefix(first, "# "); ok {
+		if label == "" {
+			label = strings.TrimSpace(heading)
+		}
+		description = strings.TrimSpace(rest)
+	}
+	if label == "" {
+		label = name
+	}
+	return label, description
+}
+
 // Manual publishes the current actor's native HTTP call templates.
 func (s *Server) Manual(ctx context.Context, base string) (map[string]any, error) {
 	defs, err := s.definitions(ctx)
@@ -133,12 +152,13 @@ func (s *Server) Manual(ctx context.Context, base string) (map[string]any, error
 		if collection, ok := d["collection"].(string); ok {
 			tags = append(tags, "collection:"+collection)
 		}
+		label, description := toolPresentation(d, name)
 		tools = append(tools, map[string]any{
-			"name": name, "description": d["description"],
+			"name": name, "description": description,
 			"inputs":             map[string]any{"type": "object", "properties": map[string]any{"request": schema}, "required": []string{"request"}, "additionalProperties": false},
 			"outputs":            outputs,
 			"tags":               tags,
-			"x_memql":            map[string]any{"app": app, "kind": kind, "qualified": qualified, "label": name},
+			"x_memql":            map[string]any{"app": app, "kind": kind, "qualified": qualified, "label": label},
 			"tool_call_template": map[string]any{"call_template_type": "http", "url": base + UTCPPath + "/tools/" + url.PathEscape(name), "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${MEMQL_TOKEN}", "var_name": "Authorization", "location": "header"}},
 		})
 	}

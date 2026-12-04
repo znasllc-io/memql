@@ -9,6 +9,7 @@ import (
 
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	concept "github.com/znasllc-io/memql/component/database/memory-nodes"
@@ -39,6 +40,49 @@ func loadedEngine(t *testing.T) *memql.MemQLEngine {
 		t.Fatalf("engine.Init over the full DSL tree failed: %v", err)
 	}
 	return eng
+}
+
+// Exercise the authoring path over the production DSL and then build a manual
+// for just these two authorized operations without executing either one.
+func TestManualUsesAuthoredSettingsOperationLabels(t *testing.T) {
+	registry := loadedEngine(t).Functions()
+	available := newFakeEngine()
+	expected := map[string]struct{ label, purpose string }{
+		"externalConnectionsMine":      {"Your external connections", "See the services connected to your account."},
+		"disconnectExternalConnection": {"Disconnect an external connection", "In Meli, review a plan to disconnect a service from your account."},
+	}
+	for name := range expected {
+		fn, ok := registry.Lookup(name)
+		if !ok {
+			t.Fatalf("missing platform operation %s", name)
+		}
+		available.promotedFnTools = append(available.promotedFnTools, map[string]any{
+			"name": fn.Name, "description": fn.Description, "kind": fn.FunctionKind, "app": "settings",
+		})
+	}
+	srv := NewServer(nil, "memql", "1", available, Config{ActingUser: "reader", ActingRole: "reader", Tier: TierSealed})
+	manual, err := srv.Manual(context.Background(), "https://example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range manual["tools"].([]map[string]any) {
+		name := tool["name"].(string)
+		want, ok := expected[name]
+		if !ok {
+			continue
+		}
+		description := tool["description"].(string)
+		if got := tool["x_memql"].(map[string]any)["label"]; got != want.label || !strings.HasPrefix(description, want.purpose) || strings.Contains(description, "# ") {
+			t.Errorf("%s: label %q, description %q", name, got, description)
+		}
+		if url := tool["tool_call_template"].(map[string]any)["url"]; url != "https://example.org/utcp/tools/"+name {
+			t.Errorf("%s: call template changed to %q", name, url)
+		}
+		delete(expected, name)
+	}
+	if len(expected) != 0 {
+		t.Errorf("operations missing from manual: %v", expected)
+	}
 }
 
 // TestRealEngineExposesResourcesAndPrompts is the #1598 smoke assertion: over a
