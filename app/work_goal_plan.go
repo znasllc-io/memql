@@ -10,6 +10,8 @@ import (
 
 	"github.com/znasllc-io/memql/component/automations"
 	stepimpl "github.com/znasllc-io/memql/component/automations/steps"
+	"github.com/znasllc-io/memql/component/language/ast"
+	"github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	workstate "github.com/znasllc-io/memql/component/work"
 	"github.com/znasllc-io/memql/core/id"
@@ -238,14 +240,22 @@ func possibleDestructiveGoalOperation(name string) bool {
 // references to a known input; any computed expression stays outside the grant.
 func bindGoalValue(value any, vars map[string]any) (any, bool) {
 	switch x := value.(type) {
+	case *automations.ExprLeaf:
+		if x == nil {
+			return nil, false
+		}
+		return bindGoalArgument(x.Node, vars)
 	case map[string]any:
 		if exp, ok := x["$expr"]; ok {
-			s, ok := exp.(string)
-			if !ok || len(x) != 1 || !strings.HasPrefix(s, "args.") {
+			source, ok := exp.(string)
+			if !ok || len(x) != 1 {
 				return nil, false
 			}
-			v, found := vars[strings.TrimPrefix(s, "args.")]
-			return v, found
+			node, err := parser.ParseV1Expression(source)
+			if err != nil {
+				return nil, false
+			}
+			return bindGoalArgument(node, vars)
 		}
 		m := make(map[string]any, len(x))
 		for k, v := range x {
@@ -269,6 +279,21 @@ func bindGoalValue(value any, vars map[string]any) (any, bool) {
 	default:
 		return value, true
 	}
+}
+
+// Use the same parsed member access the executor will evaluate. Other roots,
+// nested paths and computed expressions need their resolved effect reviewed.
+func bindGoalArgument(node ast.ExpressionNode, vars map[string]any) (any, bool) {
+	member, ok := node.(*ast.MemberExpr)
+	if !ok || member.Optional {
+		return nil, false
+	}
+	root, ok := member.Object.(*ast.IdentExpr)
+	if !ok || root.Name != "args" {
+		return nil, false
+	}
+	value, found := vars[member.Field]
+	return value, found
 }
 
 func (a *App) planMachineEffect(ctx context.Context, row map[string]any, name string, args map[string]any) (workstate.GoalPlanEffect, bool) {

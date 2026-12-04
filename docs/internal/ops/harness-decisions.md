@@ -7591,6 +7591,15 @@ hash, and acknowledgement. Work consumes the one-use proof in the transaction
 that records the decision and any first-use acknowledgement. A retry can
 reconcile the graph projection from that durable decision.
 
+For a direct input reference such as `args.requestId`, plan inspection binds
+the value from the invocation. It reads the same parsed expression as the
+executor, including when the template came from a saved JSON definition.
+A changed request ID needs a new grant. Computed expressions and missing
+inputs stay unresolved until execution can present their concrete effect.
+The [argument binding tests](../../../app/work_goal_plan_test.go) cover both
+representations. The [repository dispatch test](../../../app/work_repository_recipe_db_test.go)
+checks the signed plan against the exact request ID before a provider read.
+
 A step that parked before its first side effect can resume its exact named
 call. A model step that already completed tools restores its saved receipts and
 the unexecuted call IDs. The receiving replica checks the run, step, current

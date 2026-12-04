@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -17,10 +18,12 @@ import (
 	"github.com/znasllc-io/memql/component/automations/steps"
 	"github.com/znasllc-io/memql/component/database"
 	"github.com/znasllc-io/memql/component/database/dbtest"
+	"github.com/znasllc-io/memql/component/identity/goalproof"
 	"github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/packages"
 	"github.com/znasllc-io/memql/component/repositoryauthority"
+	workstate "github.com/znasllc-io/memql/component/work"
 	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/core/dslfs"
 	"github.com/znasllc-io/memql/core/id"
@@ -43,6 +46,7 @@ func TestRepositoryWorkDispatchUsesExactApprovedClosure(t *testing.T) {
 	for _, a := range apps {
 		w := work.New(a.engine, a.Logger, func() *bun.DB { return db })
 		w.SetGateDB(func() *sql.DB { return gate })
+		w.SetGoalTemplateInspector(a.inspectGoalTemplate)
 		require.NoError(t, a.engine.RegisterIntegration(w))
 		authority := repositoryauthority.New(repositoryauthority.Deps{})
 		require.NoError(t, a.engine.RegisterIntegration(authority))
@@ -170,14 +174,64 @@ automation ` + policy + ` {
 			executor := automations.NewExecutor(automations.ExecutorOptions{Logger: reader.Logger, Engine: reader, StepRegistry: registry})
 			defer executor.Close()
 			dispatcher := &workRunDispatcher{app: a, exec: executor}
-			dispatcher.Dispatch(context.Background(), work.DispatchRequest{RunId: receipt.RunID, GoalId: receipt.GoalID, OwnerUserId: owner, Status: "running", AutomationName: entry, Recovery: true})
+			request := work.DispatchRequest{RunId: receipt.RunID, GoalId: receipt.GoalID, OwnerUserId: owner, Status: "running", AutomationName: entry, Recovery: true}
+			dispatcher.Dispatch(context.Background(), request)
 			after, err := automations.LoadRunJournal(memql.ContextWithFreshRead(ownerCtx), reader, receipt.RunID)
 			require.NoError(t, err)
+			if scenario == "unchanged" || scenario == "child changes during execution" {
+				// A repository approval binds the recipe. The goal plan also needs
+				// the maintainer's decision, including the resolved request ID.
+				approvePlan := func(previous *workstate.GoalPlan) workstate.GoalPlan {
+					t.Helper()
+					require.Zero(t, reads)
+					require.Equal(t, "waiting", after.Status)
+					approval, ok := after.WaitingOn["subject"].(string)
+					require.True(t, ok)
+					rows := queryRows(t, reader, memql.ContextWithFreshRead(ownerCtx), "query workApprovalForOwner(approvalId: "+parser.QuoteString(approval)+")")
+					require.Len(t, rows, 1)
+					subject, err := json.Marshal(rows[0]["subject"])
+					require.NoError(t, err)
+					var plan workstate.GoalPlan
+					require.NoError(t, json.Unmarshal(subject, &plan))
+					require.Equal(t, memql.BareShortId(receipt.RunID), plan.RunID)
+					readEffect, err := workstate.GoalOperationEffect("builtin", "repositoryauthority.repositoryChangeContext", map[string]any{"requestId": r.ID})
+					require.NoError(t, err)
+					require.True(t, plan.Covers(readEffect))
+					otherRead, err := workstate.GoalOperationEffect("builtin", "repositoryauthority.repositoryChangeContext", map[string]any{"requestId": "another-request"})
+					require.NoError(t, err)
+					require.False(t, plan.Covers(otherRead))
+					if previous != nil {
+						require.NotEqual(t, previous.Revision, plan.Revision)
+						require.Equal(t, previous.SourceVersion, plan.SourceVersion)
+						require.NotEmpty(t, after.TemplateFingerprint)
+					}
+					digest, ok := rows[0]["artifactHash"].(string)
+					require.True(t, ok)
+					intent, err := goalproof.NewIntent(owner, approval, digest, true)
+					require.NoError(t, err)
+					proof, err := goalproof.Issue(ownerCtx, db.DB, intent)
+					require.NoError(t, err)
+					decision, err := parser.RenderCall("work.decideApproval", map[string]any{"approvalId": approval, "decision": "approved", "answer": map[string]any{"proof": proof, "acknowledged": true}})
+					require.NoError(t, err)
+					_, err = reader.Execute(memql.ContextWithFreshRead(ownerCtx), "builtin "+decision)
+					require.NoError(t, err)
+					dispatcher.Dispatch(context.Background(), request)
+					after, err = automations.LoadRunJournal(memql.ContextWithFreshRead(ownerCtx), reader, receipt.RunID)
+					require.NoError(t, err)
+					return plan
+				}
+				initial := approvePlan(nil)
+				if after.Status == "waiting" {
+					// Adoption stamps the initially empty template fingerprint. The
+					// revised journal needs a grant for that exact source revision.
+					approvePlan(&initial)
+				}
+			}
 			probe.mu.Lock()
 			require.Empty(t, probe.ran, "repository recipes must never use the ambient executor for new operations")
 			probe.mu.Unlock()
 			if scenario == "unchanged" || scenario == "child changes during execution" {
-				require.Equal(t, 1, reads)
+				require.Equal(t, 1, reads, "repository read count after goal approval (run %s)", after.Status)
 				require.Equal(t, "succeeded", after.Status)
 				require.Equal(t, "repository-change", after.TriggeredBy, "recovery keeps its native admission type")
 				require.EqualValues(t, 7, after.Steps["result"].Value, "the child and pure logic resolve only from the captured closure")
