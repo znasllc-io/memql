@@ -545,6 +545,9 @@ function Workspace() {
           },
           openOperation,
           (direction, count) => directoryPager.current?.(direction, count) ?? false,
+          offset => {
+            if (place.type === "context") journey.replace(place, { ...place, start: offset }, true);
+          },
         )
       : undefined;
   function input(words: string) {

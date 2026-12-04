@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/auth"
@@ -188,7 +189,14 @@ func (a *App) writeContourSceneState(w http.ResponseWriter, r *http.Request, db 
 	liked := []json.RawMessage{}
 	var starred json.RawMessage
 	source := "saved"
-	rows, err := db.QueryContext(r.Context(), `SELECT descriptor,preference,starred,COALESCE(initial_work_goal,'') FROM memql_contour_scenes
+	// Feedback order determines the opening layout, while history shows the
+	// most recently saved descriptors first, including neutral alternatives.
+	type savedVersion struct {
+		descriptor json.RawMessage
+		updated    time.Time
+	}
+	var history []savedVersion
+	rows, err := db.QueryContext(r.Context(), `SELECT descriptor,preference,starred,COALESCE(initial_work_goal,''),updated_at FROM memql_contour_scenes
     WHERE `+contourKey+` ORDER BY `+contourPreferenceOrder, owner, scope, shape)
 	if err != nil {
 		a.meliUnavailable(w, r, "Could not read saved views", err)
@@ -200,10 +208,12 @@ func (a *App) writeContourSceneState(w http.ResponseWriter, r *http.Request, db 
 		var pref int
 		var star bool
 		var origin string
-		if err := rows.Scan(&raw, &pref, &star, &origin); err != nil {
+		var updated time.Time
+		if err := rows.Scan(&raw, &pref, &star, &origin, &updated); err != nil {
 			a.meliUnavailable(w, r, "Could not read view", err)
 			return
 		}
+		history = append(history, savedVersion{raw, updated})
 		if workGoal != "" && origin == workGoal {
 			source = "fleet"
 		}
@@ -230,8 +240,13 @@ func (a *App) writeContourSceneState(w http.ResponseWriter, r *http.Request, db 
 			return
 		}
 	}
+	slices.SortStableFunc(history, func(a, b savedVersion) int { return b.updated.Compare(a.updated) })
+	versions := make([]json.RawMessage, len(history))
+	for i, version := range history {
+		versions[i] = version.descriptor
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"default": starred, "scene": current, "rejected": rejected, "liked": liked, "starred": starred})
+	_ = json.NewEncoder(w).Encode(map[string]any{"versions": versions, "default": starred, "scene": current, "rejected": rejected, "liked": liked, "starred": starred})
 }
 
 var errContourRejected = errors.New("rejected view")

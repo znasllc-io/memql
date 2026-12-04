@@ -55,18 +55,17 @@ describe("fitted directory", () => {
         const frame = layoutChoiceDeck(c, { ...deck, filtered, controls }, box, wrap, 3);
         const buttons = frame.controls.buttons;
         expect(buttons.map((b) => b.action.label)).toEqual([
-          "Previous", expect.stringMatching(/^Next/),
           ...(filtered ? ["Clear filter"] : []), "Cancel", "Save",
         ]);
         const cancel = buttons.at(-2)!, save = buttons.at(-1)!;
         expect(save.y).toBe(cancel.y);
-        expect(frame.controls.dividers).toHaveLength(2);
+        expect(frame.controls.dividers).toHaveLength(filtered ? 2 : 1);
         const dot = frame.controls.dividers[0]!;
-        const pairDot = frame.controls.dividers[1]!;
+        const pairDot = frame.controls.dividers.at(-1)!;
         expect(pairDot).toEqual({ x: (cancel.x + cancel.w + save.x) / 2, y: cancel.y + cancel.h / 2 });
-        expect(dot.y).toBe(cancel.y + cancel.h / 2);
+        if (filtered) expect(dot.y).toBe(cancel.y + cancel.h / 2);
         expect(dot.x - 2).toBeGreaterThanOrEqual(0);
-        expect(dot.x + 2).toBeLessThan(cancel.x);
+        if (filtered) expect(dot.x + 2).toBeLessThan(cancel.x);
         for (const button of buttons) {
           expect(button.x + button.w).toBeLessThanOrEqual(box.w);
           expect(button.h).toBeGreaterThanOrEqual(44);
@@ -75,7 +74,6 @@ describe("fitted directory", () => {
           expect(frame.feedbackY + 44).toBeLessThanOrEqual(frame.controlsY + button.y);
         }
         if (filtered && box === compact) {
-          expect(cancel.y).toBeGreaterThan(buttons[2]!.y);
           expect(frame.middle.h).toBeGreaterThan(44);
           expect(frame.feedbackY + 88).toBeLessThanOrEqual(frame.middle.y);
         }
@@ -165,8 +163,7 @@ describe("fitted directory", () => {
       3,
     );
     expect(limited.pageTitle).toBe("Apps, 16–18 of 22");
-    limited.controls.buttons[0]!.action.invoke();
-    expect(deck.selectStart).toHaveBeenCalledWith(12);
+    expect(limited.starts[limited.active - 1]).toBe(12);
   });
 
   it("keeps the first unseen item as the start after changing the requested quantity", () => {
@@ -182,8 +179,7 @@ describe("fitted directory", () => {
       3,
     );
     expect(previous.pageTitle).toBe("Apps, 13–17 of 40");
-    current.controls.buttons[1]!.action.invoke();
-    expect(deck.selectStart).toHaveBeenCalledWith(22);
+    expect(current.starts[current.active + 1]).toBe(22);
     expect(
       layoutChoiceDeck(c, { ...deck, start: 22 }, desktop, wrap, 3).layout
         .cards[0]!.item.id,
@@ -352,15 +348,8 @@ describe("optional generated pager", () => {
       wrap,
       3,
     );
-    expect(multiple.starts).toEqual([0, 2, 3]);
-    expect(
-      multiple.controls.buttons
-        .slice(0, 2)
-        .map((b) => [b.action.glyph, b.w, b.action.disabled]),
-    ).toEqual([
-      ["previous", 44, true],
-      ["next", 44, false],
-    ]);
+    expect(multiple.starts).toEqual([0, 3]);
+    expect(multiple.controls.buttons.map(b => b.action.label)).toEqual(["Clear filter", "Cancel", "Save"]);
     const scalar = layoutChoiceDeck(
       c,
       { ...source, sections: [{ noun: "Value", text: "one" }] },

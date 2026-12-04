@@ -105,6 +105,7 @@ export async function fetchScene(
   rejected: Scene[];
   liked: Scene[];
   starred: Scene | null;
+  versions: Scene[];
 }> {
   const workQuery = firstOpen ? "?" + new URLSearchParams({ workGoalId: firstOpen.workGoalId,
     workSurface: firstOpen.context.view === "Settings" ? "settings" : "apps" }) : "";
@@ -160,7 +161,8 @@ export async function fetchScene(
         }
       }
     }
-    return { key, spec, rejected, liked, starred };
+    const versions = Array.isArray(data.versions) ? data.versions.flatMap(raw => checked(raw) ?? []) : [];
+    return { key, spec, rejected, liked, starred, versions };
   }
   const state = snapshot(data);
   if (state.spec) return state;

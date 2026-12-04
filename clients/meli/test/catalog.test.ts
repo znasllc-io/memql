@@ -51,27 +51,54 @@ function visit(start: Catalog, available = tools, registry = apps) {
         place = next as Catalog;
       },
       selected,
+      undefined,
+      offset => { place = {...place,start:offset}; },
     );
   return { render, selected, place: () => place };
 }
 
 describe("browsing an authorized Meli catalog", () => {
+  it("reopens the same workspace from any row offset or saved layout of its originating Settings group", () => {
+    const workspace = "workspace";
+    const destinations = new Map([[workspace, {label:"Workspace settings", noun:"Operations"}]]);
+    let place: Extract<Place, {type:"settings"}> = {type:"settings", start:4, searches:{active:0, groups:[
+      {query:"", start:4},
+      {query:"", start:2, destination:workspace, after:{group:"search-0/layout-2aa985df-2a68-4152-b467-28979abfc051", start:1}},
+      {query:"theme", root:0, start:0},
+    ]}};
+    const search = () => directorySearch(place, next => {place = next as typeof place;}, destinations);
+    search().openDestination!(workspace, {group:"search-0", start:4});
+    expect(place.searches!.groups).toHaveLength(3);
+    expect(place.searches!.active).toBe(1);
+    expect(place.start).toBe(2);
+    search().pagination!.trail.groups[0]!.open();
+    search().openDestination!(workspace, {group:"search-0", start:0});
+    expect(place.searches!.active).toBe(1);
+    expect(place.searches!.groups).toHaveLength(3);
+    search().pagination!.trail.groups[2]!.open();
+    search().openDestination!(workspace, {group:"search-2", start:0});
+    expect(place.searches!.active).toBe(3);
+    expect(place.searches!.groups).toHaveLength(4);
+  });
+
   it("opens real UTCP subjects before exposing tools and preserves the target when drilling in", () => {
     const c = visit({ type: "context", app: "cluster", receiptId: "session" });
     const overview = c.render().view;
-    const branches = overview.entries![0]!.diagram!.branches;
+    const section = overview.deck!.sections![0]!;
+    if (!("diagram" in section)) throw Error("Expected a topic diagram");
+    const branches = section.diagram.branches;
     expect(branches.map((b) => [b.label, b.count])).toEqual([
       ["Agents", 2],
       ["Cluster", 7],
     ]);
-    expect(overview.entries).toHaveLength(1);
+    expect(overview.deck!.sections).toHaveLength(1);
     branches[0]!.open();
     expect(c.place().receiptId).toBe("session");
     const detail = c.render().view;
     expect(
-      detail.entries!.find((r) => r.title === title("createAgent"))?.detail,
+      detail.deck!.choices.items.find((r) => r.title === title("createAgent"))?.detail,
     ).toBe("Plan with agent");
-    detail.entries!.find((r) => r.title === title("createAgent"))!.action!();
+    detail.deck!.choices.items.find((r) => r.title === title("createAgent"))!.action!();
     expect(c.selected).toHaveBeenCalledWith(tools[7]);
     expect(JSON.stringify(detail)).not.toContain("SeedMaterializer");
     expect(operationPurpose(tools[1]!)).toBe("Returns all cluster node rows.");
@@ -112,26 +139,25 @@ describe("browsing an authorized Meli catalog", () => {
     expect(operationMode(available[1]!)).toBe("Make changes");
     const place = { type: "context" as const, app: "settings", search: "your external" };
     const c = visit(place, available, new Map([["settings", "Settings"]]));
-    const choices = c.render().view.entries!.filter((entry) => entry.action);
+    const choices = c.render().view.deck!.choices.items.filter((entry) => entry.action);
     expect(choices.map((entry) => entry.title)).toEqual(["Your external connections"]);
     expect(choices[0]!.detail).toBe("See the services connected to your account. · Read from cluster");
     choices[0]!.action!();
     expect(c.selected).toHaveBeenCalledWith(expect.objectContaining({ name: "externalConnectionsMine" }));
   });
-  it("appends only requested batches and restores earlier batches through the same semantic action", () => {
+  it("keeps all operations in one view and moves through fitted rows without opening another route", () => {
     const c = visit({ type: "context", app: "cluster", topic: "Cluster" });
-    const first = c.render();
-    expect(first.view.entries!.filter((r) => r.action)).toHaveLength(6);
-    expect(first.view.receipt?.anchor).toBe("batch-0");
-    expect(first.input("next 1")).toBe(true);
-    const second = c.render();
-    expect(
-      second.view.entries!.filter((r) => r.kind === "divider"),
-    ).toHaveLength(1);
-    expect(second.view.entries!.filter((r) => r.action)).toHaveLength(7);
-    expect(second.view.receipt?.anchor).toBe("batch-1");
-    second.view.actions!.find((a) => a.label.startsWith("Previous"))!.invoke();
-    expect(c.render().view.receipt?.anchor).toBe("batch-0");
+    const {view,input} = c.render();
+    expect(view.deck!.choices.items).toHaveLength(7);
+    expect(view.actions!.some(a => a.glyph === "next" || a.glyph === "previous")).toBe(false);
+    view.deck!.onPages!([0,6],0);
+    expect(input("next 1")).toBe(true);
+    expect(c.place()).toMatchObject({type:"context",topic:"Cluster",start:6});
+    const next = c.render();
+    expect(next.view.deck!.sourceKey).toBe(view.deck!.sourceKey);
+    next.view.deck!.onPages!([0,6],1);
+    expect(next.input("previous")).toBe(true);
+    expect(c.place().start).toBe(0);
   });
   it("keeps Search available and delegates spoken paging to the displayed layout", () => {
     const open = vi.fn(),
@@ -297,7 +323,7 @@ describe("browsing an authorized Meli catalog", () => {
       .invoke();
     c.render().view.command!.submit("nodes for deployment");
     expect(c.render().input("find why integration tests failed")).toBe(false);
-    const match = c.render().view.entries!.filter((r) => r.action);
+    const match = c.render().view.deck!.choices.items.filter((r) => r.action);
     expect(match.map((r) => r.title)).toEqual([title("nodesForDeployment")]);
     const denied = visit(
       { type: "context", app: "cluster", search: "nodes for deployment" },

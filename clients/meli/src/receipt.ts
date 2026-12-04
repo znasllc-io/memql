@@ -5,7 +5,7 @@ import type { Entry } from "./Canvas";
 import type { Browse, BrowsePage } from "./collection";
 import { record, rowLabel, summary, title, type Data } from "./scene";
 export type ReceiptSection = (
-  | { type: "batch"; browse: Browse; page: BrowsePage; fields: string[] }
+  | { type: "batch"; browse: Browse; page: BrowsePage; fields: string[]; groupId?: number; scope?: string }
   | { type: "detail"; record: Data; fields: string[] }
 ) & { id: number; at: number; app: string; tool: string; label: string };
 export class Receipt {
@@ -17,6 +17,7 @@ export class Receipt {
   pages = new Map<string, BrowsePage>();
   next = 1;
   versions = new Map<string, Browse>();
+  currentBatch = new Map<string, number>();
   add(
     section:
       | Omit<Extract<ReceiptSection, { type: "batch" }>, "id" | "at">
@@ -40,6 +41,9 @@ export class Receipt {
         allowed.has(s.app + "/" + s.tool),
       );
       this.pages.clear();
+      const retained = new Set(this.sections.map(section => section.id));
+      for (const [scope, id] of this.currentBatch)
+        if (!retained.has(id)) this.currentBatch.delete(scope);
       for (const k of this.versions.keys())
         if (!allowed.has(k)) this.versions.delete(k);
     }
@@ -69,6 +73,7 @@ export function receiptLayout(
   for (const [i, row] of entries.entries()) {
     offsets.push(height);
     if (row.controls) controlRows.push(i);
+    if (row.scrollAnchor) anchors.set(row.scrollAnchor, height);
     if (row.anchor) {
       anchors.set(row.anchor, height);
       groups.push({ key: row.anchor, label: [row.title, row.detail].filter(Boolean).join(", "), y: height });
@@ -170,7 +175,9 @@ export function sectionGroups(
     path: string,
   ) => void,
 ): ReceiptGroup[] {
-  return receipt.sections.map((s) => {
+  const groups: ReceiptGroup[] = [];
+  const collections = new Map<number, ReceiptGroup>();
+  for (const s of receipt.sections) {
     const entries: Entry[] = [];
     let detail: string | undefined;
     if (s.type === "batch") {
@@ -227,8 +234,23 @@ export function sectionGroups(
           entries.push({ title: summary(v), detail: title(k), kind: "answer" });
       }
     }
-    return { key: "section-" + s.id, at: s.at, label: s.label, detail, entries };
-  });
+    const key = "section-" + s.id;
+    const parent = s.type === "batch" && s.groupId !== undefined ? collections.get(s.groupId) : undefined;
+    if (parent) {
+      // A further cursor fetch adds rows to this collection. Its heading is
+      // a scroll target for “next” and “previous” inside the same rail stop.
+      parent.entries.push(
+        { title: "", kind: "divider" },
+        { title: s.label, detail, kind: "section", scrollAnchor: key },
+        ...entries,
+      );
+    } else {
+      const group = { key, at: s.at, label: s.label, detail, entries };
+      groups.push(group);
+      if (s.type === "batch") collections.set(s.id, group);
+    }
+  }
+  return groups;
 }
 // Keep one stable rail address for adjacent messages. An actual intervening
 // receipt (records, review or question) always starts a new reading segment.

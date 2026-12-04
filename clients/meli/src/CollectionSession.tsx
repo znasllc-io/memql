@@ -59,9 +59,10 @@ export function Collection({
   const [b, setBrowse] = useState(
     () => receipt.versions.get(scope) ?? place.browse,
   );
-  const initialBatch = receipt.sections
+  const batchId = receipt.currentBatch.get(scope);
+  const initialBatch = receipt.sections.find(s => s.type === "batch" && s.id === batchId) ?? receipt.sections
     .filter(
-      (s) => s.type === "batch" && s.app === place.app && s.tool === place.tool,
+      (s) => s.type === "batch" && s.app === place.app && s.tool === place.tool && (!s.scope || s.scope === scope),
     )
     .at(-1);
   const [page, setPage] = useState<BrowsePage | null>(() =>
@@ -71,11 +72,15 @@ export function Collection({
     [message, notify] = useState(""),
     [picker, setPicker] = useState<Picker>(null),
     [busy, lock] = useState(false);
-  const [anchor, focus] = useState(() => receipt.sections.at(-1)?.id ?? 0);
+  const [anchor, focus] = useState(() => {
+    const latest = receipt.sections.at(-1);
+    return latest?.type === "detail" ? latest.id : initialBatch?.id ?? 0;
+  });
   const [actions, setActions] = useState<"sort" | null>(null);
   const [editedFields, setEditedFields] = useState<string[]>([]);
   const active = useRef<AbortController | null>(null),
-    lastRequest = useRef<Browse | null>(null);
+    lastRequest = useRef<{ browse: Browse; group?: number } | null>(null);
+  const batchGroup = useRef(initialBatch?.type === "batch" ? initialBatch.groupId ?? initialBatch.id : undefined);
   useEffect(
     () => () => {
       active.current?.abort();
@@ -86,7 +91,7 @@ export function Collection({
     receipt.versions.set(scope, next);
     setBrowse(next);
   }
-  async function load(next: Browse) {
+  async function load(next: Browse, group?: number) {
     if (active.current) return;
     const absent = base.required.find((k) => !next.filters[k]);
     if (absent) {
@@ -97,7 +102,7 @@ export function Collection({
     }
     const ctrl = new AbortController();
     active.current = ctrl;
-    lastRequest.current = next;
+    lastRequest.current = { browse: next, group };
     lock(true);
     notify("");
     fail("");
@@ -125,8 +130,12 @@ export function Collection({
         ...new Set([...base.fields, ...loaded.rows.flatMap(fieldsOf)]),
       ];
       const selected = next.fields.length ? next.fields : chooseFields(all);
-      const id = receipt.add({
+      const stored = group === undefined ? undefined : receipt.sections.find(s =>
+        s.type === "batch" && (s.groupId ?? s.id) === group && s.browse.cursor === next.cursor);
+      const id = stored?.id ?? receipt.add({
         type: "batch",
+        groupId: group,
+        scope,
         app: place.app,
         tool: place.tool,
         label: title(place.name),
@@ -134,6 +143,8 @@ export function Collection({
         page: loaded,
         fields: selected,
       });
+      batchGroup.current = group ?? id;
+      receipt.currentBatch.set(scope, id);
       focus(id);
       setPage(loaded);
       adopt(next);
@@ -265,7 +276,7 @@ export function Collection({
           return;
         }
         if (page?.cursor)
-          change({ cursor: page.cursor, prior: [...b.prior, b.cursor] });
+          void load({ ...b, cursor: page.cursor, prior: [...b.prior, b.cursor] }, batchGroup.current);
         else
           notify(
             page
@@ -275,7 +286,7 @@ export function Collection({
         return;
       case "previous":
         if (b.prior.length)
-          change({ cursor: b.prior.at(-1)!, prior: b.prior.slice(0, -1) });
+          void load({ ...b, cursor: b.prior.at(-1)!, prior: b.prior.slice(0, -1) }, batchGroup.current);
         else notify("This is the first page.");
         return;
       case "start":
@@ -495,15 +506,14 @@ export function Collection({
     }
     if (b.started && page?.cursor)
       actionsList.push({
-        label: "Next 10",
-        glyph: "next",
+        label: "Load more records",
         disabled: busy,
         invoke: () => command({ type: "next" }),
       });
     if (error)
       actionsList.push({
         label: "Retry",
-        invoke: () => lastRequest.current && void load(lastRequest.current),
+        invoke: () => lastRequest.current && void load(lastRequest.current.browse, lastRequest.current.group),
       });
     if (filters.length)
       menu.push({
@@ -522,11 +532,7 @@ export function Collection({
         label: "Clear filters",
         invoke: () => command({ type: "clear" }),
       });
-    if (b.prior.length)
-      menu.push({
-        label: "Previous 10",
-        invoke: () => command({ type: "previous" }),
-      });
+
   }
   return (
     <Canvas
@@ -534,6 +540,7 @@ export function Collection({
         ...view,
         key: "receipt/" + place.receiptId,
         receipt: {
+          leftScroll: true,
           anchor:
             picker || actions || (!b.started && !place.detailOnly)
               ? chooserAnchor

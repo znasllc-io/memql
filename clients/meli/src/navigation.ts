@@ -69,6 +69,7 @@ export type Place = { receiptId?: string } & (
       app: string;
       topic?: string;
       page?: number;
+      start?: number;
       search?: string;
       finding?: boolean;
     }
@@ -99,8 +100,7 @@ export type Place = { receiptId?: string } & (
 export interface CanvasPosition {
   conversationDepartures?: Set<string>;
   conversationWindow?: { first?: string; last?: string };
-  readings?: Map<string, { offset: number; max: number; submission?: string }>;
-  deckRail?: import("./deckRail").RailMemory;
+  readings?: Map<string, { offset: number; max: number; submission?: string; anchor?: number }>;
   visualDefaultOpen?: { pending: boolean };
   visuals?: {
     request: import("./data").Request;

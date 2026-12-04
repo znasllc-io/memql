@@ -203,7 +203,6 @@ describe("operation branches on the journey rail", () => {
     const root = journey.positions[1]!;
     const key = journey.rail.viewKey(root);
     root.appearanceDraft = "dark";
-    root.deckRail = { signature: "stale layout", pages: new Map() };
     root.resultOffset = 8;
     journey.push(plan);
     journey.push({ type: "time", path: ["2026"] });
@@ -212,7 +211,6 @@ describe("operation branches on the journey rail", () => {
     expect(journey.positions[journey.index]).toBe(root);
     expect(journey.rail.viewKey(root)).not.toBe(key);
     expect(root.appearanceDraft).toBe("dark");
-    expect(root.deckRail).toBeUndefined();
     expect(root.resultOffset).toBeUndefined();
     const bound = journey.rail.forVisit(journey.positions, journey.index, vi.fn(), vi.fn())
       .bind(singleStop("Updated directory"), "Settings");

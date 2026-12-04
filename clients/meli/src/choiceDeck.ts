@@ -16,7 +16,7 @@ import {
 } from "./workChoices";
 import { layoutWorkControls, workControlRowHeight } from "./workControls";
 import { feedbackHeader } from "./workFeedback";
-import { measureConversation, type SegmentLinks, type ConversationPage, type ConversationTurn } from "./conversationLayout";
+import { measureConversation, scrollInset, type SegmentLinks, type ConversationPage, type ConversationTurn } from "./conversationLayout";
 export type { ConversationTurn } from "./conversationLayout";
 
 export interface DeckAnchor {
@@ -77,25 +77,13 @@ export function continuationActions(links: SegmentLinks | undefined): Action[] {
   return actions;
 }
 
-// Reserve both arrow targets before fitting any cards so page turns keep the
-// footer stable even when a direction becomes unavailable.
 function deckFooter(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
   box: Rect,
-  paging: boolean,
 ) {
   const compact = box.w < 700;
-  const labels: Action[] = [
-    ...(paging
-      ? [
-          { label: "Previous", glyph: "previous", invoke: () => {} },
-          { label: "Next", glyph: "next", invoke: () => {} },
-        ]
-      : []),
-    ...continuationActions(deck.conversation),
-    ...deck.controls,
-  ];
+  const labels = [...continuationActions(deck.conversation), ...deck.controls];
   const controls = layoutWorkControls(c, { actions: labels }, box.w, compact);
   return {
     controls,
@@ -110,13 +98,13 @@ function layoutChoicePage(
   box: Rect,
   wrap: Wrap,
   feedbackCount: number,
-  paging: boolean,
+  scrolling: boolean,
   cache?: DeckMeasureCache,
 ) {
   const railRight = box.railRight ?? box.x + box.w;
   const markerX = railRight - 22;
   const contentWidth = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
-  const footer = deckFooter(c, deck, { ...box, w: contentWidth }, paging);
+  const footer = deckFooter(c, deck, { ...box, w: contentWidth });
   const feedback = feedbackHeader(contentWidth, feedbackCount);
   const available = footer.controlsY - box.y;
   const tight = available < 116;
@@ -136,10 +124,11 @@ function layoutChoicePage(
     : undefined;
   const middleTop =
     box.y + headerHeight + (notice && !noticeBeside ? 20 : 0);
+  const inset = scrolling ? scrollInset(box.x) : 0;
   const middle = {
-    x: box.x,
+    x: box.x + inset,
     y: middleTop,
-    w: contentWidth,
+    w: Math.max(1, contentWidth - inset),
     h: Math.max(0, footer.controlsY - middleTop - (tight ? 2 : 10)),
   };
   // The rail belongs to the fixed shell. Its center must survive a wrapped
@@ -250,28 +239,6 @@ function layoutChoicePage(
     to = starts[active + 1] ?? count;
   let layout = measure(from, to, undefined, middle.h);
   if (layout.height > middle.h) layout = measure(from, to, true, middle.h);
-  const pageSize = (index: number) =>
-    (starts[index + 1] ?? count) - starts[index]!;
-  const previous = active > 0;
-  const next = active + 1 < starts.length;
-  if (paging) {
-    footer.controls.buttons[0]!.action = {
-      label: previous ? "Previous " + pageSize(active - 1) : "Previous",
-      glyph: "previous",
-      disabled: !previous,
-      invoke: () => {
-        if (previous) deck.selectStart(starts[active - 1]!);
-      },
-    };
-    footer.controls.buttons[1]!.action = {
-      label: next ? "Next " + pageSize(active + 1) : "Next",
-      glyph: "next",
-      disabled: !next,
-      invoke: () => {
-        if (next) deck.selectStart(starts[active + 1]!);
-      },
-    };
-  }
   const heading = collectionHeading(
     title(deck.noun),
     !!deck.filtered,
@@ -279,8 +246,18 @@ function layoutChoicePage(
     to,
     count,
   );
+  // An automatically sized list scrolls through its measured rows, including a
+  // partial last screen. Explicit batches keep their requested boundaries.
+  let flow: ChoicesLayout | undefined;
+  const fitsBatch = !deck.limit || count <= limit || (starts[1] !== undefined && starts[1] < limit);
+  if (scrolling && fitsBatch && count && !deck.conversation && (deck.sections?.length ?? 0) <= 1) {
+    const prior = cache?.flows.get(deck.choices);
+    flow = prior?.key === geometry ? prior.layout : measure(0, count, false);
+    if (!prior || prior.layout !== flow) cache?.flows.set(deck.choices, {key:geometry, layout:flow});
+  }
   return {
     ...footer,
+    flow,
     middle,
     markerX,
     markerY,
@@ -315,6 +292,7 @@ export class DeckMeasureCache {
     WorkChoices,
     { key: string; starts: number[] }
   >();
+  readonly flows = new WeakMap<WorkChoices, { key:string; layout:ChoicesLayout }>();
   readonly paragraphs = new WeakMap<
     DeckSection,
     { width: number; lines: TextLine[] }
@@ -327,21 +305,21 @@ function pageAt(starts: number[], offset: number) {
 
 // Sections keep offsets in the underlying records, branches, or text. Resizing
 // a viewport can change page counts without changing which part we are reading.
-function layoutDeckWithFooter(
+function fitDeck(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
   box: Rect,
   wrap: Wrap,
   feedbackCount: number,
-  paging: boolean,
+  scrolling: boolean,
   cache?: DeckMeasureCache,
 ): SectionFrame {
   const sections: (DeckSection | { noun: string; conversation: ConversationTurn })[] | undefined = deck.conversation
     ? [{ noun: "Conversation", conversation: deck.conversation }]
     : deck.sections;
   if (!sections?.length)
-    return layoutChoicePage(c, deck, box, wrap, feedbackCount, paging, cache);
-  const shell = layoutChoicePage(c, deck, box, wrap, feedbackCount, paging);
+    return layoutChoicePage(c, deck, box, wrap, feedbackCount, scrolling, cache);
+  const shell = layoutChoicePage(c, deck, box, wrap, feedbackCount, scrolling);
   const { middle } = shell;
   const starts: number[] = [],
     labels: string[] = [];
@@ -365,7 +343,7 @@ function layoutDeckWithFooter(
         box,
         wrap,
         feedbackCount,
-        paging,
+        scrolling,
         cache,
       );
       pages = body.starts;
@@ -480,28 +458,6 @@ function layoutDeckWithFooter(
     for (const label of ranges) labels.push(label);
     base += Math.max(1, extent);
   }
-  function turn(
-    index: number,
-    label: string,
-    glyph: "previous" | "next",
-  ): Action {
-    return {
-      label,
-      glyph,
-      disabled: index < 0 || index >= starts.length,
-      invoke: () => {
-        if (starts[index] !== undefined) deck.selectStart(starts[index]!);
-      },
-    };
-  }
-  if (paging) {
-    frame.controls.buttons[0]!.action = turn(
-      active - 1,
-      "Previous group",
-      "previous",
-    );
-    frame.controls.buttons[1]!.action = turn(active + 1, "Next group", "next");
-  }
   return { ...frame, starts, active, pageLabels: labels };
 }
 
@@ -524,9 +480,9 @@ export function layoutChoiceDeck(
     } else count = 0;
   }
   // Multiple sections and explicit item limits already require pagination.
-  // Otherwise first fit all content using the space a pager-free footer gives it.
+  // Otherwise fit the full content width before reserving a left scroll target.
   if ((deck.sections?.length ?? 0) <= 1 && count <= limit) {
-    const single = layoutDeckWithFooter(
+    const single = fitDeck(
       c,
       deck,
       box,
@@ -535,7 +491,7 @@ export function layoutChoiceDeck(
       false,
       cache,
     );
-    if (single.starts.length <= 1) return single;
+    if (single.starts.length <= 1 && single.layout.height <= single.middle.h) return single;
   }
-  return layoutDeckWithFooter(c, deck, box, wrap, feedbackCount, true, cache);
+  return fitDeck(c, deck, box, wrap, feedbackCount, true, cache);
 }

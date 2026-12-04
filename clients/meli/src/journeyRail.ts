@@ -69,6 +69,7 @@ function addressOf(place: Place): Address | undefined {
         receiptId,
         app: place.app,
         topic: place.topic,
+        start: place.start,
         page: place.page,
         search: place.search,
         finding: place.finding,
@@ -233,7 +234,6 @@ export class JourneyRail {
           // Another device changed the directory. Fitted offsets, revision
           // groups and descendant anchors belong to the previous snapshot.
           delete next.visuals;
-          delete next.deckRail;
           delete next.resultOffset;
           visit.stops = [];
           visit.snapshotVersion = (visit.snapshotVersion ?? 0) + 1;

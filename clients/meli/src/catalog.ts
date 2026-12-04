@@ -1,8 +1,8 @@
-import type { Action, CanvasView, Entry } from "./Canvas";
+import type { Action, CanvasView } from "./Canvas";
+import { directorySourceGroup } from "./deckRail";
 import type { DirectorySearchGroup, Place } from "./navigation";
 import type { ChoiceDeckTrail, DeckAnchor } from "./choiceDeck";
 import { cleanWords } from "./collection";
-import { collectionHeading } from "./collectionHeading";
 import { title, type Tool } from "./scene";
 
 type CatalogPlace = Extract<Place, { type: "apps" | "context" }>;
@@ -169,10 +169,11 @@ function directoryHistory(
   };
   function openDestination(destination: string, source?: DeckAnchor) {
     if (!destinations.has(destination)) return;
-    const after = source ?? { group: id(active), start: selected.start };
-    const index = groups.findIndex((group) => group.destination === destination && !group.query &&
-      group.after?.group === after.group && group.after.start === after.start);
-    if (index >= 0) visit(groups, index, 0);
+    const owner = directorySourceGroup(source?.group ?? id(active));
+    const after = {group:owner, start:source?.start ?? selected.start};
+    const index = groups.findIndex(group => group.destination === destination && !group.query &&
+      group.after && directorySourceGroup(group.after.group) === owner);
+    if (index >= 0) visit(groups, index);
     else visit([...groups, { destination, after, query: "", start: 0 }], groups.length);
   }
   return {
@@ -210,6 +211,7 @@ export function directorySearch(
       open({
         ...place,
         search: value.trim(),
+        start: 0,
         page: 0,
         finding: false,
       }));
@@ -324,6 +326,7 @@ export function buildCatalog(
   open: (place: Place) => void,
   select: (tool: Tool) => void,
   stepPage?: DirectoryPageStep,
+  scrollTo?: (offset: number) => void,
 ): {
   view: Partial<CanvasView>;
   directory?: AppDirectory;
@@ -344,13 +347,11 @@ export function buildCatalog(
     };
   const search = directorySearch(place, open);
   const { needle, clear: clearFilter, action: findAction, input } = search;
-  const turn = (page: number) => open({ ...place, finding: false, page });
   const noun = place.type === "apps" ? "apps" : "operations";
   const matchChoices = (choices: Choice[]) =>
     choices
       .filter((item) => search.matches(item.title))
       .sort((a, b) => a.title.localeCompare(b.title));
-  const entries: Entry[] = [];
   const actions: Action[] = [];
   const topic = place.type === "context" ? place.topic : undefined;
   const view: Partial<CanvasView> = {
@@ -358,7 +359,7 @@ export function buildCatalog(
     heading: topic || name,
     subtitle: search.status(1),
     actions,
-    entries,
+    entries: [],
   };
   const emptyText = search.status(0) ?? "No " + noun + " available";
   if (place.type === "apps" && search.pagination) {
@@ -395,89 +396,42 @@ export function buildCatalog(
       };
     }),
   );
-  const total = map ? groups.length : matches.length;
-  const size = map ? topicsPerMap : batchSize;
-  const last = Math.max(0, Math.ceil(total / size) - 1);
-  const page = Math.max(0, Math.min(place.page ?? 0, last));
-  const previous = page > 0 ? () => turn(page - 1) : undefined;
-  const next = page < last ? () => turn(page + 1) : undefined;
-  if (previous)
-    actions.push({
-      label: map ? "Previous topics" : "Previous " + size,
-      glyph: "previous",
-      invoke: previous,
-    });
-  if (next)
-    actions.push({
-      label: map
-        ? "More topics"
-        : "Next " + Math.min(size, total - (page + 1) * size),
-      glyph: "next",
-      invoke: next,
-    });
-  if (!place.finding && (needle || topicTools.length > size))
+  if (!place.finding && (needle || topicTools.length > batchSize))
     actions.push(findAction);
   if (clearFilter) actions.push(clearFilter);
-  if (map) {
-    const branches = groups
-      .slice(page * size, (page + 1) * size)
-      .map(([label, members]) => ({
-        label,
-        count: members.length,
-        sample: "",
-        open: () =>
-          open({
-            ...place,
-            type: "context",
-            app: app!,
-            topic: label,
-            page: 0,
-            search: "",
-            finding: false,
-          }),
-      }));
-    view.subtitle = tools.length + " operations · " + groups.length + " topics";
-    entries.push({
-      title: "Explore by topic",
+  const branches = map ? groups.map(([label, members]) => ({
+    label,
+    count: members.length,
+    sample: "",
+    open: () => open({
+      ...place, type: "context", app: app!, topic: label,
+      page: 0, start: 0, search: "", finding: false,
+    }),
+  })) : [];
+  if (map) view.subtitle = tools.length + " operations · " + groups.length + " topics";
+  else if (!matches.length) view.subtitle = emptyText;
+  const selectStart = (offset: number) => scrollTo?.(offset);
+  let starts: number[] = [], active = 0;
+  view.deck = {
+    noun: map ? "Topics" : "Operations",
+    sourceKey: JSON.stringify([app, topic, needle]),
+    choices: { layout: "stack", items: map ? [] : matches },
+    sections: map ? [{
+      noun: "Topics",
       diagram: { origin: "Explore by topic", branches, unit: "operation" },
-    });
-  } else if (!matches.length) {
-    view.subtitle = emptyText;
-  } else {
-    // Reveal only batches the person explicitly opened. Earlier groups remain
-    // on the same receipt and are reachable through its scroll surface and rail.
-    for (let i = 0; i <= page; i++) {
-      const start = i * size;
-      const batch = matches.slice(start, start + size);
-      const heading = collectionHeading(
-        title(noun),
-        !!needle,
-        start,
-        start + batch.length,
-        total,
-      );
-      const anchor = "batch-" + i;
-      if (i) entries.push({ title: "", kind: "divider" });
-      entries.push(
-        {
-          title: heading.announcement,
-          collectionHeading: heading,
-          kind: "section",
-          anchor,
-        },
-        ...batch,
-      );
-    }
-    view.receipt = { anchor: "batch-" + page };
-  }
+    }] : undefined,
+    filtered: !!needle,
+    start: place.start ?? (place.page ?? 0) * (map ? topicsPerMap : batchSize),
+    selectStart,
+    onPages: (offsets, index) => { starts = offsets; active = index; },
+    controls: [],
+  };
   return {
     view,
-    input: (raw) =>
-      input(raw, (direction) => {
-        const advance = direction === "previous" ? previous : next;
-        if (!advance) return false;
-        advance();
-        return true;
-      }),
+    input: raw => input(raw, direction => {
+      const offset = starts[active + (direction === "previous" ? -1 : 1)];
+      if (offset !== undefined) selectStart(offset);
+      return true;
+    }),
   };
 }

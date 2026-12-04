@@ -98,12 +98,12 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	}
 	other := claims
 	other.UserId = owner + "-other"
-	if req("GET", key, "", other, 200)["scene"] != nil {
+	if outside := req("GET", key, "", other, 200); outside["scene"] != nil || len(outside["versions"].([]any)) != 0 {
 		t.Fatal("another user received a saved view")
 	}
 	other = claims
 	other.Partitions = map[string]string{"account": "elsewhere"}
-	if req("GET", key, "", other, 200)["scene"] != nil {
+	if outside := req("GET", key, "", other, 200); outside["scene"] != nil || len(outside["versions"].([]any)) != 0 {
 		t.Fatal("another account received a saved view")
 	}
 	req("POST", key+"/feedback", "{"+scene+`,"liked":false}`, claims, 204)
@@ -142,6 +142,10 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	}
 	if got, _, err := claimContourGeneration(ctx, pool, owner, scope, shape, uuid, hash); err != nil || got == nil || got.Scene.Layout.RowDensity != "compact" {
 		t.Fatalf("lost result on replay: %+v %v", got, err)
+	}
+	versions := req("GET", key, "", claims, 200)["versions"].([]any)
+	if len(versions) != 2 || versions[0].(map[string]any)["layout"] == nil || versions[1].(map[string]any)["layout"] != nil {
+		t.Fatalf("history did not include the newly generated neutral layout and its predecessor: %v", versions)
 	}
 	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"like","reason":"Better spacing"}`, claims, 204)
 	state = req("GET", key, "", claims, 200)

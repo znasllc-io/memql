@@ -54,7 +54,7 @@ describe("collection receipt", () => {
         };
       },
     );
-    render(
+    const collection = (
       <Collection
         place={{
           type: "collection",
@@ -74,19 +74,31 @@ describe("collection receipt", () => {
         }}
         goal={goal}
         switchCollection={() => false}
-      />,
+      />
     );
+    const mounted = render(collection);
     expect(request).not.toHaveBeenCalled();
     const say = async (words: string) => {
       await act(async () => input!.submit(words));
     };
     await say("newest 10");
+    expect(surface.actions?.find(a => a.label === "Load more records")).toBeDefined();
     await say("next 10");
     expect(request.mock.calls.map((c) => c[2])).toEqual([
       { sort: "newest" },
       { sort: "newest", cursor: "next-token" },
     ]);
     expect(receipt.sections).toHaveLength(2);
+    expect(surface.entries?.filter(e => e.anchor)).toHaveLength(1);
+    expect(surface.entries?.some(e => e.scrollAnchor === surface.receipt?.anchor && e.scrollAnchor)).toBe(true);
+    await say("previous");
+    mounted.unmount();
+    render(collection);
+    expect(surface.actions?.some(a => a.label === "Load more records")).toBe(true);
+    expect(surface.receipt?.anchor).toBe("section-" + receipt.sections[0]!.id);
+    await say("next 10");
+    expect(receipt.sections).toHaveLength(2);
+    expect(request).toHaveBeenCalledTimes(2);
     expect(surface.entries?.some((e) => e.title === "Specimen 1")).toBe(true);
     await say("filter by type");
     expect(surface.command?.purpose).toBe("filter");

@@ -134,6 +134,7 @@ export function useGeneratedScene(
     [saved, save] = useState<{
       key: string;
       signature: string;
+      versions: Scene[];
       rejected: Scene[];
       liked: Scene[];
       starred: Scene | null;
@@ -147,10 +148,12 @@ export function useGeneratedScene(
   }, [history, historyOwner, rememberSearch, signature, saved, cached, start]);
   const ready = saved?.signature === signature;
   const spec = history.scene(historyOwner, ready ? cached : initial);
-  const activeRevision = history.selected(historyOwner);
   const conversation = history.conversation(historyOwner);
+  const activeRevision = conversation?.progress ? conversation : history.selected(historyOwner);
   const owner = useRef(historyOwner);
   owner.current = historyOwner;
+  const currentSearchTurn = useRef(searchTurn);
+  currentSearchTurn.current = searchTurn;
   const shapeKey = ready ? saved.key : undefined;
   const presentation = spec?.parts?.[0]?.type;
   const observe = useCallback((action: LayoutAction) => {
@@ -185,6 +188,7 @@ export function useGeneratedScene(
     pending = useRef<AbortController | null>(null);
   const feedbackJob = useRef<{
     revision: VisualRevision;
+    owner: string;
     stored?: Scene;
   } | null>(null);
   const [loadAttempt, reload] = useReducer(n => n + 1, 0);
@@ -300,8 +304,7 @@ export function useGeneratedScene(
     const job = feedbackJob.current;
     if (job?.revision.progress?.state === "loading") {
       if (job.stored) {
-        job.revision.scene = job.stored;
-        job.revision.progress = undefined;
+        history.complete(job.owner, job.revision, job.stored);
       } else {
         job.revision.progress = {
           id: job.revision.id,
@@ -430,16 +433,16 @@ export function useGeneratedScene(
   async function generate(revision: VisualRevision, retry = false) {
     if (!saved || !ready || pending.current || activeHistory.current !== history || owner.current !== historyOwner || currentSignature.current !== signature) return;
     if (retry) {
-      if (history.selected(historyOwner) !== revision || !revision.recovery || remainingWait(revision.recovery) > 0) return;
+      if (history.conversation(historyOwner) !== revision || !revision.recovery || remainingWait(revision.recovery) > 0) return;
     } else if (history.conversation(historyOwner) !== revision || revision.conversation?.confirmed) return;
     const ctrl = new AbortController();
     pending.current = ctrl;
     const previousRecovery = revision.recovery;
-    if (!retry && !history.confirm(historyOwner, revision, searchTurn)) {
+    if (!retry && !history.confirm(historyOwner, revision)) {
       pending.current = null;
       return;
     }
-    const source = revision.conversation?.previous ?? revision.scene;
+    const source = revision.previous;
     if (previousRecovery?.kind === "newAttempt") revision.requestId = crypto.randomUUID();
     const limit = knownDailyLimit.get(request);
     if (limit && remainingWait(limit.recovery) <= 0) knownDailyLimit.delete(request);
@@ -452,7 +455,7 @@ export function useGeneratedScene(
       repaint();
       return;
     }
-    feedbackJob.current = { revision };
+    feedbackJob.current = { revision, owner: historyOwner };
     revision.recovery = undefined;
     const began = performance.now();
     const progress = (state: "loading" | "error", message: string) => {
@@ -520,8 +523,7 @@ export function useGeneratedScene(
           ctrl.signal.addEventListener("abort", finish, { once: true });
         });
       if (ctrl.signal.aborted) return;
-      revision.scene = next;
-      revision.progress = undefined;
+      history.complete(historyOwner, revision, next, owner.current === historyOwner ? currentSearchTurn.current : undefined);
       if (currentSignature.current === signature) show(saved.starred ?? saved.liked[0] ?? next);
       repaint();
     } catch (e) {
@@ -655,6 +657,19 @@ export function useGeneratedScene(
         fallback(text);
       }
     },
+    layoutVersions: !disabled && spec ? history.versions(historyOwner, saved?.versions, spec).map(({id, label, detail, selected}) => ({
+      id, label, detail, selected,
+      select: () => {
+        if (activeHistory.current !== history || owner.current !== historyOwner || currentSignature.current !== signature ||
+            pending.current || !ready || history.conversation(historyOwner)) return;
+        history.remember(historyOwner, signature, spec, start ?? page);
+        if (history.selectVersion(historyOwner, signature, id, saved?.versions)) {
+          edit(null);
+          explain("");
+          repaint();
+        }
+      },
+    })) : [],
     progress: opening ?? activeRevision?.progress,
     conversation: !!conversation,
     hasRevisions: history.hasRevisions(historyOwner),
@@ -677,7 +692,7 @@ export function useGeneratedScene(
         },
         recoveryActions,
       ),
-    groupId: conversation?.conversation?.id ?? activeRevision?.id ?? historyOwner,
+    groupId: conversation?.conversation?.id ?? historyOwner,
     ready,
     page,
     setPage,

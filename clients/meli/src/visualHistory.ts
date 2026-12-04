@@ -1,13 +1,12 @@
 import type { ChoiceDeck, ChoiceDeckTrail } from "./choiceDeck";
-import { sceneKey, type Scene } from "./scene";
+import { sceneKey, title, type Scene } from "./scene";
 import type { LayoutRecovery } from "./generationRecovery";
 
 export interface VisualRevision {
   requestId: string;
   id: string;
-  label: string;
+  previous: Scene;
   scene: Scene;
-  start: number;
   progress?: ChoiceDeck["progress"];
   note: string;
   recovery?: LayoutRecovery;
@@ -16,7 +15,6 @@ export interface VisualRevision {
     threadId: string;
     submission?: string;
     id: string;
-    previous: Scene;
     confirmed: boolean;
     eligible?: boolean;
     status?: "canceled" | "reserved" | "superseded" | "unavailable";
@@ -29,14 +27,27 @@ export interface VisualRevision {
 
 interface LayoutGroup {
   shape: string;
-  original: Scene;
+  defaults: Scene[];
+  displayed: Scene;
   selected: string;
   start: number;
   revisions: VisualRevision[];
 }
 
-function nextLayoutLabel(group: LayoutGroup) {
-  return "Layout " + (group.revisions.filter(r => !r.conversation || r.conversation.confirmed).length + 2);
+function layoutDescription(scene: Scene) {
+  const names = { records:"List", segmented:"Segmented choices", summary:scene.kind === "collection" ? "Grid" : "Summary",
+    metrics:"Metrics", relations:"Related records", diagram:"Diagram", status:"Status" };
+  const parts = [...new Set(scene.parts?.map(part => names[part.type]))];
+  const name = parts[0] || "Saved layout";
+  const details = [...parts.slice(1), scene.layout?.sectionGap === "wide" && "Wider section spacing",
+    scene.layout?.rowDensity === "compact" && "Compact rows", scene.layout?.rowDividers === "line" && "Row dividers",
+    scene.layout?.groupBy && "Grouped by " + title(scene.layout.groupBy), scene.layout?.pageSize && scene.layout.pageSize + " per page",
+  ].filter(Boolean);
+  return {title:name, detail:details.join(" · "), summary:[name, ...details].join(" · ")};
+}
+
+function completed(revision: VisualRevision) {
+  return !revision.progress && (!revision.conversation || revision.conversation.confirmed);
 }
 
 function restoreRetry(revision: VisualRevision) {
@@ -65,7 +76,8 @@ export class VisualHistory {
     if (!this.groups.has(owner))
       this.groups.set(owner, {
         shape,
-        original: scene,
+        defaults: [scene],
+        displayed: scene,
         selected: owner,
         start,
         revisions: [],
@@ -75,28 +87,50 @@ export class VisualHistory {
     const group = this.groups.get(owner);
     if (!group || group.shape !== shape) return;
     this.turn = undefined;
-    const key = sceneKey(scene);
-    if (key === sceneKey(group.original)) {
-      group.selected = owner;
-      return;
-    }
-    const matching = group.revisions.find(r => (!r.conversation || r.conversation.confirmed) && !r.progress && key === sceneKey(r.scene));
-    if (matching) {
-      group.selected = matching.id;
-      return;
-    }
-    // The default may have changed on another device. Keep the previous
-    // baseline and all existing revision addresses available in this work.
-    const previous = sceneKey(group.original);
-    if (!group.revisions.some(r => (!r.conversation || r.conversation.confirmed) && !r.progress && previous === sceneKey(r.scene))) {
-      const requestId = crypto.randomUUID();
-      group.revisions.unshift({
-        id: owner + "/layout-" + requestId, requestId, label: "Earlier layout",
-        scene: group.original, start: group.start, note: "",
-      });
-    }
-    group.original = scene;
+    if (!this.versions(owner).some(v => v.id === sceneKey(scene))) group.defaults.push(scene);
+    group.displayed = scene;
     group.selected = owner;
+  }
+
+  // Reconstruct chronology from the stored starting and resulting descriptors.
+  // A bookmarked opening layout can itself be a later revision of this session.
+  versions(owner: string, saved: Scene[] = [], fallback?: Scene) {
+    const group = this.groups.get(owner);
+    const layouts = new Map<string, {id: string; scene: Scene; detail?: string}>();
+    const remember = (scene: Scene, detail?: string) => {
+      const id = sceneKey(scene);
+      if (!layouts.has(id) || detail) layouts.set(id, {id, scene, detail});
+    };
+    if (group) {
+      for (const revision of group.revisions) {
+        remember(revision.previous);
+        if (completed(revision)) remember(revision.scene, revision.conversation?.reply || revision.note || undefined);
+      }
+    }
+    const initial = group?.defaults[0] ?? fallback;
+    if (!layouts.size && initial) remember(initial);
+    const displayed = group?.displayed ?? fallback;
+    const current = displayed && sceneKey(displayed);
+    const versions = [...layouts.values()].map((v, i) => ({...v, label: "Version " + (i + 1),
+      detail: v.detail || layoutDescription(v.scene).summary, selected: v.id === current})).reverse();
+    // Account history is ordered by the last save (including feedback), which
+    // cannot establish a creation order for designs outside this session.
+    for (const scene of [...saved, ...(group?.defaults ?? []), ...(displayed ? [displayed] : [])]) {
+      const id = sceneKey(scene);
+      if (layouts.has(id)) continue;
+      layouts.set(id, {id, scene});
+      const {title, detail} = layoutDescription(scene);
+      versions.push({id, scene, label:title, detail, selected:id === current});
+    }
+    return versions;
+  }
+  selectVersion(owner: string, shape: string, id: string, saved?: Scene[]) {
+    const group = this.groups.get(owner);
+    if (!group || group.shape !== shape || group.selected !== owner) return false;
+    const version = this.versions(owner, saved).find(v => v.id === id);
+    if (!version || version.selected) return false;
+    group.displayed = version.scene;
+    return true;
   }
   restore(owner: string, shape: string, current: Scene, stops: {
     id: string; previous: Scene; result?: Scene; instruction?: string; eligible?: boolean; reply?: string;
@@ -107,7 +141,6 @@ export class VisualHistory {
     this.remember(owner, shape, current, 0);
     const group = this.groups.get(owner)!;
     if (group.shape !== shape) return false;
-    const scenes = new Set([sceneKey(group.original), ...group.revisions.map(r => sceneKey(r.scene))]);
     let changed = false;
     for (const stop of stops) {
       const id = owner + "/layout-" + stop.id;
@@ -137,7 +170,6 @@ export class VisualHistory {
           known.conversation.confirmed = false;
           known.progress = undefined;
           known.recovery = undefined;
-          if (group.selected === known.id) group.selected = known.conversation.id;
           changed = true;
         } else if (stop.retryable && !stop.result && !known.conversation.confirmed && known.conversation.status !== "canceled") {
           restoreRetry(known);
@@ -150,6 +182,7 @@ export class VisualHistory {
           known.conversation.confirmed = true;
           known.conversation.status = undefined;
           known.scene = stop.result;
+          group.displayed = stop.result;
           known.progress = undefined;
           known.recovery = undefined;
           changed = true;
@@ -157,26 +190,18 @@ export class VisualHistory {
         continue;
       }
       if (!stop.result && !stop.instruction) continue;
-      // If another layout became the default, retain the original source so
-      // the stored exchange and its result remain in context.
-      const previous = sceneKey(stop.previous);
-      if (!scenes.has(previous)) {
-        group.revisions.push({ id: id + "-source", requestId: stop.id, label: "Earlier layout", scene: stop.previous, start: 0, note: "" });
-        scenes.add(previous);
-      }
       const revision: VisualRevision = {
-        id, requestId: stop.id, label: nextLayoutLabel(group),
-        scene: stop.result ?? stop.previous, start: 0, note: stop.instruction ?? "",
+        id, requestId: stop.id, previous: stop.previous,
+        scene: stop.result ?? stop.previous, note: stop.instruction ?? "",
         conversation: stop.instruction ? {
           id: owner + "/conversation-" + (stop.segmentId ?? stop.id), threadId:stop.threadId ?? stop.id,
-          proposalId:stop.id, previous: stop.previous,
+          proposalId:stop.id,
           status: stop.result ? undefined : stop.canceled ? "canceled" : stop.confirmed ? "reserved" : stop.superseded ? "superseded" : undefined,
           eligible: stop.eligible, reply, confirmed: !!stop.result, start: 0,
         } : undefined,
       };
       if (stop.retryable && !stop.result && !stop.canceled && revision.conversation) restoreRetry(revision);
       group.revisions.push(revision);
-      if (stop.result) scenes.add(sceneKey(stop.result));
       changed = true;
     }
     return changed;
@@ -186,7 +211,12 @@ export class VisualHistory {
   }
   selected(owner: string) {
     const group = this.groups.get(owner);
-    return group?.revisions.find((r) => r.id === group.selected);
+    if (!group || group.selected !== owner) return;
+    const key = sceneKey(group.displayed);
+    for (let i = group.revisions.length - 1; i >= 0; i--) {
+      const revision = group.revisions[i]!;
+      if (completed(revision) && sceneKey(revision.scene) === key) return revision;
+    }
   }
   conversation(owner: string) {
     const group = this.groups.get(owner);
@@ -197,9 +227,7 @@ export class VisualHistory {
     }
   }
   scene(owner: string, current: Scene | null) {
-    return (
-      this.conversation(owner)?.conversation?.previous ?? this.selected(owner)?.scene ?? this.groups.get(owner)?.original ?? current
-    );
+    return this.conversation(owner)?.previous ?? this.groups.get(owner)?.displayed ?? current;
   }
   add(
     owner: string,
@@ -211,7 +239,8 @@ export class VisualHistory {
   ) {
     const group: LayoutGroup = this.groups.get(owner) ?? {
       shape,
-      original: scene,
+      defaults: [scene],
+      displayed: scene,
       selected: owner,
       start,
       revisions: [],
@@ -219,8 +248,7 @@ export class VisualHistory {
     this.groups.set(owner, group);
     const last = this.selected(owner);
     const open = this.conversation(owner)?.conversation;
-    if (last) last.start = start;
-    else if (!open) group.start = start;
+    if (!open) group.start = start;
     const requestId = crypto.randomUUID();
     const id = owner + "/layout-" + requestId;
     const source = open ?? last?.conversation;
@@ -234,9 +262,8 @@ export class VisualHistory {
     const revision: VisualRevision = {
       requestId,
       id,
-      label: nextLayoutLabel(group),
-      scene, note, start: 0,
-      conversation: { id: append ? open.id : owner + "/conversation-" + requestId, previous: scene,
+      previous: scene, scene, note,
+      conversation: { id: append ? open.id : owner + "/conversation-" + requestId,
         threadId: link ? source!.threadId : requestId, proposalId:requestId,
         submission: append ? requestId : undefined,
         reply: "", confirmed: false, start: append ? open.start : 0 },
@@ -256,16 +283,25 @@ export class VisualHistory {
     if (active && !this.conversation(owner)) group.selected = from;
     return active;
   }
-  confirm(owner: string, revision: VisualRevision, searchSerial: number) {
+  confirm(owner: string, revision: VisualRevision) {
     const group = this.groups.get(owner);
     const conversation = revision.conversation;
     if (!group || !conversation || this.conversation(owner) !== revision || conversation.confirmed || conversation.status || conversation.eligible !== true) return false;
-    revision.label = nextLayoutLabel(group);
     conversation.cancelFailed = false;
     conversation.confirmed = true;
-    group.selected = revision.id;
-    this.recordTurn(conversation.id, revision.id, true, searchSerial);
     return true;
+  }
+  complete(owner: string, revision: VisualRevision, scene: Scene, searchSerial?: number) {
+    const group = this.groups.get(owner);
+    if (!group || !group.revisions.includes(revision)) return;
+    revision.scene = scene;
+    revision.progress = undefined;
+    group.displayed = scene;
+    // Only the person still watching these bees turns back to the source.
+    if (this.conversation(owner) === revision) {
+      if (searchSerial !== undefined) this.recordTurn(group.selected, owner, false, searchSerial);
+      group.selected = owner;
+    }
   }
   private recordTurn(
     from: string,
@@ -283,7 +319,7 @@ export class VisualHistory {
       allowLayoutChange: true,
     };
   }
-  // Insert revisions next to their originating search in the same dot rail.
+  // Layout requests share their source rail. Versions render in its original slot.
   deck(
     deck: ChoiceDeck,
     owner: string,
@@ -302,10 +338,9 @@ export class VisualHistory {
     ];
     const current = this.selected(owner);
     const exchange = this.conversation(owner);
-    const currentId = exchange?.conversation?.id ?? current?.id ?? owner;
+    const currentId = exchange?.conversation?.id ?? owner;
     const origin = this.groups.get(owner);
-    if (current && !current.progress) current.start = deck.start;
-    else if (!current && !exchange && origin) origin.start = deck.start;
+    if (!exchange && origin) origin.start = deck.start;
     const groups: ChoiceDeckTrail["groups"] = base.flatMap((entry) => {
       const group = this.groups.get(entry.id);
       const open = (id: string, start: number) => {
@@ -343,7 +378,6 @@ export class VisualHistory {
           seen.add(conversation.id);
           addStop(conversation.id, "Layout request", conversation.start);
         }
-        if (!conversation || conversation.confirmed) addStop(revision.id, revision.label, revision.start);
       }
       return stops;
     });
@@ -366,7 +400,7 @@ export class VisualHistory {
     const turn = own
       ? { ...own, serial: own.serial + (outerTurn?.serial ?? 0) }
       : searchTurn;
-    const progress = current?.progress;
+    const progress = exchange?.progress;
     let transcript: ChoiceDeck["conversation"];
     if (exchange?.conversation && origin) {
       const segment = exchange.conversation;
@@ -407,6 +441,7 @@ export class VisualHistory {
       } : {}),
       ...(progress
         ? {
+            conversation: undefined,
             sections: undefined,
             choices: { layout: "stack", items: [] },
             start: 0,

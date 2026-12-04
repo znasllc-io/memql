@@ -116,85 +116,108 @@ it.each([
   [568, 320],
   [1440, 900],
 ])(
-  "flips only current choices at %i×%i with the footer and carousel fixed",
+  "scrolls the generated choices from the left with stationary controls at %i×%i",
   (w, h) => {
     vi.stubGlobal("innerWidth", w);
     vi.stubGlobal("innerHeight", h);
     render(<Surface />);
-    const shelf = screen.getByRole("toolbar", { name: "Work actions" });
-    const actions = group("Work controls");
-    const next = within(actions).getByRole("button", { name: /^Next / });
-    const before = frame(),
-      mark = rect(current()),
-      saveSpot = rect(card("Save"));
-    const home = shelf.style.cssText,
-      pageCount = Number(
-        current().getAttribute("aria-label")!.split(" of ")[1],
-      );
-    expect(mark.y + mark.h / 2).toBeCloseTo(before.rail!.y);
-    expect(before.box.w).toBeGreaterThan(w * 0.65);
-    expect(rect(card("App 0")).y + rect(card("App 0")).h).toBeLessThanOrEqual(
-      saveSpot.y,
-    );
-    act(() => next.focus());
-    fireEvent.click(next);
-    expect(frame().page).toBe(1);
-    expect(current().getAttribute("aria-label")).toBe(
-      "Current group 2 of " + pageCount,
-    );
-    expect(screen.queryByRole("button", { name: "App 0" })).toBeNull();
-    expect(screen.queryByRole("button", { current: "step" })).toBeNull();
+    const list = screen.getByRole("scrollbar", {name:"Apps position"});
+    const before = frame(), saveSpot = rect(card("Save")), track = rect(list);
+    expect(screen.queryByRole("button",{name:/^(Previous|Next)\b/})).toBeNull();
+    expect(screen.queryByRole("group",{name:"Page navigation"})).toBeNull();
+    expect(track.w).toBe(44);
+    expect(track.x + track.w).toBeLessThanOrEqual(rect(card("App 0")).x);
+    expect(before.box.w).toBeGreaterThan(w * .59);
+    act(() => list.focus());
+    fireEvent.keyDown(list, {key:"ArrowDown"});
+    expect(Number(list.getAttribute("aria-valuenow"))).toBeGreaterThan(0);
+    expect(frame().rail).toBeUndefined();
     expect(frame().box).toEqual(before.box);
     expect(frame().revision).toBe(before.revision);
-    expect(shelf.style.cssText).toBe(home);
     expect(rect(card("Save"))).toEqual(saveSpot);
-    expect(rect(current())).toEqual(mark);
-    expect(document.activeElement).toBe(next);
-    fireEvent.keyDown(current(), { key: "End" });
-    expect(frame().page).toBe(pageCount - 1);
-    expect(rect(current())).toEqual(mark);
-    const stops = within(group("Page navigation")).getAllByRole("button").map(rect);
-    expect(stops.length).toBeGreaterThan(1);
-    for (const stop of stops) {
-      expect(stop.w).toBe(44);
-      expect(stop.h).toBe(44);
-      expect(stop.y).toBeGreaterThanOrEqual(rect(shelf).y + rect(shelf).h);
-      expect(stop.x).toBeGreaterThanOrEqual(before.box.x + before.box.w + 12);
-    }
-    for (let i = 1; i < stops.length; i++)
-      expect(stops[i]!.y).toBeGreaterThanOrEqual(stops[i - 1]!.y + 44);
+    expect(document.activeElement).toBe(list);
+    fireEvent.keyDown(list, {key:"End"});
     expect(card("App 29")).toBeTruthy();
     gpu.isDeckTurning.mockReturnValue(true);
     select.mockClear();
     save.mockClear();
-    fireEvent.click(card("App 29"), { detail: 1 });
+    fireEvent.click(card("App 29"), {detail:1});
     expect(select).not.toHaveBeenCalled();
-    fireEvent.click(card("Save"), { detail: 1 });
+    fireEvent.click(card("Save"), {detail:1});
     expect(save).toHaveBeenCalledOnce();
-    fireEvent.click(card("App 29"), { detail: 0 });
+    fireEvent.click(card("App 29"), {detail:0});
     expect(select).toHaveBeenCalledWith(29);
   },
 );
 
-it("shows the page rail only while another page is reachable", () => {
+it("shows a left position control only while more choices are reachable", () => {
   const onPages = vi.fn();
   const view = render(<Surface count={1} onPages={onPages} />);
-  const revision = frame().revision;
-  const pageNavigation = () => screen.queryByRole("group", { name: "Page navigation" });
-  expect(pageNavigation()).toBeNull();
-  expect(frame().rail).toBeUndefined();
+  const slider = () => screen.queryByRole("scrollbar", {name:"Apps position"});
+  expect(slider()).toBeNull();
   expect(onPages).toHaveBeenLastCalledWith([0], 0);
-  onPages.mockClear();
-  view.rerender(<Surface count={1} source="new query" onPages={onPages} />);
-  expect(frame().revision).not.toBe(revision);
-  expect(onPages).toHaveBeenCalledTimes(1);
-  expect(pageNavigation()).toBeNull();
-  view.rerender(<Surface count={6} onPages={onPages} />);
-  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 2");
-  expect(frame().rail?.count).toBe(2);
-  view.rerender(<Surface count={1} onPages={onPages} />);
-  expect(pageNavigation()).toBeNull();
+  view.rerender(<Surface count={4} onPages={onPages} />);
+  expect(slider()).toBeTruthy();
   expect(frame().rail).toBeUndefined();
+  fireEvent.keyDown(slider()!, {key:"ArrowDown"});
+  expect(card("App 3")).toBeTruthy();
+  view.rerender(<Surface count={1} onPages={onPages} />);
+  expect(slider()).toBeNull();
+});
+
+it("scrolls an automatic list by pixels to its final row without a page or rail turn", () => {
+  vi.stubGlobal("innerWidth", 360);
+  vi.stubGlobal("innerHeight", 610);
+  function Settings() {
+    const [start, selectStart] = useState(0);
+    const deck = makeDeck(5);
+    return <Canvas view={{key:"settings", heading:"Settings", ask:vi.fn(), deck:{
+      ...deck, noun:"Settings", limit:undefined, start, selectStart,
+      choices:{...deck.choices, layout:"stack", items:deck.choices.items.map((choice,i) => ({
+        ...choice, group:i<4?"Choices":"Workspace", detail:"A descriptive subtitle that uses two lines on this phone.",
+      }))},
+    }}}/>;
+  }
+  render(<Settings/>);
+  const range = screen.getByRole("scrollbar", {name:"Settings position"});
+  const box = frame().box;
+  expect(range.getAttribute("aria-valuenow")).toBe("0");
+  const before = rect(card("App 0"));
+  const saveSpot = rect(card("Save"));
+  fireEvent.wheel(card("App 0"), {deltaY:8, clientX:box.x+10,clientY:box.y+40});
+  expect(range.getAttribute("aria-valuenow")).toBe("8");
+  expect(rect(card("App 0")).y).toBe(before.y - 8);
+  expect(rect(card("Save"))).toEqual(saveSpot);
+  fireEvent.keyDown(range,{key:"End"});
+  expect(card("App 4")).toBeTruthy();
+  expect(range.getAttribute("aria-valuenow")).toBe(range.getAttribute("aria-valuemax"));
+  fireEvent.keyDown(range,{key:"Home"});
+  expect(range.getAttribute("aria-valuenow")).toBe("0");
+  expect(rect(card("App 0"))).toEqual(before);
+  expect(frame().page).toBe(0);
+  expect(frame().rail).toBeUndefined();
+  expect(screen.queryByRole("button",{name:/^(Next|Previous)\b/})).toBeNull();
+});
+
+it("keeps further cursor batches in one collection and preserves a separate detail stop", () => {
+  vi.stubGlobal("innerWidth", 360);
+  vi.stubGlobal("innerHeight", 620);
+  const rows = Array.from({length:10}, (_,i) => ({title:"Record " + i}));
+  const entries = [{title:"Records",kind:"section" as const,anchor:"results"}, ...rows,
+    {title:"More records",kind:"section" as const,scrollAnchor:"second-batch"}, ...rows];
+  const view = {key:"collection",heading:"Records",receipt:{anchor:"results",leftScroll:true},entries};
+  const mounted = render(<Canvas view={view}/>);
+  const slider = () => screen.getByRole("scrollbar",{name:"Records position"});
+  fireEvent.keyDown(slider(),{key:"End"});
+  expect(slider().getAttribute("aria-valuenow")).toBe(slider().getAttribute("aria-valuemax"));
+  expect(screen.queryByRole("group",{name:"Page navigation"})).toBeNull();
+  mounted.rerender(<Canvas view={{...view,entries:[...entries,{title:"Detail",kind:"section",anchor:"detail"},{title:"Updated today"}]}}/>);
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 2");
+  fireEvent.click(card("Go to group 2 of 2"));
+  expect(current().getAttribute("aria-description")).toBe("Detail");
+  fireEvent.click(card("Go to group 1 of 2"));
+  expect(current().getAttribute("aria-description")).toBe("Records");
+  expect(slider().getAttribute("aria-valuenow")).toBe("0");
 });
 
 it("fits a section caption and full setting target above the footer on a landscape phone", () => {
@@ -360,41 +383,26 @@ it("appends a filtered group, restores a specific previous page, and keeps the l
       .slice(1, 3);
   const origin = headerPos("Apps");
   expect(origin[1]).toBeLessThan(frame().box.y);
-  expect(current().getAttribute("aria-label")).toBe("Current group 3 of 4");
+  expect(screen.queryByRole("group",{name:"Page navigation"})).toBeNull();
+  expect(card("App 6")).toBeTruthy();
   fireEvent.click(card("Search"));
-  expect(current().getAttribute("aria-label")).toBe("Current group 5 of 5");
+  expect(current().getAttribute("aria-label")).toBe("Current group 2 of 2");
   expect(current().getAttribute("aria-description")).toBe("Search “nothing”");
   expect(headerPos("Search results")).toEqual(origin);
-  expect(screen.getByRole("status").textContent).toContain(
-    "Search results, No matches",
-  );
-  expect(screen.queryByRole("button", { name: "App 6" })).toBeNull();
-  const box = frame().box;
-  const { x, y } = box;
-  const wheel = new WheelEvent("wheel", {
-    deltaY: -100,
-    clientX: x + 10,
-    clientY: y + 10,
-    bubbles: true,
-    cancelable: true,
-  });
-  act(() => document.querySelector(".contour")!.dispatchEvent(wheel));
-  expect(wheel.defaultPrevented).toBe(true);
-  expect(current().getAttribute("aria-label")).toBe("Current group 4 of 5");
-  expect(card("App 9")).toBeTruthy();
-  fireEvent.keyDown(document.body, { key: "PageDown" });
-  expect(current().getAttribute("aria-label")).toBe("Current group 5 of 5");
-  expect(screen.queryByRole("button", {name: /^Previous/})).toBeNull();
-  expect(screen.queryByRole("button", {name: /^Next/})).toBeNull();
-  const prior = card("Go to group 4 of 5");
-  expect(prior.getAttribute("aria-description")).toBe("All apps · Page 4 of 4");
+  const prior = card("Go to group 1 of 2");
+  expect(prior.getAttribute("aria-description")).toBe("All apps");
   fireEvent.click(prior);
+  expect(card("App 6")).toBeTruthy();
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 2");
+  const body = frame().box;
+  fireEvent.wheel(card("App 6"), {deltaY:100,clientX:body.x+8,clientY:body.y+8});
   expect(card("App 9")).toBeTruthy();
-  expect(current().getAttribute("aria-label")).toBe("Current group 4 of 5");
-  act(() => current().focus());
-  fireEvent.keyDown(current(), { key: "Home" });
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 2");
+  fireEvent.keyDown(document.body,{key:"Home"});
   expect(card("App 0")).toBeTruthy();
-  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 5");
+  act(() => current().focus());
+  fireEvent.keyDown(current(), {key:"End"});
+  expect(current().getAttribute("aria-label")).toBe("Current group 2 of 2");
   expect(document.activeElement).toBe(current());
 });
 
@@ -415,14 +423,20 @@ it("announces the visible revision step and keeps its previous-group target avai
   expect(screen.getByRole("status").textContent).not.toContain("None available");
   expect(frame().progress).toEqual(progress);
   fireEvent.click(card("Go to group 1 of 2"));
-  expect(prior).toHaveBeenCalledWith(0);
+  expect(prior).toHaveBeenCalledWith();
 });
 
 it("tabs into the current rail dot and clears its focus when a wheel turn takes over", () => {
   const ctx = document.createElement("canvas").getContext("2d")!;
   const arc = vi.fn<CanvasRenderingContext2D["arc"]>();
   ctx.arc = arc;
-  render(<Surface />);
+  function Groups() {
+    const [active, set] = useState(0);
+    const groups = ["All apps", "Fleet", "Filed"].map((label,index) => ({id:label,label,start:0,open:()=>set(index)}));
+    return <Canvas view={{key:"apps",heading:"Apps",deck:{ ...makeDeck(1),start:0,selectStart:vi.fn(),
+      trail:{active,groups,authorityKey:"apps"} }}}/>;
+  }
+  render(<Groups />);
   const tabStops = () => within(group("Page navigation")).getAllByRole("button").filter(dot => dot.tabIndex === 0);
   const first = current();
   expect(tabStops()).toEqual([first]);
@@ -604,6 +618,49 @@ it("edits a field in the composer with its existing value selected, restoring fo
   expect((screen.getByRole("textbox", { name: "Ask the agent" }) as HTMLInputElement).value).toBe("original ask");
 });
 
+it.each([[360,800], [1280,800]])("restores version history in the current rail group at %i×%i", (width,height) => {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
+  const restore = vi.fn();
+  function Versions() {
+    const [version, setVersion] = useState(2);
+    const deck = {...makeDeck(1), noun:"Settings", start:0, selectStart:vi.fn(), controls:[],
+      trail:{authorityKey:"work", active:0, groups:[
+        {id:"settings",label:"Settings",start:0,open:vi.fn()},
+        {id:"conversation",label:"Layout request",start:0,open:vi.fn()},
+      ]}};
+    return <Canvas view={{
+      key:"settings",heading:"Settings", deck,
+      feedbackActions:[{label:"Regenerate visual",glyph:"regenerate",invoke:vi.fn()}],
+      layoutVersions:[2,1].map(n => ({id:String(n),label:"Version "+n,detail:n===1 ? "Grid" : "List",
+        selected:n===version,select:()=>{restore(n);setVersion(n);}})),
+    }} />;
+  }
+  render(<Versions />);
+  const markers = () => Array.from(document.querySelectorAll("[data-deck-marker]"), el => el.getAttribute("data-deck-marker"));
+  const initial = markers();
+  expect(initial).toHaveLength(2);
+  const open = () => { fireEvent.click(card("Layout feedback options")); fireEvent.click(card("Layout history")); };
+  open();
+  expect(markers()).toEqual(initial);
+  expect(card("Version 2").getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(card("Version 2"));
+  expect(card("Version 1").getAttribute("aria-description")).toBe("Grid");
+  fireEvent.click(card("Version 1"));
+  expect(restore).toHaveBeenCalledExactlyOnceWith(1);
+  expect(screen.queryByRole("button",{name:"Close history"})).toBeNull();
+  expect(markers()).toEqual(initial);
+  expect(document.activeElement).toBe(card("Layout feedback options"));
+  open();
+  expect(document.activeElement).toBe(card("Version 1"));
+  fireEvent.keyDown(card("Version 1"),{key:"Escape"});
+  expect(document.activeElement).toBe(card("Layout feedback options"));
+  open();
+  fireEvent.click(card("Close history"));
+  expect(restore).toHaveBeenCalledTimes(1);
+  expect(markers()).toEqual(initial);
+});
+
 it.each([[320, 265], [320, 568], [1280, 850]])(
   "keeps the full-size feedback targets beside the caption and clear of body, gutter and composer at %i×%i",
   (width, height) => {
@@ -614,7 +671,7 @@ it.each([[320, 265], [320, 568], [1280, 850]])(
     function Deck({ pending = false }: { pending?: boolean }) {
       return <Canvas view={{ key: "settings", heading: "Settings", subtitle: "Choose a setting.", ask: vi.fn(),
         actions: [{ label: "Search", invoke: vi.fn() }], hiveHome: { label: "Your Hive", invoke: vi.fn() },
-        feedbackActions: pending ? [] : feedbackActions, feedbackSlots: 5,
+        feedbackActions: pending ? [] : feedbackActions, feedbackSlots: 5, layoutVersions: [],
         deck: { ...makeDeck(12), noun: "Settings", start: 0, selectStart: vi.fn(),
           progress: pending ? { id: "layout", state: "loading", message: "Loading layout" } : undefined,
           progressTotal: 12,

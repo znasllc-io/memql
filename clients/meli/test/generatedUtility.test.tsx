@@ -336,7 +336,7 @@ describe("generated utility views", () => {
     expect(surface.command).toBeUndefined();
     expect(surface.deck!.notice).toBeUndefined();
     expect(surface.deck!.progress).toMatchObject({ state: "loading" });
-    expect(turn.active).toBe(2);
+    expect(turn.active).toBe(1);
     expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate"))).toHaveLength(1);
     act(() => turn.groups[0]!.open());
     expect(surface.deck!.trail!.active).toBe(0);
@@ -347,13 +347,13 @@ describe("generated utility views", () => {
       await completion;
     });
     expect(surface.deck!.trail!.active).toBe(0);
-    expect(layout()).toBe(original);
+    expect(layout()).not.toBe(original);
     act(() => surface.deck!.trail!.groups[1]!.open());
     expect(surface.deck!.conversation).toEqual({request:note, reply:generatedReply});
     expect(surface.deck!.controls.some(action => action.label === "Generate layout")).toBe(false);
-    act(() => surface.deck!.trail!.groups[2]!.open());
+    act(() => surface.deck!.trail!.groups[0]!.open());
     expect(surface.deck!.progress).toBeUndefined();
-    expect(surface.deck!.trail!.groups).toHaveLength(3);
+    expect(surface.deck!.trail!.groups).toHaveLength(2);
     expect(layout()).not.toBe(original);
     expect(surface.deck!.notice).toBe(generatedReply);
     expect(surface.message).toBeUndefined();
@@ -366,6 +366,53 @@ describe("generated utility views", () => {
       instruction: note,
       requestId: preview.eventId,
     });
+  });
+
+  it("keeps repeated regenerations on one source and restores prior-day layouts locally", async () => {
+    const fields = ["name", "category"];
+    const original: Scene = {version:1, kind:"collection", accent:"fern", fields, parts:[{type:"records",fields}]};
+    const prior: Scene = {...original, layout:{rowDensity:"compact"}};
+    const grid: Scene = {...original, parts:[{type:"summary",fields}]};
+    const spaced: Scene = {...original, layout:{sectionGap:"wide"}};
+    let generations = 0;
+    const request = vi.fn(async (path:string, _method?:string, body?:unknown) => {
+      if (path.endsWith("/preview"))
+        return {instruction:(body as {instruction:string}).instruction, eligible:true, reply:""};
+      if (path.endsWith("/regenerate")) {
+        generations++;
+        return generations === 1 ? {scene:grid, reply:"I arranged the choices in a grid."}
+          : {scene:spaced, reply:"I gave the sections more space."};
+      }
+      if (path.includes("/session-layouts?")) return [];
+      return {scene:original, default:original, versions:[original, prior]};
+    });
+    render(<GeneratedUtility scope="settings" directoryGoal="work" items={items()} schema={schema} request={request}
+      view={view} pagination={{noun:"Settings", start:0, selectStart:vi.fn(), sourceKey:"search-0"}} />);
+    const versions = () => surface.layoutVersions!;
+    await waitFor(() => expect(versions()).toHaveLength(2));
+    const older = versions()[1]!;
+    expect(older).toMatchObject({label:"List", detail:"Compact rows"});
+    const root = surface.deck!.trail!.groups[0]!.id;
+    for (const [i, note] of ["Use a grid", "More space between sections"].entries()) {
+      act(() => surface.feedbackActions!.find(a => a.glyph === "regenerate")!.invoke());
+      await act(async () => surface.command!.submit(note));
+      expect(surface.deck!.trail!.groups).toHaveLength(i + 2);
+      act(() => older.select());
+      expect(surface.deck!.conversation?.request).toBe(note);
+      await act(async () => surface.deck!.controls.find(a => a.label === "Generate layout")!.invoke());
+      const rail = surface.deck!.trail!;
+      expect(rail.groups[rail.active]!.id).toBe(root);
+      expect(rail.groups).toHaveLength(i + 2);
+      expect(versions()).toHaveLength(i + 3);
+    }
+    const before = request.mock.calls.length;
+    act(() => versions().find(v => v.id === older.id)!.select());
+    expect(versions().find(v => v.selected)?.id).toBe(older.id);
+    expect(surface.feedbackActions!.find(a => a.glyph === "bookmark")?.pressed).toBe(false);
+    expect(surface.deck!.trail!.groups).toHaveLength(3);
+    expect(surface.deck!.trail!.active).toBe(0);
+    expect(request.mock.calls).toHaveLength(before);
+    expect(generations).toBe(2);
   });
 
   it.each([undefined, 409, 503, 410])(
@@ -399,7 +446,7 @@ describe("generated utility views", () => {
       expect(surface.deck!.progress).toMatchObject({ state: "error" });
       const id = surface.deck!.progress!.id;
       expect(surface.deck!.notice).toBeUndefined();
-      expect(surface.deck!.trail!.groups).toHaveLength(3);
+      expect(surface.deck!.trail!.groups).toHaveLength(2);
       fail = false;
       act(() =>
         surface
@@ -411,7 +458,7 @@ describe("generated utility views", () => {
       expect(layout()).toBe("stack");
       expect(ids).toHaveLength(2);
       expect(ids[0] === ids[1]).toBe(status !== 410);
-      expect(surface.deck!.trail!.groups).toHaveLength(3);
+      expect(surface.deck!.trail!.groups).toHaveLength(2);
     },
   );
 
@@ -470,7 +517,7 @@ describe("generated utility views", () => {
     expect(surface.deck!.trail!.active).toBe(0);
     rerender(ui(1));
     expect(layout()).toBe("stack");
-    expect(surface.deck!.trail!.active).toBe(3);
+    expect(surface.deck!.trail!.active).toBe(1);
   });
 
   it("finishes a revision in its originating shape and restores it after returning from an operation", async () => {
@@ -513,7 +560,7 @@ describe("generated utility views", () => {
     await waitFor(() => expect(regenerate().disabled).toBe(false));
     expect(layout()).toBe("stack");
     const rail = surface.deck!.trail!;
-    expect(rail.groups[rail.active]!.id).toContain("group-0/layout-");
+    expect(rail.groups[rail.active]!.id).toBe("group-0");
     expect(saved.design).toHaveBeenCalledOnce();
   });
 
@@ -538,12 +585,12 @@ describe("generated utility views", () => {
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await confirmed("use a list");
     const deck = surface.deck!;
-    expect(deck.trail!.groups).toHaveLength(3);
+    expect(deck.trail!.groups).toHaveLength(2);
     expect(deck.sections?.[0]).toMatchObject({
       noun: "First batch",
       choices: { layout: "stack" },
     });
-    act(() => deck.trail!.groups[0]!.open());
+    act(() => surface.layoutVersions!.find(v => !v.selected)!.select());
     expect(surface.deck!.sections?.[0]).toMatchObject({
       noun: "First batch",
       choices: { layout: "grid" },
@@ -1121,7 +1168,7 @@ it("shares a quota receipt across Settings, Apps and results, then retries the o
   }
 });
 
-it("reopens a daily directory on its default with previously generated versions available from the rail", async () => {
+it("reopens a daily directory on its default with previously generated versions available through layout history", async () => {
   const fields = ["name", "category"];
   const original: Scene = { version: 1, kind: "collection", accent: "fern", fields, parts: [{ type: "summary", fields }] };
   const chosen: Scene = { ...original, parts: [{ type: "records", fields }] };
@@ -1137,10 +1184,11 @@ it("reopens a daily directory on its default with previously generated versions 
       trail: { active: 0, groups: [{ id: "search-0", label: "All settings", start: 0, open: vi.fn() }], authorityKey: "scope" },
     }} />;
   const app = render(open());
-  await waitFor(() => expect(surface.deck?.trail?.groups).toHaveLength(3));
+  await waitFor(() => expect(surface.layoutVersions).toHaveLength(2));
+  expect(surface.deck!.trail!.groups).toHaveLength(1);
   expect(surface.deck!.choices.layout).toBe("stack");
-  const old = surface.deck!.trail!.groups.find(g => g.label === "Earlier layout")!;
-  act(() => old.open());
+  const old = surface.layoutVersions!.find(v => v.label === "Version 1")!;
+  act(() => old.select());
   expect(surface.deck!.choices.layout).toBe("grid");
   journey.at(0);
   app.rerender(<></>);
@@ -1161,13 +1209,14 @@ it("reopens a daily directory on its default with previously generated versions 
   reenter();
   await waitFor(() => expect(bookmark().pressed).toBe(true));
   expect(surface.deck!.choices.layout).toBe("stack");
-  expect(surface.deck!.trail!.groups.some(g => g.id === old.id)).toBe(true);
+  expect(surface.layoutVersions!.some(v => v.id === old.id)).toBe(true);
 
   currentDefault = original;
   reenter();
   await waitFor(() => expect(bookmark().pressed).toBe(true));
   const rail = surface.deck!.trail!;
-  expect(rail.groups[rail.active]!.id).toBe(old.id);
+  expect(rail.groups[rail.active]!.id).toBe("search-0");
+  expect(surface.layoutVersions!.find(v => v.selected)?.id).toBe(old.id);
   expect(surface.deck!.choices.layout).toBe("grid");
   currentDefault = { ...chosen, accent: "blue" };
   reenter();
@@ -1233,7 +1282,7 @@ it("assesses typed layout requests before confirmation, keeps other Ask routing,
   });
   expect(calls("/regenerate")).toHaveLength(1);
   expect(calls("/regenerate")[0]![2]).toMatchObject({confirmed:true, instruction:fallback, directory:proposal.directory});
-  expect(surface.deck!.trail!.groups).toHaveLength(3);
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
   act(() => surface.ask!("Show me a different view of last month's sales"));
   expect(ordinary).toHaveBeenCalledWith("Show me a different view of last month's sales");
   for (const [outcome, words] of [
@@ -1274,7 +1323,7 @@ it("restores the verified replies, draft permissions, and completed conversation
   const request = vi.fn(async (p: string) => p.includes("/session-layouts?") ? rows : {scene:original, default:original});
   render(<GeneratedUtility scope="settings" schema={schema} items={items()} directoryGoal="verified-work"
     request={request} view={{...view,position:{}}} pagination={{noun:"Settings",start:0,selectStart:vi.fn()}} />);
-  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(6));
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(4));
   const select = (index: number) => act(() => surface.deck!.trail!.groups[index]!.open());
   select(1);
   expect(surface.deck!.conversation).toEqual({request:"use cards",reply:""});
@@ -1285,8 +1334,12 @@ it("restores the verified replies, draft permissions, and completed conversation
   select(3);
   expect(surface.deck!.conversation?.reply).toBe("I arranged the settings as a list.");
   expect(surface.deck!.controls).toEqual([]);
-  select(4); expect(surface.deck!.notice).toBe("I arranged the settings as a list.");
-  select(5); expect(surface.deck!.conversation).toBeUndefined();
+  select(0);
+  const history = surface.layoutVersions!;
+  expect(history).toHaveLength(2);
+  act(() => history.find(v => !v.selected)!.select());
+  expect(surface.deck!.conversation).toBeUndefined();
+  expect(surface.deck!.trail!.active).toBe(0);
   expect(request.mock.calls.every(([p]) => !p.endsWith("/regenerate"))).toBe(true);
 });
 
@@ -1394,16 +1447,17 @@ it("reconciles a conflicting cancel with another tab’s in-flight confirmation 
   expect(surface.deck!.trail!.groups).toHaveLength(2);
   done = true;
   open(0); open(1);
-  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(3));
+  await waitFor(() => expect(surface.deck!.notice).toBeUndefined());
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
   expect(surface.deck!.trail!.active).toBe(1);
   expect(surface.deck!.notice).toBeUndefined();
   expect(surface.deck!.controls).toEqual([]);
-  open(2);
+  open(0);
   expect(surface.deck!.choices.layout).toBe("grid");
   expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate") || p.endsWith("/usage"))).toEqual([]);
 });
 
-it("restores an inactive attempt as its own retryable result stop and preserves the original proposal on retry", async () => {
+it("restores an inactive attempt on its original conversation and preserves the original proposal on retry", async () => {
   const fields = ["name","category"];
   const source: Scene = {version:1,kind:"collection",accent:"fern",fields,parts:[{type:"records",fields}]};
   const result: Scene = {...source,parts:[{type:"summary",fields}]};
@@ -1415,12 +1469,9 @@ it("restores an inactive attempt as its own retryable result stop and preserves 
   render(<GeneratedUtility scope="settings" schema={schema} items={items()} directoryGoal="work" request={request}
     view={view} pagination={{noun:"Settings", start:0, selectStart:vi.fn(),
       trail:{authorityKey:"user",active:0,groups:[{id:"search-0",label:"All settings",start:0,open:vi.fn()}]}}} />);
-  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(3));
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(2));
   const regenerate = () => request.mock.calls.filter(([path])=>path.endsWith("/regenerate"));
   act(() => surface.deck!.trail!.groups[1]!.open());
-  expect(surface.deck!.conversation?.request).toBe(instruction);
-  expect(surface.deck!.controls).toEqual([]);
-  act(() => surface.deck!.trail!.groups[2]!.open());
   expect(surface.deck!.progress?.state).toBe("error");
   expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Try again"]);
   expect(regenerate()).toHaveLength(0);
@@ -1490,11 +1541,11 @@ it("appends layout follow-ups to one segment and links only related segments acr
   await act(async () => action("Generate layout").invoke());
   expect(calls("/regenerate")[0]![2]).toMatchObject({directory:{id:rows[1]!.id}, instruction:"make it roomier"});
   expect((calls("/regenerate")[0]![2] as {directory:object}).directory).not.toHaveProperty("follows");
-  expect(surface.deck!.trail!.groups).toHaveLength(3);
-  expect(surface.deck!.trail!.groups[2]!.label).toBe("Layout 2");
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+  expect(surface.deck!.trail!.active).toBe(0);
   await ask("Use a grid");
   expect(calls("/preview")[2]![2]).toMatchObject({directory:{continues:rows[1]!.id,id:rows[2]!.id}});
-  expect(surface.deck!.trail!.groups).toHaveLength(4);
+  expect(surface.deck!.trail!.groups).toHaveLength(3);
   expect(surface.deck!.sourceKey).not.toBe(firstStop);
   act(()=>surface.deck!.conversation!.previous!());
   expect(surface.deck!.sourceKey).toBe(firstStop);
@@ -1509,7 +1560,7 @@ it("appends layout follow-ups to one segment and links only related segments acr
   expect((calls("/preview")[3]![2] as {directory:object}).directory).not.toHaveProperty("follows");
   expect((calls("/preview")[3]![2] as {directory:object}).directory).not.toHaveProperty("continues");
   mounted.unmount(); render(ui());
-  await waitFor(()=>expect(surface.deck!.trail!.groups).toHaveLength(5));
+  await waitFor(()=>expect(surface.deck!.trail!.groups).toHaveLength(4));
   open(1);
   expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual(["regenerate this view","make it roomier",generatedReply]);
   expect(surface.deck!.controls).toEqual([]);
@@ -1517,7 +1568,7 @@ it("appends layout follow-ups to one segment and links only related segments acr
   expect(surface.deck!.notice).toBe("Canceled");
   expect(surface.deck!.conversation!.previous).toBeDefined();
   expect(surface.deck!.conversation!.next).toBeUndefined();
-  open(4);
+  open(3);
   expect(surface.deck!.conversation!.previous).toBeUndefined();
   expect(surface.deck!.conversation!.next).toBeUndefined();
   expect(calls("/regenerate")).toHaveLength(1);
