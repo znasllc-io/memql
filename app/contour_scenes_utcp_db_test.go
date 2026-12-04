@@ -72,12 +72,20 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	req("POST", key+"/usage", event, claims, 204)
 	req("POST", key+"/usage", strings.Replace(event, "open", "arbitrary", 1), claims, 400)
 	req("POST", key+"/usage", strings.Replace(event, "open", "ask.search", 1), claims, 204)
+	const canceled = `{"action":"cancel","eventId":"99c4c13a-b95e-4cca-96ac-63d10c78e5a7"}`
+	req("POST", key+"/usage", canceled, claims, 204)
+	req("POST", key+"/usage", canceled, claims, 204)
 	scoped := claims
 	scoped.Partitions = map[string]string{"account": "another"}
 	req("POST", key+"/usage", event, scoped, 204)
 	usage := meliUsageProfile(ctx, pool, owner, contourDigest([]byte("{}")), strings.Repeat("a", 64))
-	if len(usage) != 2 || usage[0].Uses != 1 || usage[1].Uses != 1 {
-		t.Fatalf("expected two independent, deduplicated actions: %#v", usage)
+	if len(usage) != 3 {
+		t.Fatalf("expected three independent action categories: %#v", usage)
+	}
+	for _, observed := range usage {
+		if observed.Uses != 1 || (observed.Signal == "action.cancel" && observed.Presentation != "") {
+			t.Fatalf("expected each action once and no layout vote on cancellation: %#v", observed)
+		}
 	}
 	if got := meliUsageProfile(ctx, pool, owner, contourDigest([]byte(`{"account":"another"}`)), strings.Repeat("a", 64)); len(got) != 0 {
 		t.Fatalf("preferences crossed an account boundary: %#v", got)

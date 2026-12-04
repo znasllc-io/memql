@@ -1,18 +1,18 @@
 import type { Request } from "./data";
 
-export type LayoutAction = "open" | "select" | "search" | "filter" | "page" | "default" | "like" | "dislike";
+export type LayoutAction = "open" | "select" | "search" | "filter" | "page" | "default" | "like" | "dislike" | "cancel";
 type AskIntent = "ask.search" | "ask.compare" | "ask.explain" | "ask.edit";
 
-function submitUsage(request: Request, shape: string, action: LayoutAction | AskIntent, presentation?: string) {
+function submitUsage(request: Request, shape: string, action: LayoutAction | AskIntent, presentation?: string, eventId?: string) {
   if (!/^[a-f0-9]{64}$/.test(shape)) return;
   void request(`/meli/scenes/${shape}/usage`, "POST", {
-    action, presentation, eventId: crypto.randomUUID(),
+    action, presentation, eventId: eventId ?? crypto.randomUUID(),
   }).catch(() => {});
 }
 
 // Interaction hints never block the action the user selected.
-export function observeLayoutAction(request: Request, shape: string, action: LayoutAction, presentation?: string) {
-  submitUsage(request, shape, action, presentation);
+export function observeLayoutAction(request: Request, shape: string, action: LayoutAction, presentation?: string, eventId?: string) {
+  submitUsage(request, shape, action, presentation, eventId);
 }
 
 // Only the category leaves the composer. Unknown intents supply no signal.

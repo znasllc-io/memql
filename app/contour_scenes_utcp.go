@@ -101,6 +101,7 @@ func (a *App) registerMeliRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /meli/scenes/{shape}/session-layouts", a.meliSessionLayouts)
 	mux.HandleFunc("POST /meli/scenes/{shape}/usage", a.meliLayoutUsage)
 	mux.HandleFunc("POST /meli/scenes/{shape}/preview", a.previewMeliLayout)
+	mux.HandleFunc("POST /meli/scenes/{shape}/cancel", a.cancelMeliLayout)
 	mux.HandleFunc("POST /meli/scenes/{shape}/initialize", a.initializeMeliScene)
 	mux.HandleFunc("GET /meli/scenes/{shape}", a.contourSceneRequest)
 	mux.HandleFunc("PUT /meli/scenes/{shape}", a.contourSceneRequest)

@@ -155,6 +155,8 @@ func writeMeliGeneratedScene(w http.ResponseWriter, scene *contourScene) {
 
 func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error, reset time.Time) {
 	switch {
+	case errors.Is(err, errMeliStopCanceled):
+		meliGenerationProblem(w, http.StatusConflict, "This layout request was canceled.")
 	case errors.Is(err, errMeliStopConflict):
 		meliGenerationProblem(w, 409, "This layout stop belongs to a different request.")
 	case errors.Is(err, errContourDailyLimit):
@@ -287,8 +289,8 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	ctx = auth.ContextWithForwardedAuthority(ctx, authority.WithCallAccount(ctx))
 	if q.Directory != nil {
 		scene, err := lookupMeliLayoutStop(ctx, store.DB, owner, scope, shape, digest, *q.Directory, q.Scene, q.Instruction)
-		if errors.Is(err, errMeliStopConflict) {
-			meliGenerationProblem(w, http.StatusConflict, "This layout stop belongs to a different request.")
+		if errors.Is(err, errMeliStopConflict) || errors.Is(err, errMeliStopCanceled) {
+			a.meliClaimProblem(w, r, err, time.Time{})
 			return
 		}
 		if err != nil {

@@ -166,17 +166,18 @@ func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, reque
 	// Serialize its reservation with the owner's budget, even if the tabs use
 	// different attempt UUIDs. A failed attempt can be retried explicitly.
 	if stop != nil {
-		var busy, completed bool
-		err := tx.QueryRowContext(ctx, `SELECT s.result_hash IS NOT NULL, EXISTS (
-			SELECT 1 FROM memql_meli_scene_generations g WHERE g.owner_id=s.owner_id
-			AND g.request_id=s.attempt_id AND g.state='pending' AND g.started_at>clock_timestamp()-interval '15 minutes')
+		var busy, completed, canceled bool
+		err := tx.QueryRowContext(ctx, `SELECT s.canceled,s.result_hash IS NOT NULL,`+meliPendingLayoutAttempt+`
 			FROM memql_meli_session_layouts s WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.schema_hash=$3
-			AND s.goal_id=$4 AND s.stop_id=$5 AND s.group_key=$6 AND s.eligible FOR UPDATE`, owner, scope, shape, stop.Goal, stop.ID, stop.Group).Scan(&completed, &busy)
+			AND s.goal_id=$4 AND s.stop_id=$5 AND s.group_key=$6 AND s.eligible FOR UPDATE`, owner, scope, shape, stop.Goal, stop.ID, stop.Group).Scan(&canceled, &completed, &busy)
 		if errors.Is(err, sql.ErrNoRows) || completed {
 			return nil, reset, errMeliStopConflict
 		}
 		if err != nil {
 			return nil, reset, err
+		}
+		if canceled {
+			return nil, reset, errMeliStopCanceled
 		}
 		if busy {
 			return nil, reset, errContourGenerationPending
@@ -299,7 +300,7 @@ func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requ
 	if stop != nil {
 		result, err = tx.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET result_hash=$1,request_hash=$2
 			WHERE owner_id=$3 AND account_scope=$4 AND schema_hash=$5 AND goal_id=$6 AND stop_id=$7 AND attempt_id=$8
-			AND group_key=$9 AND previous_hash=$10 AND result_hash IS NULL AND eligible`,
+			AND group_key=$9 AND previous_hash=$10 AND result_hash IS NULL AND eligible AND NOT canceled`,
 			contourDigest(raw), inputHash, owner, scope, shape, stop.Goal, stop.ID, requestID, stop.Group, contourDigest(original))
 		if err != nil {
 			return err

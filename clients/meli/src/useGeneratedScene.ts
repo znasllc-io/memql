@@ -252,6 +252,7 @@ export function useGeneratedScene(
   const groupKey = directory && ready ? saved.key : undefined;
   const goal = directory?.goal;
   const surface = directory?.surface;
+  const [historyRead, refreshHistory] = useReducer(n => n + 1, 0);
   useEffect(() => {
     if (!goal || !surface || !groupKey || !cached) return;
     const ctrl = new AbortController();
@@ -266,14 +267,15 @@ export function useGeneratedScene(
         if (!previous || (row.result != null && !result) || (!result && !instruction)) return [];
         const reply = typeof row.reply === "string" ? row.reply.trim() : undefined;
         const eligible = reply && typeof row.eligible === "boolean" ? row.eligible : undefined;
-        return [{ id: row.id, previous, result: result ?? undefined, instruction, eligible, reply }];
+        return [{ id: row.id, previous, result: result ?? undefined, instruction, eligible, reply,
+          canceled: row.canceled === true, confirmed: row.confirmed === true, retryable: row.retryable === true }];
       });
       if (history.restore(historyOwner, signature, cached, stops)) repaint();
     }).catch(error => {
       if (!ctrl.signal.aborted) notify(problem(error, "Meli couldn’t load the earlier layouts for this session."));
     });
     return () => ctrl.abort();
-  }, [request, groupKey, goal, surface, historyOwner, history, signature, cached]);
+  }, [request, groupKey, goal, surface, historyOwner, history, signature, cached, historyRead]);
   // An in-flight revision belongs to its authorized history. Following a
   // directory action can select a different preference shape on the same rail.
   useEffect(() => () => {
@@ -340,8 +342,11 @@ export function useGeneratedScene(
       if (!record(result) || result.instruction !== revision.note || typeof result.eligible !== "boolean"
           || typeof result.reply !== "string" || !result.reply.trim() || (result.id !== undefined && result.id !== revision.requestId))
         throw new Error("Invalid layout preview");
-      revision.conversation!.eligible = result.eligible;
-      revision.conversation!.reply = result.reply.trim();
+      const completed = result.result == null ? null : checkedScene(result.result, model.fields, model.segmented);
+      if (result.result != null && !completed) throw new Error("Invalid completed layout");
+      history.restore(historyOwner, signature, spec, [{id:revision.requestId, previous:spec, instruction:revision.note,
+        eligible:result.eligible, reply:result.reply.trim(), result:completed ?? undefined,
+        confirmed: result.confirmed === true, canceled: result.canceled === true, retryable: result.retryable === true}]);
     } catch (e) {
       revision.conversation!.reply = "Meli couldn’t check this request. You can revise it and try again.";
       if (!ctrl.signal.aborted && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)
@@ -350,6 +355,40 @@ export function useGeneratedScene(
       if (pending.current === ctrl) {
         pending.current = null;
         lock(false);
+      }
+    }
+  }
+  async function cancelProposal(revision: VisualRevision) {
+    const exchange = revision.conversation;
+    if (!shapeKey || !exchange || exchange.confirmed || exchange.status || exchange.eligible === undefined ||
+        pending.current || activeHistory.current !== history || owner.current !== historyOwner ||
+        currentSignature.current !== signature || history.conversation(historyOwner) !== revision) return;
+    const ctrl = new AbortController();
+    pending.current = ctrl;
+    exchange.cancelFailed = false;
+    lock(true);
+    try {
+      if (directory) await request("/meli/scenes/" + shapeKey + "/cancel", "POST", {
+        directory: { ...directory, group: historyOwner, id: revision.requestId },
+      }, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      exchange.status = "canceled";
+      observeLayoutAction(request, shapeKey, "cancel", undefined, revision.requestId);
+    } catch (e) {
+      if (ctrl.signal.aborted) return;
+      if (record(e) && e.status === 409) {
+        // A concurrent confirm or a stale binding can cause a conflict.
+        // Re-read the verified stop before allowing another action.
+        exchange.status = "unavailable";
+        refreshHistory();
+      } else {
+        exchange.cancelFailed = true;
+      }
+    } finally {
+      if (pending.current === ctrl) {
+        pending.current = null;
+        lock(false);
+        repaint();
       }
     }
   }
@@ -450,6 +489,7 @@ export function useGeneratedScene(
       repaint();
     } catch (e) {
       if (!ctrl.signal.aborted) {
+        if (directory && record(e) && e.status === 409) refreshHistory();
         const error = problem(e, "Meli couldn’t reach Codex to generate this layout.");
         revision.recovery = failureRecovery(e);
         if (e instanceof LayoutRequestHint && e.dailyLimit && e.recovery.kind === "retryAfter")
@@ -519,7 +559,10 @@ export function useGeneratedScene(
   const duration = useRecoveryCountdown(recovery);
   const openingWait = useRecoveryCountdown(openRecovery);
   const recoveryActions: Action[] = [];
-  if (conversation?.conversation && !conversation.conversation.confirmed) {
+  if (conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status) {
+    if (conversation.conversation.eligible !== undefined) {
+      recoveryActions.push({ label: "Cancel", disabled: !ready || busy, invoke: () => cancelProposal(conversation) });
+    }
     if (conversation.conversation.eligible !== true) {
       if (!busy) recoveryActions.push({label: "Revise request", invoke: () => begin("regenerate", conversation.note)});
     } else recoveryActions.push({
@@ -589,6 +632,8 @@ export function useGeneratedScene(
         () => {
           edit(null);
           explain("");
+          const state = history.conversation(historyOwner)?.conversation?.status;
+          if (state === "reserved" || state === "unavailable") refreshHistory();
           repaint();
         },
         recoveryActions,

@@ -1244,6 +1244,7 @@ it("assesses typed layout requests before confirmation, keeps other Ask routing,
     await waitFor(() => expect(action("Revise request")).toBeDefined());
     expect(ordinary).toHaveBeenCalledTimes(2);
     expect(action("Generate layout")).toBeUndefined();
+    expect(!!action("Cancel")).toBe(decision === "denied");
     expect(surface.deck!.conversation?.request).toBe(words);
     if (decision === "denied") expect(surface.deck!.conversation?.reply).toBe("Try a layout change, such as a list.");
     else expect(surface.deck!.conversation?.reply).toContain("couldn’t check");
@@ -1271,14 +1272,156 @@ it("restores the verified replies, draft permissions, and completed conversation
   const select = (index: number) => act(() => surface.deck!.trail!.groups[index]!.open());
   select(1);
   expect(surface.deck!.conversation).toEqual({request:"use cards",reply:"Ready to try cards."});
-  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Generate layout"]);
+  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Cancel", "Generate layout"]);
   select(2);
   expect(surface.deck!.conversation).toEqual({request:"order a pizza",reply:"I can help with this layout."});
-  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Revise request"]);
+  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Cancel", "Revise request"]);
   select(3);
   expect(surface.deck!.conversation?.reply).toBe("Ready to try a list.");
   expect(surface.deck!.controls).toEqual([]);
   select(4); expect(surface.deck!.conversation).toBeUndefined();
   select(5); expect(surface.deck!.conversation).toBeUndefined();
   expect(request.mock.calls.every(([p]) => !p.endsWith("/regenerate"))).toBe(true);
+});
+
+it("cancels a directory proposal in place, preserves its transcript across reloads, and retries a failed cancel", async () => {
+  const saved = scenes(), ordinary = vi.fn(), reply = "Ready for another layout.";
+  const rows: {id:string; instruction:string; previous:Scene; reply:string; eligible:boolean; canceled?:boolean}[] = [];
+  let cancelAttempts = 0, release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const request = vi.fn(async (path: string, method = "GET", body?: unknown) => {
+    if (path.includes("/session-layouts?")) return rows.map(row => ({...row}));
+    if (path.endsWith("/preview")) {
+      const {directory, instruction, scene} = body as {directory:{id:string}; instruction:string; scene:Scene};
+      const row = {id:directory.id, instruction, previous:scene, reply, eligible:true};
+      rows.push(row);
+      return {...row};
+    }
+    if (path.endsWith("/cancel")) {
+      if (++cancelAttempts === 1) throw new TypeError("offline");
+      await gate;
+      rows[0]!.canceled = true;
+      return null;
+    }
+    return saved.request(path, method, body);
+  });
+  const group = {id:"search-0", label:"All settings", start:0, open:vi.fn()};
+  const app = () => <GeneratedUtility scope="settings" items={items()} schema={schema} directoryGoal="work"
+    request={request} view={{...view,ask:ordinary}} pagination={{start:0,noun:"Settings",selectStart:vi.fn(),
+      trail:{authorityKey:"verified",active:0,groups:[group]}}} />;
+  const calls = (ending: string) => request.mock.calls.filter(([path]) => path.endsWith(ending));
+  const action = (name:string) => surface.deck!.controls.find(a => a.label === name)!;
+  const open = (i:number) => act(() => surface.deck!.trail!.groups[i]!.open());
+  const mounted = render(app());
+  await waitFor(() => expect(surface.feedbackActions!.some(a => !a.disabled)).toBe(true));
+  await act(async () => surface.ask!("Regenerate this view as a grid"));
+  await waitFor(() => expect(action("Cancel")).toBeDefined());
+  const conversation = {...surface.deck!.conversation!};
+  const stop = surface.deck!.trail!.groups[1]!.id;
+  const stale = action("Cancel"), generate = action("Generate layout");
+  open(0);
+  await act(async () => stale.invoke());
+  expect(cancelAttempts).toBe(0);
+  open(1);
+  await act(async () => action("Cancel").invoke());
+  expect(surface.deck!.notice).toMatch(/couldn’t cancel/i);
+  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Cancel","Generate layout"]);
+  expect(calls("/usage")).toHaveLength(0);
+  let completion: unknown;
+  act(() => { const cancel = action("Cancel"); completion = cancel.invoke(); cancel.invoke(); generate.invoke(); });
+  expect(action("Generate layout").disabled).toBe(true);
+  open(0);
+  await act(async () => { release(); await completion; });
+  expect(surface.deck!.trail!.active).toBe(0);
+  expect(surface.deck!.notice).toBeUndefined();
+  open(1);
+  const checkCanceled = () => {
+    expect(surface.deck!.trail!.groups[1]?.id).toBe(stop);
+    expect(surface.deck!.notice).toBe("Canceled");
+    expect(surface.deck!.conversation).toEqual(conversation);
+    expect(surface.deck!.controls).toEqual([]);
+    expect(surface.command).toBeUndefined();
+    expect(surface.deck!.progress).toBeUndefined();
+  };
+  checkCanceled();
+  await act(async () => { stale.invoke(); generate.invoke(); });
+  const directory = {goal:"work",surface:"settings",group:"search-0",id:rows[0]!.id};
+  expect(calls("/cancel").map(call => call[2])).toEqual([{directory},{directory}]);
+  expect(calls("/usage").map(call => call[2])).toEqual([{action:"cancel",eventId:directory.id}]);
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+  mounted.unmount();
+  render(app());
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(2));
+  open(1); checkCanceled();
+  expect(calls("/usage")).toHaveLength(1);
+  act(() => surface.ask!("Help me plan the project"));
+  expect(ordinary).toHaveBeenCalledWith("Help me plan the project");
+  await act(async () => surface.ask!("give me a different layout"));
+  expect(surface.deck!.trail!.groups).toHaveLength(3);
+  expect(surface.deck!.trail!.groups[2]?.id).not.toBe(stop);
+  expect(action("Generate layout")).toBeDefined();
+  expect(calls("/regenerate")).toHaveLength(0);
+});
+
+it("reconciles a conflicting cancel with another tab’s in-flight confirmation and completed result", async () => {
+  const fields = ["name","category"];
+  const source: Scene = {version:1,kind:"collection",accent:"fern",fields,parts:[{type:"records",fields}]};
+  const result: Scene = {...source,parts:[{type:"summary",fields}]};
+  const draft = {id:"proposal",previous:source,instruction:"more detail",reply:"Ready.",eligible:true};
+  let claimed = false, done = false;
+  const request = vi.fn(async (path:string) => {
+    if (path.includes("/session-layouts?")) return [{...draft, confirmed:claimed && !done, result:done ? result : undefined}];
+    if (path.endsWith("/cancel")) {
+      claimed = true;
+      throw Object.assign(new Error("Conflict"), {status:409});
+    }
+    return {scene:source,default:source};
+  });
+  render(<GeneratedUtility scope="apps" schema={schema} items={items()} directoryGoal="apps-work"
+    request={request} view={view} pagination={{noun:"Apps",start:0,selectStart:vi.fn()}} />);
+  const open = (i:number) => act(() => surface.deck!.trail!.groups[i]!.open());
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(2));
+  open(1);
+  await act(async () => surface.deck!.controls.find(a=>a.label==="Cancel")!.invoke());
+  await waitFor(() => expect(surface.deck!.notice).toBe("Generation requested"));
+  expect(surface.deck!.controls).toEqual([]);
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+  done = true;
+  open(0); open(1);
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(3));
+  expect(surface.deck!.trail!.active).toBe(1);
+  expect(surface.deck!.notice).toBeUndefined();
+  expect(surface.deck!.controls).toEqual([]);
+  open(2);
+  expect(surface.deck!.choices.layout).toBe("grid");
+  expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate") || p.endsWith("/usage"))).toEqual([]);
+});
+
+it("restores an inactive attempt as its own retryable result stop and preserves the original proposal on retry", async () => {
+  const fields = ["name","category"];
+  const source: Scene = {version:1,kind:"collection",accent:"fern",fields,parts:[{type:"records",fields}]};
+  const result: Scene = {...source,parts:[{type:"summary",fields}]};
+  const id = "c142ce3f-d5a6-4b88-b789-82305c802a91", instruction = "Use a different layout";
+  const request = vi.fn(async (path:string, _method?:string, _body?:unknown) => {
+    if (path.includes("/session-layouts?")) return [{id,previous:source,instruction,reply:"Ready.",eligible:true,retryable:true}];
+    return path.endsWith("/regenerate") ? {scene:result} : {scene:source,default:source};
+  });
+  render(<GeneratedUtility scope="settings" schema={schema} items={items()} directoryGoal="work" request={request}
+    view={view} pagination={{noun:"Settings", start:0, selectStart:vi.fn(),
+      trail:{authorityKey:"user",active:0,groups:[{id:"search-0",label:"All settings",start:0,open:vi.fn()}]}}} />);
+  await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(3));
+  const regenerate = () => request.mock.calls.filter(([path])=>path.endsWith("/regenerate"));
+  act(() => surface.deck!.trail!.groups[1]!.open());
+  expect(surface.deck!.conversation?.request).toBe(instruction);
+  expect(surface.deck!.controls).toEqual([]);
+  act(() => surface.deck!.trail!.groups[2]!.open());
+  expect(surface.deck!.progress?.state).toBe("error");
+  expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Try again"]);
+  expect(regenerate()).toHaveLength(0);
+  await act(async () => surface.deck!.controls[0]!.invoke());
+  await waitFor(() => expect(surface.deck!.progress).toBeUndefined());
+  const post = regenerate()[0]![2] as {requestId:string};
+  expect(post).toMatchObject({confirmed:true, instruction, scene:source,
+    directory:{id,goal:"work",surface:"settings",group:"search-0"}});
+  expect(post.requestId).not.toBe(id);
 });

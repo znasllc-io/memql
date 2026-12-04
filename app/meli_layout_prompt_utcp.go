@@ -161,7 +161,7 @@ func meliLayoutPrompt(q meliGenerationRequest, preferences []contourPreference, 
 		RecentLayouts []meliLayoutSketch  `json:"recentLayouts"`
 		Untried       []string            `json:"untriedChoiceParts,omitempty"`
 	}{q.usage, q.Instruction, q.Scene, q.Context, meliPromptExamples(preferences), history, untried})
-	rules := meliLayoutRules + "\ninteractionPreferences contains voluntary clicks and requested presentation changes for this user in this view. Respect the current instruction and explicit feedback first. Among suitable choices, favor frequently requested presentations and keep frequently used authorized actions visible and reachable. Opening or selecting an item is usage, not a Like. Dislikes count against a presentation. Never add actions, fields or capabilities from observations."
+	rules := meliLayoutRules + "\ninteractionPreferences contains voluntary clicks and requested presentation changes for this user in this view. Respect the current instruction and explicit feedback first. Among suitable choices, favor frequently requested presentations and keep frequently used authorized actions visible and reachable. Opening or selecting an item is usage, not a Like. A cancellation closes a proposal and is neutral about the presentation. Dislikes count against a presentation. Never add actions, fields or capabilities from observations."
 	if q.initial {
 		rules += "\nThis is the first design for this view. The current descriptor is a capability example. Choose the clearest suitable arrangement for the supplied data. You may keep the example as-is; return the full descriptor even when it fits already."
 	}

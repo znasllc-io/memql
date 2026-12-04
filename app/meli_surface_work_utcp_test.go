@@ -246,6 +246,54 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.NotEmpty(t, *refusal.Reply)
 	call(authorized, "POST", key+"/regenerate", declined, 422)
 	require.JSONEq(t, `[`+string(refusedWire)+`]`, string(call(authorized, "GET", path(key, "settings", "search-1"), nil, 200)))
+	conversationRows := func() int {
+		t.Helper()
+		var count int
+		require.NoError(t, db.DB.QueryRow(`SELECT count(*) FROM "MemoryNodes" WHERE concept='v1:os:askConversation'
+			AND payload->>'ownerUserId' IN ($1,'v1:identity:user:' || $1)`, owner).Scan(&count))
+		return count
+	}
+	chatsBeforeCancel := conversationRows()
+	cancelBody := func(stop meliLayoutStop) any { return map[string]any{"directory": stop} }
+	call(authorized, "POST", key+"/cancel", cancelBody(newStop), 204)
+	call(authorized, "POST", key+"/cancel", cancelBody(newStop), 204)
+	canceledRefusal := call(authorized, "POST", key+"/preview", preview(declined), 200)
+	require.Contains(t, string(canceledRefusal), `"canceled":true`)
+	require.JSONEq(t, `[`+string(canceledRefusal)+`]`, string(call(authorized, "GET", path(key, "settings", newStop.Group), nil, 200)))
+
+	other := q
+	withdrawn := *q.Directory
+	withdrawn.ID = "ff739474-35b3-49ae-a2f8-0677b085c6b8"
+	withdrawn.Group = "search-4"
+	other.Directory = &withdrawn
+	call(authorized, "POST", key+"/preview", preview(other), 200)
+	for _, outside := range []context.Context{actor(owner, "beta"), actor("another-owner", "alpha"), mismatch, context.Background()} {
+		call(outside, "POST", key+"/cancel", cancelBody(withdrawn), 403)
+	}
+	wrong := withdrawn
+	wrong.Group = "search-5"
+	call(authorized, "POST", key+"/cancel", cancelBody(wrong), 409)
+	wrong = withdrawn
+	wrong.Surface = "apps"
+	call(authorized, "POST", key+"/cancel", cancelBody(wrong), 403)
+	call(authorized, "POST", "/meli/scenes/"+strings.Repeat("b", 64)+"/cancel", cancelBody(withdrawn), 409)
+	call(authorized, "POST", key+"/cancel", map[string]any{"directory": withdrawn, "instruction": "Also do something else"}, 400)
+	call(authorized, "POST", key+"/cancel", cancelBody(withdrawn), 204)
+	call(authorized, "POST", key+"/cancel", cancelBody(withdrawn), 204)
+	closed := call(authorized, "POST", key+"/preview", preview(other), 200)
+	var canceled meliLayoutRevision
+	require.NoError(t, json.Unmarshal(closed, &canceled))
+	require.True(t, canceled.Canceled)
+	require.False(t, canceled.Confirmed)
+	require.Empty(t, canceled.Result)
+	require.Equal(t, other.Instruction, *canceled.Instruction)
+	require.JSONEq(t, `[`+string(closed)+`]`, string(call(authorized, "GET", path(key, "settings", withdrawn.Group), nil, 200)))
+	call(authorized, "POST", key+"/regenerate", other, 409)
+	other.RequestID = "813d44ba-adba-44e9-8ab2-a802aa6fa238"
+	call(authorized, "POST", key+"/regenerate", other, 409)
+	_, _, err = claimMeliLayout(ctx, db.DB, owner, scope, strings.Repeat("a", 64), other.RequestID, "canceled", false, &withdrawn)
+	require.ErrorIs(t, err, errMeliStopCanceled)
+	require.Equal(t, chatsBeforeCancel, conversationRows())
 	q.Confirmed = false
 	call(authorized, "POST", key+"/regenerate", q, 400)
 	q.Confirmed = true
@@ -259,6 +307,9 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &generated))
 	require.Equal(t, "summary", generated.Scene.Parts[0].Type)
+	call(authorized, "POST", key+"/cancel", cancelBody(*q.Directory), 409)
+	completedPreview := call(authorized, "POST", key+"/preview", preview(q), 200)
+	require.JSONEq(t, `[`+string(completedPreview)+`]`, string(call(authorized, "GET", mine, nil, 200)))
 	provider.offline = true
 	require.JSONEq(t, string(raw), string(call(authorized, "POST", key+"/regenerate", q, 200)))
 	require.Equal(t, 1, provider.calls)
@@ -329,6 +380,74 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	}
 	require.Equal(t, 1, admitted)
 	require.Equal(t, 1, alreadyPending)
+	call(authorized, "POST", key+"/cancel", cancelBody(raceStop), 409)
+	pendingPreview := call(authorized, "POST", key+"/preview", preview(q), 200)
+	require.Contains(t, string(pendingPreview), `"confirmed":true`)
+	require.NotContains(t, string(pendingPreview), `"canceled"`)
+	require.JSONEq(t, `[`+string(pendingPreview)+`]`, string(call(authorized, "GET", path(key, "settings", raceStop.Group), nil, 200)))
+
+	// After an unsuccessful attempt, reopening either endpoint must offer an
+	// explicit retry, including after the short-lived receipt has been pruned.
+	var attemptID string
+	require.NoError(t, db.DB.QueryRow(`SELECT attempt_id FROM memql_meli_session_layouts WHERE goal_id=$1 AND stop_id=$2`, work.GoalID, raceStop.ID).Scan(&attemptID))
+	beforeReopen := provider.calls
+	for _, expire := range []string{
+		`UPDATE memql_meli_scene_generations SET state='failed' WHERE owner_id=$1 AND request_id=$2`,
+		`UPDATE memql_meli_scene_generations SET state='pending',started_at=clock_timestamp()-interval '16 minutes' WHERE owner_id=$1 AND request_id=$2`,
+		`DELETE FROM memql_meli_scene_generations WHERE owner_id=$1 AND request_id=$2`,
+	} {
+		_, err := db.DB.Exec(expire, owner, attemptID)
+		require.NoError(t, err)
+		body := call(authorized, "POST", key+"/preview", preview(q), 200)
+		require.Contains(t, string(body), `"retryable":true`)
+		require.NotContains(t, string(body), `"confirmed"`)
+		require.JSONEq(t, `[`+string(body)+`]`, string(call(authorized, "GET", path(key, "settings", raceStop.Group), nil, 200)))
+		call(authorized, "POST", key+"/cancel", cancelBody(raceStop), 409)
+	}
+	require.Equal(t, beforeReopen, provider.calls)
+	q.RequestID = "5f77791b-c780-400c-8f77-9715710106b6"
+	provider.offline = false
+	call(authorized, "POST", key+"/regenerate", q, 200)
+	require.Equal(t, beforeReopen+1, provider.calls)
+	resumedResult := call(authorized, "GET", path(key, "settings", raceStop.Group), nil, 200)
+	require.Contains(t, string(resumedResult), `"result"`)
+	require.NotContains(t, string(resumedResult), `"retryable"`)
+	require.NotContains(t, string(resumedResult), `"confirmed"`)
+
+	// Independently submitting Cancel and Generate on two connections must
+	// commit exactly one outcome for their shared stop.
+	competing := raceStop
+	competing.ID = "1341d825-73a5-4fbf-a4ee-7e7a13b054db"
+	competing.Group = "search-5"
+	q.Directory = &competing
+	call(authorized, "POST", key+"/preview", preview(q), 200)
+	startRace := make(chan struct{})
+	cancelOutcome := make(chan error, 1)
+	confirmOutcome := make(chan error, 1)
+	go func() {
+		<-startRace
+		cancelOutcome <- cancelMeliLayoutStop(ctx, db.DB, owner, scope, strings.Repeat("a", 64), competing)
+	}()
+	go func() {
+		<-startRace
+		_, _, err := claimMeliLayout(ctx, db.DB, owner, scope, strings.Repeat("a", 64), competing.ID, "race", false, &competing)
+		confirmOutcome <- err
+	}()
+	close(startRace)
+	cancelErr, confirmErr := <-cancelOutcome, <-confirmOutcome
+	var raceHistory []meliLayoutRevision
+	require.NoError(t, json.Unmarshal(call(authorized, "GET", path(key, "settings", competing.Group), nil, 200), &raceHistory))
+	require.Len(t, raceHistory, 1)
+	if cancelErr == nil {
+		require.ErrorIs(t, confirmErr, errMeliStopCanceled)
+		require.True(t, raceHistory[0].Canceled)
+		require.False(t, raceHistory[0].Confirmed)
+	} else {
+		require.ErrorIs(t, cancelErr, errMeliStopConflict)
+		require.NoError(t, confirmErr)
+		require.False(t, raceHistory[0].Canceled)
+		require.True(t, raceHistory[0].Confirmed)
+	}
 	// Rows from before the proposal migration still reopen with their exact
 	// descriptor pair. There is no historical request text to display.
 	_, err = db.DB.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET instruction=NULL,eligible=NULL,reply=NULL WHERE owner_id=$1 AND result_hash IS NOT NULL`, owner)

@@ -72,7 +72,7 @@ func (a *App) meliLayoutUsage(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&click) != nil || dec.Decode(new(any)) != io.EOF || !meliDeliveryKey.MatchString(click.EventID) ||
-		!slices.Contains([]string{"open", "select", "search", "filter", "page", "default", "like", "dislike", "ask.search", "ask.compare", "ask.explain", "ask.edit"}, click.Action) ||
+		!slices.Contains([]string{"open", "select", "search", "filter", "page", "default", "like", "dislike", "cancel", "ask.search", "ask.compare", "ask.explain", "ask.edit"}, click.Action) ||
 		!slices.Contains([]string{"", "records", "summary", "segmented", "metrics", "relations", "status", "diagram"}, click.Presentation) {
 		http.Error(w, "Unknown action or presentation", 400)
 		return

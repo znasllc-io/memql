@@ -16,6 +16,8 @@ export interface VisualRevision {
     previous: Scene;
     confirmed: boolean;
     eligible?: boolean;
+    status?: "canceled" | "reserved" | "unavailable";
+    cancelFailed?: boolean;
     reply: string;
     start: number;
   };
@@ -27,6 +29,14 @@ interface LayoutGroup {
   selected: string;
   start: number;
   revisions: VisualRevision[];
+}
+
+function restoreRetry(revision: VisualRevision) {
+  const exchange = revision.conversation!;
+  exchange.confirmed = true;
+  exchange.status = undefined;
+  revision.progress = {id:revision.id, state:"error", message:"The earlier layout attempt didn’t finish."};
+  revision.recovery = {kind:"newAttempt"};
 }
 
 // History holds descriptors and offsets. Each stop draws current, authorized data.
@@ -82,6 +92,7 @@ export class VisualHistory {
   }
   restore(owner: string, shape: string, current: Scene, stops: {
     id: string; previous: Scene; result?: Scene; instruction?: string; eligible?: boolean; reply?: string;
+    canceled?: boolean; confirmed?: boolean; retryable?: boolean;
   }[]) {
     if (!stops.length) return false;
     this.remember(owner, shape, current, 0);
@@ -93,14 +104,29 @@ export class VisualHistory {
       const id = owner + "/layout-" + stop.id;
       const known = group.revisions.find(r => r.id === id);
       if (known) {
-        if (known.conversation && stop.instruction === known.note && stop.reply &&
-            (known.conversation.reply !== stop.reply || known.conversation.eligible !== stop.eligible)) {
+        if (!known.conversation || stop.instruction !== known.note) continue;
+        if (stop.reply && (known.conversation.reply !== stop.reply || known.conversation.eligible !== stop.eligible)) {
           known.conversation.reply = stop.reply;
           known.conversation.eligible = stop.eligible;
           changed = true;
         }
-        if (stop.result && known.conversation && (!known.conversation.confirmed || known.progress?.state === "error")) {
+        if (stop.canceled && !stop.result && known.conversation.status !== "canceled") {
+          known.conversation.status = "canceled";
+          known.conversation.confirmed = false;
+          known.progress = undefined;
+          known.recovery = undefined;
+          if (group.selected === known.id) group.selected = known.conversation.id;
+          changed = true;
+        } else if (stop.retryable && !stop.result && !known.conversation.confirmed && known.conversation.status !== "canceled") {
+          restoreRetry(known);
+          changed = true;
+        } else if (stop.confirmed && !stop.result && !known.conversation.confirmed
+            && known.conversation.status !== "reserved" && known.conversation.status !== "canceled") {
+          known.conversation.status = "reserved";
+          changed = true;
+        } else if (stop.result && (!known.conversation.confirmed || known.progress?.state === "error")) {
           known.conversation.confirmed = true;
+          known.conversation.status = undefined;
           if (stop.reply) known.conversation.reply = stop.reply;
           known.scene = stop.result;
           known.progress = undefined;
@@ -117,14 +143,17 @@ export class VisualHistory {
         group.revisions.push({ id: id + "-source", requestId: stop.id, label: "Earlier layout", scene: stop.previous, start: 0, note: "" });
         scenes.add(previous);
       }
-      group.revisions.push({
+      const revision: VisualRevision = {
         id, requestId: stop.id, label: "Layout " + (group.revisions.length + 2),
         scene: stop.result ?? stop.previous, start: 0, note: stop.instruction ?? "",
         conversation: stop.instruction ? {
           id: owner + "/conversation-" + stop.id, previous: stop.previous,
+          status: stop.result ? undefined : stop.canceled ? "canceled" : stop.confirmed ? "reserved" : undefined,
           eligible: stop.eligible, reply: stop.reply ?? "", confirmed: !!stop.result, start: 0,
         } : undefined,
-      });
+      };
+      if (stop.retryable && !stop.result && !stop.canceled && revision.conversation) restoreRetry(revision);
+      group.revisions.push(revision);
       if (stop.result) scenes.add(sceneKey(stop.result));
       changed = true;
     }
@@ -184,7 +213,8 @@ export class VisualHistory {
   confirm(owner: string, revision: VisualRevision, searchSerial: number) {
     const group = this.groups.get(owner);
     const conversation = revision.conversation;
-    if (!group || !conversation || group.selected !== conversation.id || conversation.confirmed || conversation.eligible !== true) return false;
+    if (!group || !conversation || group.selected !== conversation.id || conversation.confirmed || conversation.status || conversation.eligible !== true) return false;
+    conversation.cancelFailed = false;
     conversation.confirmed = true;
     group.selected = revision.id;
     this.recordTurn(conversation.id, revision.id, true, searchSerial);
@@ -303,7 +333,11 @@ export class VisualHistory {
         selectStart: (start: number) => { exchange.conversation!.start = start; repaint(); },
         conversation: { request: exchange.note, reply: exchange.conversation.reply },
         sections: undefined, choices: { layout: "stack" as const, items: [] }, controls,
-        onPages: undefined, notice: undefined,
+        onPages: undefined,
+        notice: exchange.conversation.status === "canceled" ? "Canceled"
+          : exchange.conversation.status === "reserved" ? "Generation requested"
+          : exchange.conversation.status === "unavailable" ? "This request is no longer available."
+          : !exchange.conversation.confirmed && exchange.conversation.cancelFailed ? "Couldn’t cancel. Try again." : undefined,
       } : {}),
       ...(progress
         ? {

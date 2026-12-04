@@ -227,6 +227,7 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
     )
     .mockResolvedValue({ scene: result });
   const request = vi.fn(async (_path: string, method: string, body?: unknown) =>
+    _path.endsWith("/usage") ? {} :
     _path.endsWith("/preview") ? { instruction: (body as {instruction:string}).instruction,
       eligible:true, reply:"Ready to generate a different layout for this view." } :
     method === "GET" ? { scene: shown, rejected: [] } : design(),
@@ -256,6 +257,18 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
   expect(post()).toHaveLength(0);
   act(() => rendered.command!.cancel());
   expect(post()).toHaveLength(0);
+  act(() => rendered.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
+  await act(async () => rendered.command!.submit("Try a list"));
+  const stop = rendered.deck!.trail!.groups[1]!.id;
+  await act(async () => rendered.deck!.controls.find(a => a.label === "Cancel")!.invoke());
+  expect(rendered.deck!.notice).toBe("Canceled");
+  expect(rendered.deck!.conversation?.request).toBe("Try a list");
+  expect(rendered.deck!.controls).toEqual([]);
+  act(() => rendered.deck!.trail!.groups[0]!.open());
+  act(() => rendered.deck!.trail!.groups.find(group => group.id === stop)!.open());
+  expect(rendered.deck!.notice).toBe("Canceled");
+  expect(request.mock.calls.filter(([path])=>path.endsWith("/cancel") || path.endsWith("/regenerate"))).toEqual([]);
+  act(() => rendered.deck!.trail!.groups[0]!.open());
   act(() => rendered.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
   await act(async () => rendered.command!.submit("group by missing"));
   await act(async () => rendered.deck!.controls.find(a => a.label === "Generate layout")!.invoke());
