@@ -1,10 +1,12 @@
 import { act, cleanup, render } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { directorySearch } from "../src/catalog";
 import { AppPicker } from "../src/AppPicker";
 import { Settings } from "../src/Settings";
 import type { GeneratedUtility } from "../src/GeneratedUtility";
 import { useAppearance } from "../src/appearance";
+import { Journey, type Place } from "../src/navigation";
 import type { CanvasView } from "../src/Canvas";
 
 let visual: ComponentProps<typeof GeneratedUtility>;
@@ -49,6 +51,7 @@ it("previews appearance without writing, saves explicitly, and restores the curr
         request={request}
         receiptId="hive"
         dismiss={dismiss}
+        search={directorySearch({ type: "settings" }, vi.fn())}
         workspaceSettings={workspaceSettings}
       />
     </>
@@ -132,4 +135,65 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
   expect(cancel).toHaveBeenCalledOnce();
   expect(base.position?.appSelection).toBeUndefined();
   expect(save).toHaveBeenCalledOnce();
+});
+
+it("searches current settings locally while preserving the staged appearance through filtering, empty results and navigation", () => {
+  const base = view(),
+    dismiss = vi.fn(),
+    workspace = vi.fn();
+  const journey = new Journey({ type: "settings" });
+  let place = journey.entries[0] as Extract<Place, { type: "settings" }>;
+  const canvas = (canManage: boolean) => {
+    const search = directorySearch(place, (next) => {
+      expect(journey.replace(place, next, true)).toBe(true);
+      place = next as typeof place;
+    });
+    return (
+      <Settings
+        view={{ ...base, position: journey.positions[0] }}
+        search={search}
+        request={request}
+        receiptId="origin"
+        dismiss={dismiss}
+        workspaceSettings={canManage ? workspace : undefined}
+      />
+    );
+  };
+  const { rerender } = render(canvas(false));
+  act(() => option("dark")!.open!());
+  act(() => visual.view.actions![0]!.invoke());
+  rerender(canvas(false));
+  expect(visual.view.command).toMatchObject({
+    label: "Search",
+    placeholder: "Search settings…",
+  });
+  act(() => visual.view.command!.submit("Dark"));
+  rerender(canvas(false));
+  expect(visual.items.map((item) => item.id)).toEqual(["dark"]);
+  expect(visual.pagination).toBeUndefined();
+  expect(option("dark")?.selected).toBe(true);
+  act(() => visual.view.actions![0]!.invoke());
+  rerender(canvas(false));
+  act(() => visual.view.command!.submit("workspace"));
+  rerender(canvas(false));
+  expect(visual.items).toEqual([]);
+  expect(visual.view.subtitle).toContain("No matches");
+  expect(visual.pagination).toBeUndefined();
+  expect(action("Save").disabled).toBe(false);
+  rerender(canvas(true));
+  expect(visual.items.map((item) => item.id)).toEqual(["workspace"]);
+  act(() => option("workspace")!.open!());
+  expect(workspace).toHaveBeenCalledOnce();
+  const origin = place;
+  journey.push({ type: "apps" });
+  expect(journey.at(0)).toEqual(origin);
+  rerender(canvas(false));
+  expect(visual.items).toEqual([]);
+  act(() => action("Clear filter").invoke());
+  rerender(canvas(false));
+  expect(visual.items).toHaveLength(3);
+  expect(option("dark")?.selected).toBe(true);
+  act(() => action("Save").invoke());
+  expect(localStorage.getItem("contour.appearance")).toBe("dark");
+  expect(dismiss).toHaveBeenCalledOnce();
 });

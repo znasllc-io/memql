@@ -61,6 +61,107 @@ function topics(tools: Tool[]) {
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
+type SearchPlace = Extract<Place, { type: "apps" | "settings" | "context" }>;
+
+// Search commands operate on the current authorized directory. Route updates
+// keep both the receipt and unsaved choices while starting a new result set.
+export function directorySearch(
+  place: SearchPlace,
+  open: (place: Place) => void,
+) {
+  const scope = place.type === "context" ? "operations" : place.type;
+  const label = place.type === "context" ? "Find operation" : "Search";
+  const query = place.search?.trim() ?? "";
+  const needle = cleanWords(query);
+  const filter = (value: string) =>
+    open({
+      ...place,
+      search: value.trim(),
+      ...(place.type === "settings" ? {} : { page: 0 }),
+      finding: false,
+    });
+  const clear = needle
+    ? { label: "Clear filter", invoke: () => filter("") }
+    : undefined;
+  const action = {
+    label,
+    disabled: place.finding || undefined,
+    invoke: () => open({ ...place, finding: true }),
+  };
+  const placeholder =
+    place.type === "context"
+      ? "Enter an operation name…"
+      : "Search " + scope + "…";
+  const view: Partial<CanvasView> = place.finding
+    ? {
+        locked: false,
+        command: {
+          id: 1,
+          label,
+          purpose: "filter",
+          busy: false,
+          submit: filter,
+          placeholder,
+          cancel: () => open({ ...place, finding: false }),
+        },
+        draftHint: placeholder,
+      }
+    : {};
+  const subject =
+    scope === "apps"
+      ? "apps?"
+      : scope === "settings"
+        ? "settings?"
+        : "operations?";
+  const searchCommand =
+    place.type === "context"
+      ? /^(?:find (?:an? )?(?:app|operation)|filter by)\s+(.+)$/i
+      : new RegExp(
+          `^(?:search(?: (?:an? )?${subject})?(?: for)?|find (?:an? )?${subject}(?: for)?|filter by)(?:\\s+(.+))?$`,
+          "i",
+        );
+  function input(raw: string, step?: AppPageStep) {
+    const words = cleanWords(raw);
+    if (/^clear (?:the )?(?:filter|search)$/.test(words)) {
+      filter("");
+      return true;
+    }
+    if (place.finding) {
+      filter(raw);
+      return true;
+    }
+    if (
+      /^(next|more)(?: (?:\d+|topics|apps|settings|operations))?$/.test(words)
+    )
+      return step?.("next") ?? false;
+    if (
+      /^(previous|prior)(?: (?:\d+|topics|apps|settings|operations))?$/.test(
+        words,
+      )
+    )
+      return step?.("previous") ?? false;
+    const match = searchCommand.exec(raw.trim());
+    if (!match) return false;
+    if (match[1]) filter(match[1]);
+    else action.invoke();
+    return true;
+  }
+  return {
+    action,
+    clear,
+    view,
+    needle,
+    input,
+    matches: (...fields: string[]) =>
+      !needle || fields.some((field) => cleanWords(field).includes(needle)),
+    status: (count: number) =>
+      needle
+        ? (count ? "Matches for “" : "No matches for “") + query + "”"
+        : undefined,
+  };
+}
+export type DirectorySearch = ReturnType<typeof directorySearch>;
+
 export function buildCatalog(
   place: CatalogPlace,
   apps: Map<string, string>,
@@ -86,72 +187,25 @@ export function buildCatalog(
       },
       input: () => false,
     };
-  const findLabel = place.type === "apps" ? "Find app" : "Find operation";
-  const noun = place.type === "apps" ? "apps" : "operations";
-  const filter = (value: string) =>
-    open({ ...place, search: value.trim(), page: 0, finding: false });
+  const search = directorySearch(place, open);
+  const { needle, clear: clearFilter, action: findAction, input } = search;
   const turn = (page: number) => open({ ...place, finding: false, page });
-  const needle = cleanWords(place.search ?? "");
-  const clearFilter = needle
-    ? { label: "Clear filter", invoke: () => filter("") }
-    : undefined;
-  const findAction = {
-    label: findLabel,
-    disabled: place.finding || undefined,
-    invoke: () => open({ ...place, finding: true }),
-  };
+  const noun = place.type === "apps" ? "apps" : "operations";
   const matchChoices = (choices: Choice[]) =>
     choices
-      .filter((item) => !needle || cleanWords(item.title).includes(needle))
+      .filter((item) => search.matches(item.title))
       .sort((a, b) => a.title.localeCompare(b.title));
   const entries: Entry[] = [];
   const actions: Action[] = [];
   const topic = place.type === "context" ? place.topic : undefined;
   const view: Partial<CanvasView> = {
+    ...search.view,
     heading: topic || name,
-    subtitle: needle ? "Matches for “" + place.search + "”" : undefined,
+    subtitle: search.status(1),
     actions,
     entries,
-    ...(place.finding
-      ? {
-          locked: false,
-          command: {
-            id: 1,
-            label: findLabel,
-            purpose: "filter",
-            busy: false,
-            submit: filter,
-            cancel: () => open({ ...place, finding: false }),
-          },
-          draftHint:
-            place.type === "apps"
-              ? "Enter an app name…"
-              : "Enter an operation name…",
-        }
-      : {}),
   };
-  const emptyText = needle
-    ? "No matches for “" + place.search + "”"
-    : "No " + noun + " available";
-  function input(raw: string, step: AppPageStep) {
-    if (place.finding) {
-      filter(raw);
-      return true;
-    }
-    const words = cleanWords(raw);
-    if (/^(next|more)(?: (?:\d+|topics|apps|operations))?$/.test(words))
-      return step("next");
-    if (/^(previous|prior)(?: (?:\d+|topics|apps|operations))?$/.test(words))
-      return step("previous");
-    const find = /^(?:find (?:an? )?(?:app|operation)|filter by)\s+(.+)$/i.exec(
-      raw.trim(),
-    );
-    if (find) {
-      filter(find[1]!);
-      return true;
-    }
-    return false;
-  }
+  const emptyText = search.status(0) ?? "No " + noun + " available";
   if (place.type === "apps") {
     const ids = matchChoices(
       [...apps].map(([id, title]) => ({ id, title })),
@@ -164,7 +218,7 @@ export function buildCatalog(
       input: (raw) =>
         input(raw, (direction) => {
           stepAppPage?.(direction);
-          // At either end this is still a directory command, not new agent work.
+          // A directory command at either end must never start new agent work.
           return true;
         }),
     };

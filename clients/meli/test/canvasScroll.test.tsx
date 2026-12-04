@@ -58,6 +58,7 @@ function pointer(target: Element, type: string, y: number) {
   const event = new Event(type, { bubbles: true });
   Object.assign(event, {
     pointerId: 11,
+    button: 0,
     pointerType: "touch",
     isPrimary: true,
     clientX: 100,
@@ -120,7 +121,7 @@ describe("Meli canvas scrolling", () => {
         labels,
       );
       const button = screen.getByRole("button", { name: "Apps" });
-      const buttonTop = parseFloat(button.style.top);
+      const buttonTop = parseFloat(screen.getByRole("toolbar", { name: "Work actions" }).style.top) + parseFloat(button.style.top);
       const buttonBottom = buttonTop + parseFloat(button.style.height);
       const rowTop = parseFloat(
         screen.getByRole("button", { name: "Review · Open" }).style.top,
@@ -256,6 +257,70 @@ describe("Meli canvas scrolling", () => {
     ).toBeNull();
   });
 
+  it.each([
+    [1440, 900],
+    [390, 844],
+    [667, 375],
+  ])(
+    "shares the Hive's title, subtitle and action spacing at %i × %i",
+    (width, height) => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("innerHeight", height);
+      const ink = vi.fn();
+      const ctx = new Proxy(
+        {
+          fillText: ink,
+          measureText: (s: string) => ({ width: s.length * 7 }),
+          createLinearGradient: () => ({ addColorStop() {} }),
+        },
+        { get: (target, key) => Reflect.get(target, key) ?? (() => {}) },
+      );
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
+        (() => ctx) as unknown as typeof HTMLCanvasElement.prototype.getContext,
+      );
+      const action = (label: string) => ({ label, invoke: vi.fn() });
+      const view = {
+        key: "home",
+        heading: "Your Hive",
+        subtitle: "Subtitle",
+        actions: [action("Action")],
+      };
+      const { rerender } = render(
+        <Canvas view={{
+          ...view,
+          hiveToolbar: {
+            mode: "hive",
+            setMode: vi.fn(),
+            utilities: [action("Apps"), action("Settings")],
+          },
+        }} />,
+      );
+      const y = (label: string) => {
+        const call = ink.mock.calls.findLast(([text]) => text === label);
+        expect(call, label).toBeDefined();
+        return Number(call![2]);
+      };
+      const hive = [y("Your Hive"), y("Subtitle"), y("Action")];
+      for (const heading of ["Available apps", "Settings"]) {
+        ink.mockClear();
+        const group = heading === "Settings" ? "Appearance" : "Apps 1–6";
+        rerender(
+          <Canvas view={{
+            ...view,
+            key: heading,
+            heading,
+            headingLayout: "overview",
+            hiveHome: action("Hive"),
+            secondaryActions: [action(heading === "Settings" ? "Apps" : "Settings")],
+            entries: [{ title: group, kind: "section" }],
+          }} />,
+        );
+        expect([y(heading), y("Subtitle"), y("Action")]).toEqual(hive);
+        expect(y(group) - y("Action")).toBeGreaterThan(40);
+      }
+    },
+  );
+
   it("wraps the full work title above its subtitle on a narrow phone", () => {
     vi.stubGlobal("innerWidth", 320);
     const ink = vi.fn();
@@ -330,6 +395,7 @@ describe("Meli canvas scrolling", () => {
         heading: "December",
         subtitle: "Work in December",
         hive: true,
+        hiveHome: {label:"Hive",invoke:vi.fn()},
         hiveDepth: {
           active: 1,
           stops: ["Hive", "Year", "Month", "Week", "Day", "Hour"].map(
@@ -352,6 +418,8 @@ describe("Meli canvas scrolling", () => {
       const rail = screen.getByRole("slider", { name: "Hive depth" });
       const calendar = screen.getByRole("button", { name: "Calendar view" });
       const region = screen.getByRole("toolbar", { name: "Work actions" });
+      expect(screen.queryByRole("button",{name:"Hive"})).toBeNull();
+      expect(screen.queryByRole("button",{name:"Hive overview"})).toBeNull();
       const before = [calendar, region, rail].map((e) =>
         e.getAttribute("style"),
       );
@@ -376,6 +444,7 @@ describe("Meli canvas scrolling", () => {
       expect(
         [calendar, region, rail].map((e) => e.getAttribute("style")),
       ).toEqual(before);
+      expect(screen.queryByRole("button",{name:"Hive"})).toBeNull();
       expect(calendar.getAttribute("aria-pressed")).toBe("true");
       expect(
         screen.queryByRole("list", { name: "Work status legend" }),
@@ -586,6 +655,77 @@ describe("Meli canvas scrolling", () => {
     pointer(regen, "pointerup", at);
     fireEvent.click(regen, { detail: 1 });
     expect(action).toHaveBeenCalledOnce();
+  });
+  it.each(["Apps","Settings"])("places Search, Hive and the peer in one ordered content shelf on %s", (name) => {
+    vi.stubGlobal("innerWidth",320);
+    vi.stubGlobal("innerHeight",568);
+    const peerName = name === "Apps" ? "Settings" : "Apps";
+    const openHive = vi.fn(), openPeer = vi.fn(), find = vi.fn();
+    const view:CanvasView = {
+      ...session(50), heading:name, headingLayout:"overview", subtitle:"Choose an item.",
+      actions:[{label:"Search",invoke:find}],
+      secondaryActions:[{label:peerName,invoke:openPeer}],
+      hiveHome:{label:"Hive",invoke:openHive},
+    };
+    const {container} = render(<Canvas view={view}/>);
+    const shelf = screen.getByRole("toolbar",{name:"Work actions"});
+    expect(within(shelf).getAllByRole("button").map(a=>a.textContent)).toEqual(["Search","Hive",peerName]);
+    const utility = within(shelf).getByRole("group",{name:"Workspace navigation"});
+    const hive = within(utility).getByRole("button",{name:"Hive"});
+    const peer = within(utility).getByRole("button",{name:peerName});
+    const search = within(shelf).getByRole("button",{name:"Search"});
+    expect(screen.queryByRole("button",{name:"Hive overview"})).toBeNull();
+    expect(screen.queryByRole("group",{name:"Workspace view"})).toBeNull();
+    expect(parseFloat(shelf.style.top)).toBeGreaterThan(62);
+    expect(shelf.style.height).toBe("42px");
+    expect(parseFloat(hive.style.left) - parseFloat(search.style.left) - parseFloat(search.style.width))
+      .toBeGreaterThan(parseFloat(peer.style.left) - parseFloat(hive.style.left) - parseFloat(hive.style.width));
+    fireEvent.click(hive);
+    fireEvent.click(peer);
+    expect(openHive).toHaveBeenCalledOnce();
+    expect(openPeer).toHaveBeenCalledOnce();
+    const surf = container.querySelector(".contour") as HTMLElement;
+    surf.setPointerCapture = vi.fn();
+    const initialTop = parseFloat(shelf.style.top);
+    pointer(search,"pointerdown",initialTop+22);
+    pointer(search,"pointermove",initialTop-30);
+    pointer(surf,"pointerup",initialTop-30);
+    fireEvent.click(search,{detail:1});
+    expect(find).not.toHaveBeenCalled();
+    expect(offset(view.position!)).toBeGreaterThan(0);
+    act(()=>wheel(search,400));
+    expect(shelf.style.height).toBe("0px");
+    expect(hive.style.height).toBe("0px");
+    act(()=>hive.focus());
+    expect(shelf.style.height).toBe("42px");
+    expect(document.activeElement).toBe(hive);
+  });
+  it("pans overflowing work actions and opens the active menu without scrolling the receipt", () => {
+    vi.stubGlobal("innerWidth",320);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.createLinearGradient = () => ({addColorStop() {}});
+    const choose = vi.fn();
+    const view:CanvasView = {...session(35),actions:[
+      {label:"Search for a release",invoke:vi.fn()}, {label:"Another contextual action",invoke:vi.fn()},
+    ],actionMenu:[{label:"Filter by pipeline",invoke:choose}],hiveHome:{label:"Hive",invoke:vi.fn()}};
+    render(<Canvas view={view} />);
+    const shelf = screen.getByRole("toolbar",{name:"Work actions"});
+    const start = offset(view.position!);
+    act(()=>wheel(shelf,80));
+    expect(offset(view.position!)).toBe(start);
+    const first = within(shelf).getByRole("button",{name:"Search for a release"});
+    expect(parseFloat(first.style.left)).toBeLessThan(0);
+    const menu = within(shelf).getByRole("button",{name:"Actions",expanded:false});
+    act(()=>menu.focus());
+    expect(menu.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(menu);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    const filter = screen.getByRole("button",{name:"Filter by pipeline"});
+    expect(parseFloat(filter.style.left)).toBeGreaterThanOrEqual(19);
+    expect(parseFloat(filter.style.left)+parseFloat(filter.style.width)).toBeLessThanOrEqual(301);
+    fireEvent.click(filter);
+    expect(choose).toHaveBeenCalledOnce();
+    expect(screen.getByRole("toolbar")).toBeTruthy();
   });
   it("keeps a generated relationship diagram interactive and separated from choices on the same receipt", () => {
     const open = vi.fn();

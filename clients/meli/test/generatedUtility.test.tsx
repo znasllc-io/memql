@@ -21,7 +21,7 @@ afterEach(() => {
 const view: CanvasView = {
   key: "route",
   heading: "Services",
-  actions: [{ label: "Find app", invoke: () => {} }],
+  actions: [{ label: "Search", invoke: () => {} }],
 };
 const schema = {
   type: "array",
@@ -474,7 +474,7 @@ describe("generated utility views", () => {
       rows = items();
     const find = {
       id: 1,
-      label: "Find app",
+      label: "Search",
       purpose: "filter" as const,
       busy: false,
       submit: vi.fn(),

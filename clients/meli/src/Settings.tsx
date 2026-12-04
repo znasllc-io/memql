@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { setAppearance, useAppearance, type Appearance } from "./appearance";
 import type { CanvasView } from "./Canvas";
+import type { DirectorySearch } from "./catalog";
 import type { Request } from "./data";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 
@@ -31,12 +32,14 @@ export function Settings({
   receiptId,
   dismiss,
   workspaceSettings,
+  search,
 }: {
   view: CanvasView;
   request: Request;
   receiptId: string;
   dismiss: () => void;
   workspaceSettings?: () => void;
+  search: DirectorySearch;
 }) {
   const current = useAppearance();
   const [draft, setDraft] = useState<Appearance | undefined>(
@@ -69,14 +72,26 @@ export function Settings({
       },
       open: workspaceSettings,
     });
+  // Search a name first: “Dark” names one mode, even though the Light
+  // description also mentions dark ink. Broader terms can match category or copy.
+  const named = items.filter((item) => search.matches(String(item.data.name)));
+  const matches = named.length
+    ? named
+    : items.filter((item) =>
+        search.matches(
+          String(item.data.description),
+          String(item.data.category),
+        ),
+      );
   return (
     <GeneratedUtility
       scope="settings"
-      items={items}
+      items={matches}
       schema={schema}
       request={request}
       receiptId={receiptId}
       controls={{
+        clearFilter: search.clear,
         save: {
           label: "Save",
           disabled: draft === undefined || draft === current.preference,
@@ -86,8 +101,12 @@ export function Settings({
       }}
       view={{
         ...view,
+        ...search.view,
+        actions: [search.action],
         heading: "Settings",
-        subtitle: "Choose an appearance for this device.",
+        subtitle:
+          search.status(matches.length) ??
+          "Choose an appearance for this device.",
         back: undefined,
         trail: undefined,
         appearance: {

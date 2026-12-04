@@ -387,6 +387,7 @@ export function GeneratedUtility({
     <Canvas
       view={{
         ...view,
+        headingLayout: "overview",
         key: receiptId ? "utility/" + scope + "/" + receiptId : view.key,
         ...(pagination && pages?.length
           ? { receipt: { anchor: "batch-" + page } }

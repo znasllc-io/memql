@@ -38,7 +38,7 @@ export type Place = { receiptId?: string } & (
     }
   | { type: "suggestions"; selection?: string }
   | { type: "notifications"; notice?: string }
-  | { type: "settings" }
+  | { type: "settings"; search?: string; finding?: boolean }
   | { type: "apps"; page?: number; search?: string; finding?: boolean }
   | {
       type: "context";

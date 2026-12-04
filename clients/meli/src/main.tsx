@@ -55,7 +55,7 @@ import {
 } from "./receipt";
 import { contentOf, fieldsOf, rowLabel } from "./scene";
 import { Operation } from "./Operation";
-import { buildCatalog, type AppPageStep } from "./catalog";
+import { buildCatalog, directorySearch, type AppPageStep } from "./catalog";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
@@ -327,7 +327,7 @@ function Workspace() {
   function push(next: Place) {
     if (
       !next.receiptId &&
-      ["context", "apps", "operation", "result"].includes(next.type)
+      ["context", "apps", "settings", "operation", "result"].includes(next.type)
     )
       journey.push({ ...next, receiptId });
     else journey.push(next);
@@ -512,8 +512,13 @@ function Workspace() {
           (direction) => appPager.current?.(direction) ?? false,
         )
       : undefined;
+  const settingsSearch =
+    place.type === "settings"
+      ? directorySearch(place, (next) => journey.replace(place, next, true))
+      : undefined;
   function input(words: string) {
     if (catalog?.input(words)) return;
+    if (settingsSearch?.input(words)) return;
     if (reader.current?.place === current.current) {
       reader.current.submit(words);
       return;
@@ -790,7 +795,7 @@ function Workspace() {
       place.type === "time" && !place.path.length && !place.allCells
         ? undefined
         : {
-            label: "Hive overview",
+            label: "Hive",
             invoke: () => push({ type: "time", path: [] }),
           },
     viewNotifications: notif,
@@ -1108,7 +1113,12 @@ function Workspace() {
     return (
       <AppPicker
         key={base.key}
-        view={{ ...base, ...catalog.view, message: base.message || manualError }}
+        view={{
+          ...base,
+          ...catalog.view,
+          message: base.message || manualError,
+          secondaryActions: [{ label: "Settings", invoke: () => push({ type: "settings" }) }],
+        }}
         apps={allApps}
         tools={manual}
         directory={catalog.directory}
@@ -1143,11 +1153,15 @@ function Workspace() {
       />
     );
   }
-  if (place.type === "settings")
+  if (place.type === "settings" && settingsSearch)
     return (
       <Settings
         key={base.key}
-        view={base}
+        view={{
+          ...base,
+          secondaryActions: [{ label: "Apps", invoke: () => push({ type: "apps" }) }],
+        }}
+        search={settingsSearch}
         request={request}
         receiptId={receiptId}
         dismiss={dismissUtility}

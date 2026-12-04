@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildCatalog, operationPurpose } from "../src/catalog";
+import {
+  buildCatalog,
+  directorySearch,
+  operationPurpose,
+} from "../src/catalog";
 import type { Place } from "../src/navigation";
 import { title, toolsOf } from "../src/scene";
 
@@ -86,7 +90,7 @@ describe("browsing an authorized Meli catalog", () => {
     second.view.actions!.find((a) => a.label.startsWith("Previous"))!.invoke();
     expect(c.render().view.receipt?.anchor).toBe("batch-0");
   });
-  it("keeps Find app available and delegates spoken paging to the displayed layout", () => {
+  it("keeps Search available and delegates spoken paging to the displayed layout", () => {
     const open = vi.fn(),
       step = vi.fn(() => false);
     const catalog = buildCatalog(
@@ -97,13 +101,42 @@ describe("browsing an authorized Meli catalog", () => {
       vi.fn(),
       step,
     );
-    expect(catalog.view.actions?.map((a) => a.label)).toEqual(["Find app"]);
+    expect(catalog.view.actions?.map((a) => a.label)).toEqual(["Search"]);
     expect(catalog.input("next 3")).toBe(true);
     expect(catalog.input("previous")).toBe(true);
     expect(step.mock.calls).toEqual([["next"], ["previous"]]);
     expect(open).not.toHaveBeenCalled();
     catalog.view.actions![0]!.invoke();
     expect(open).toHaveBeenCalledWith({ type: "apps", finding: true });
+  });
+  it("accepts Search and the legacy find-app voice command, registers local edges, and resets the page", () => {
+    const c = visit({ type: "apps", page: 2, receiptId: "origin" });
+    expect(c.render().input("search apps for Fleet")).toBe(true);
+    expect(c.render().directory?.ids).toEqual(["fleet"]);
+    expect(c.place()).toMatchObject({
+      search: "Fleet",
+      page: 0,
+      receiptId: "origin",
+    });
+    expect(c.render().input("clear search")).toBe(true);
+    expect(c.render().directory?.ids).toEqual(["cluster", "fleet"]);
+    expect(c.render().input("find app")).toBe(true);
+    expect(c.render().view.command?.placeholder).toBe("Search apps…");
+    c.render().view.command!.cancel();
+    expect(c.render().view.command).toBeUndefined();
+    expect(c.render().input("find app Cluster")).toBe(true);
+    expect(c.render().directory?.ids).toEqual(["cluster"]);
+    const open = vi.fn(),
+      step = vi.fn(() => true);
+    const settings = directorySearch({ type: "settings" }, open);
+    expect(settings.input("search for workspace", step)).toBe(true);
+    expect(open).toHaveBeenLastCalledWith({
+      type: "settings",
+      search: "workspace",
+      finding: false,
+    });
+    expect(settings.input("next 2")).toBe(false);
+    expect(settings.input("why did integration tests fail?", step)).toBe(false);
   });
   it("filters the full authorized catalog across subjects, supports new apps, and hides removed operations", () => {
     const c = visit({ type: "context", app: "cluster" });
@@ -125,7 +158,7 @@ describe("browsing an authorized Meli catalog", () => {
     const browser = visit({ type: "apps" }, [], registry);
     expect(browser.render().directory?.ids).toHaveLength(17);
     expect(browser.render().view.actions?.map((a) => a.label)).toEqual([
-      "Find app",
+      "Search",
     ]);
     expect(browser.render().view.entries).toEqual([]);
     expect(browser.render().input("find app new app 12")).toBe(true);

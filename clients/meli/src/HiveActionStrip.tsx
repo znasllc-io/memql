@@ -22,13 +22,17 @@ export function stripLayout(
   actions: Action[],
   tools: Action[],
   measure: (text: string) => number,
+  withViewSwitch = true,
 ) {
-  const toggleW = width < 520 ? 119 : 143;
+  const toggleW = withViewSwitch ? (width < 520 ? 119 : 143) : 0;
   const toggle: Plot = { x: x + width - toggleW, y, w: toggleW, h: 42 };
   const clip: Plot = {
     x,
     y,
-    w: Math.max(1, width - toggleW - (width < 520 ? 10 : 20)),
+    w: Math.max(
+      1,
+      withViewSwitch ? width - toggleW - (width < 520 ? 10 : 20) : width,
+    ),
     h: toggle.h,
   };
   const items: StripAction[] = [];
@@ -42,6 +46,7 @@ export function stripLayout(
   const divider = actions.length && tools.length ? end + 5 : null;
   if (divider !== null) end += 18;
   tools.forEach((a) => append(a, true));
+  if (!withViewSwitch) clip.w = Math.min(clip.w, Math.max(1, end - 7));
   return { clip, toggle, items, divider, limit: Math.max(0, end - 7 - clip.w) };
 }
 export type StripLayout = ReturnType<typeof stripLayout>;
@@ -67,7 +72,7 @@ export function drawActionStrip(
   c: CanvasRenderingContext2D,
   layout: StripLayout,
   offset: number,
-  mode: HiveMode,
+  mode: HiveMode | undefined,
   focus: string,
   ink: StripInk,
 ) {
@@ -130,6 +135,7 @@ export function drawActionStrip(
   if (offset > 0.5) fade(clip.x, false);
   if (offset + 0.5 < limit) fade(clip.x + clip.w - 14, true);
   c.restore();
+  if (!mode) return;
   c.save();
   c.textAlign = "center";
   c.textBaseline = "middle";
@@ -165,9 +171,13 @@ export function HiveActionStrip({
   offset,
   scroll,
   focus,
+  viewport,
+  revealRow,
 }: {
   layout: StripLayout;
-  toolbar: HiveToolbar;
+  toolbar?: HiveToolbar;
+  viewport?: { top: number; bottom: number };
+  revealRow?: () => void;
   offset: number;
   scroll: (offset: number) => void;
   focus: (label: string) => void;
@@ -184,6 +194,12 @@ export function HiveActionStrip({
   } | null>(null);
   const suppressClick = useRef(false);
   const { clip, limit, items } = layout;
+  const y = viewport ? Math.max(viewport.top, clip.y) : clip.y;
+  const visible = {
+    ...clip,
+    y,
+    h: Math.max(0, Math.min(clip.y + clip.h, viewport?.bottom ?? Infinity) - y),
+  };
   function move(value: number) {
     current.current = Math.max(0, Math.min(limit, value));
     scroll(current.current);
@@ -191,7 +207,7 @@ export function HiveActionStrip({
   useLayoutEffect(() => {
     const node = area.current!;
     function wheel(e: WheelEvent) {
-      if (e.ctrlKey) return;
+      if (e.ctrlKey || (!toolbar && !limit)) return;
       e.preventDefault();
       e.stopPropagation();
       const scale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? clip.w : 1;
@@ -203,7 +219,7 @@ export function HiveActionStrip({
     }
     node.addEventListener("wheel", wheel, { passive: false });
     return () => node.removeEventListener("wheel", wheel);
-  }, [limit, clip.w, scroll]);
+  }, [limit, clip.w, scroll, !!toolbar]);
   function reveal(item: StripAction) {
     const left = item.x - (item.x ? 14 : 0);
     const right = item.x + item.width + 14 - clip.w;
@@ -220,15 +236,19 @@ export function HiveActionStrip({
           aria-label={item.action.label}
           disabled={item.action.disabled}
           aria-expanded={item.action.expanded}
+          aria-haspopup={
+            item.action.expanded === undefined ? undefined : "menu"
+          }
           title={item.action.label}
           style={boxStyle({
             x: item.x - offset,
             y: 0,
             w: item.width,
-            h: clip.h,
+            h: visible.h,
           })}
           onFocus={(e) => {
             if (e.currentTarget.matches(":focus-visible")) {
+              if (visible.h < clip.h) revealRow?.();
               reveal(item);
               focus(item.action.label);
             }
@@ -245,9 +265,10 @@ export function HiveActionStrip({
       <div
         className="hive-action-strip"
         ref={area}
+        data-fixed-hive={toolbar ? true : undefined}
         role="toolbar"
         aria-label="Work actions"
-        style={{ ...boxStyle(clip), overflow: "clip", touchAction: "none" }}
+        style={{ ...boxStyle(visible), overflow: "clip", touchAction: "none" }}
         onPointerDown={(e) => {
           if (!e.isPrimary || e.button !== 0) return;
           pointer.current = {
@@ -261,8 +282,19 @@ export function HiveActionStrip({
         }}
         onPointerMove={(e) => {
           const p = pointer.current;
-          if (!p || p.id !== e.pointerId || !limit) return;
-          const dx = e.clientX - p.x;
+          if (!p || p.id !== e.pointerId) return;
+          const dx = e.clientX - p.x,
+            dy = e.clientY - p.y;
+          if (
+            !toolbar &&
+            !p.moved &&
+            Math.abs(dy) > Math.max(8, Math.abs(dx))
+          ) {
+            pointer.current = null;
+            suppressClick.current = true;
+            return;
+          }
+          if (!limit) return;
           if (!p.moved) {
             if (Math.abs(dx) <= Math.max(5, Math.abs(e.clientY - p.y))) return;
             p.moved = true;
@@ -270,6 +302,7 @@ export function HiveActionStrip({
             e.currentTarget.setPointerCapture(e.pointerId);
           }
           move(p.start - dx);
+          e.stopPropagation();
         }}
         onPointerUp={() => {
           pointer.current = null;
@@ -314,49 +347,59 @@ export function HiveActionStrip({
           }
         }}
       >
-        <div role="group" aria-label="Period actions">
+        <div
+          role="group"
+          aria-label={toolbar ? "Period actions" : "Content actions"}
+        >
           {buttons(false)}
         </div>
-        <div role="group" aria-label="Workspace tools">
+        <div
+          role="group"
+          aria-label={toolbar ? "Workspace tools" : "Workspace navigation"}
+        >
           {buttons(true)}
         </div>
       </div>
-      <div
-        className="hive-view-switch"
-        role="group"
-        aria-label="Workspace view"
-        onKeyDown={(e) => {
-          if (e.altKey || e.ctrlKey || e.metaKey) return;
-          const index = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[e.key];
-          if (index === undefined) return;
-          e.preventDefault();
-          e.stopPropagation();
-          e.currentTarget
-            .querySelectorAll("button")
-            [index]?.focus({ preventScroll: true });
-          if (toolbar.mode !== modes[index]) toolbar.setMode(modes[index]!);
-        }}
-      >
-        {segments(layout.toggle).map((part, i) => (
-          <button
-            key={modes[i]}
-            className="hit"
-            aria-label={modeNames[i] + " view"}
-            aria-pressed={toolbar.mode === modes[i]}
-            style={boxStyle(part)}
-            onClick={() => {
-              if (toolbar.mode !== modes[i]) toolbar.setMode(modes[i]!);
-            }}
-            onFocus={(e) => {
-              if (e.currentTarget.matches(":focus-visible"))
-                focus(modeNames[i] + " view");
-            }}
-            onBlur={() => focus("")}
-          >
-            {modeNames[i]}
-          </button>
-        ))}
-      </div>
+      {toolbar && (
+        <div
+          className="hive-view-switch"
+          role="group"
+          aria-label="Workspace view"
+          onKeyDown={(e) => {
+            if (e.altKey || e.ctrlKey || e.metaKey) return;
+            const index = { ArrowLeft: 0, Home: 0, ArrowRight: 1, End: 1 }[
+              e.key
+            ];
+            if (index === undefined) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget
+              .querySelectorAll("button")
+              [index]?.focus({ preventScroll: true });
+            if (toolbar.mode !== modes[index]) toolbar.setMode(modes[index]!);
+          }}
+        >
+          {segments(layout.toggle).map((part, i) => (
+            <button
+              key={modes[i]}
+              className="hit"
+              aria-label={modeNames[i] + " view"}
+              aria-pressed={toolbar.mode === modes[i]}
+              style={boxStyle(part)}
+              onClick={() => {
+                if (toolbar.mode !== modes[i]) toolbar.setMode(modes[i]!);
+              }}
+              onFocus={(e) => {
+                if (e.currentTarget.matches(":focus-visible"))
+                  focus(modeNames[i] + " view");
+              }}
+              onBlur={() => focus("")}
+            >
+              {modeNames[i]}
+            </button>
+          ))}
+        </div>
+      )}
     </>
   );
 }
