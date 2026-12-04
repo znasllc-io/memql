@@ -68,7 +68,7 @@ export function receiptLayout(
     if (row.controls) controlRows.push(i);
     if (row.anchor) {
       anchors.set(row.anchor, height);
-      groups.push({ key: row.anchor, label: row.title, y: height });
+      groups.push({ key: row.anchor, label: [row.title, row.detail].filter(Boolean).join(", "), y: height });
     }
     const measured = measureBlock?.(row);
     if (row.inline) {
@@ -83,7 +83,7 @@ export function receiptLayout(
       height +=
         row.kind === "divider"
           ? 36
-          : row.kind === "section"
+          : row.kind === "section" && !row.detail
             ? 38
             : row.detail
               ? small
@@ -126,6 +126,7 @@ export interface ReceiptGroup {
   key: string;
   at: number;
   label: string;
+  detail?: string;
   entries: Entry[];
 }
 export function sectionGroups(
@@ -141,7 +142,7 @@ export function sectionGroups(
 ): ReceiptGroup[] {
   return receipt.sections.map((s) => {
     const entries: Entry[] = [];
-    let heading = s.label;
+    let detail: string | undefined;
     if (s.type === "batch") {
       const b = s.browse,
         p = s.page,
@@ -152,14 +153,13 @@ export function sectionGroups(
           (start + p.rows.length - 1) +
           (p.total !== undefined ? " of " + p.total : "")
         : "No matching records";
-      heading = [
-        s.label,
+      detail = [
         range,
         title(b.sort),
         ...Object.entries(b.filters).map(([k, v]) => title(k) + " · " + v),
       ]
         .filter(Boolean)
-        .join("   ·   ");
+        .join(" · ");
       for (const row of p.rows) {
         const label = rowLabel(row, s.fields);
         entries.push({
@@ -197,7 +197,7 @@ export function sectionGroups(
           entries.push({ title: summary(v), detail: title(k), kind: "answer" });
       }
     }
-    return { key: "section-" + s.id, at: s.at, label: heading, entries };
+    return { key: "section-" + s.id, at: s.at, label: s.label, detail, entries };
   });
 }
 export function flattenGroups(groups: ReceiptGroup[]): Entry[] {
@@ -206,7 +206,7 @@ export function flattenGroups(groups: ReceiptGroup[]): Entry[] {
     .sort((a, b) => a.at - b.at)
     .flatMap((g, i) => [
       ...(i ? [{ kind: "divider" as const, title: "" }] : []),
-      { title: g.label, kind: "section" as const, anchor: g.key },
+      { title: g.label, detail: g.detail, kind: "section" as const, anchor: g.key },
       ...g.entries,
     ]);
 }

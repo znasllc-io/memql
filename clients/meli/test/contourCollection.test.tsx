@@ -181,6 +181,13 @@ describe("adaptive read sessions", () => {
       () => {},
     );
     expect(groups).toHaveLength(3);
+    const section = flattenGroups(groups).find(entry => entry.anchor === groups[1]!.key)!;
+    expect(section.title).toBe("Widgets");
+    expect(section.detail).toContain("Kind · report");
+    expect(section.detail).toContain("1–1");
+    const layout = receiptLayout([section], true);
+    expect(layout.height).toBeGreaterThan(receiptLayout([{ ...section, detail: undefined }], true).height);
+    expect(layout.groups[0]!.label).toContain("Kind · report");
     expect(groups[0]?.entries[0]?.title).toBe("Record one");
     expect(groups[1]?.entries[0]?.title).toBe("report");
     r.prune(new Set(["new/browse"]));

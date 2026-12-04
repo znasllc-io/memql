@@ -86,6 +86,7 @@ export type Place = { receiptId?: string } & (
   | { type: "operation"; app: string; tool: string }
   | {
       type: "result";
+      directAction?: string;
       app: string;
       tool: string;
       data: unknown;

@@ -313,7 +313,7 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   let place = journey.entries[0] as Extract<Place, { type: "settings" }>;
   const query = { app: "settings", kind: "query", name: "externalConnectionsMine",
     description: "List your external connections.", input: {}, output: {} };
-  const command = { ...query, kind: "mutation", name: "disconnectExternalConnection" };
+  const command = { ...query, kind: "mutation", name: "disconnectExternalConnection", directAction: "Disconnect" };
   const unrelated = { ...query, app: "other", name: "privateOperation" };
   const ui = (allowed: boolean, tools = [command, query, unrelated]) => {
     const search = directorySearch(place, (next) => {
@@ -333,7 +333,7 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   expect(visual.controls).toBeUndefined();
   expect(visual.items.map((i) => i.id)).toEqual([query.name, command.name]);
   expect(option(query.name)!.data.category).toBe("Read from cluster");
-  expect(option(command.name)!.data.category).toBe("Plan with agent");
+  expect(option(command.name)!.data.category).toBe("Make changes");
   expect(visual.view.appearance!.night).toBe(true);
   expect(localStorage.getItem("contour.appearance")).toBeNull();
   act(() => option(query.name)!.open!());

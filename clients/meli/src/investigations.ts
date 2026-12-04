@@ -153,7 +153,7 @@ export function useStageInvestigations(
   for (const [stage, r] of Object.entries(state)) {
     if (r.finding && r.work)
       entries.push({
-        title: "Investigation · " + stage,
+        title: stage + " investigation",
         detail: r.finding,
         kind: "answer",
       });

@@ -116,6 +116,10 @@ function Workspace() {
     [manualError, setManualError] = useState<MeliMessage>(""),
     [note, setNote] = useState<MeliMessage>(""),
     [reading, setReading] = useState(false);
+  const liveManual = useRef(manual);
+  liveManual.current = manual;
+  const pendingWrites = useRef(new Set<string>());
+  const [writeVersions, setWriteVersions] = useState<Record<string, number>>({});
   const [start] = useState<Place>(() => ({ type: "time", path: [] })),
     journey = useJourney(start),
     { place } = journey;
@@ -646,6 +650,38 @@ function Workspace() {
   }
   const voice = useVoice(client, input),
     transcript = voice.partial;
+  // Only a user submitting the currently visible form can invoke a direct write.
+  // Chat activity and layout generation cannot enter this path.
+  async function submitForm(tool: Tool, args: Data) {
+    if (current.current !== place || place.type !== "operation" ||
+        place.app !== tool.app || place.tool !== tool.name) return;
+    const authorized = liveManual.current.find(t =>
+      t.name === tool.name && t.app === tool.app && t.kind === tool.kind);
+    if (!authorized || authorized.directAction !== tool.directAction ||
+        JSON.stringify(authorized.input) !== JSON.stringify(tool.input)) {
+      throw new InputHint("This operation has changed. Reopen it to continue.");
+    }
+    if (authorized.kind !== "mutation" || !authorized.directAction) return operate(authorized, args);
+    const key = JSON.stringify([receiptId, tool.app, tool.name]);
+    if (pendingWrites.current.has(key)) throw new InputHint("This change is already in progress.");
+    const form = journey.position.operation;
+    const submittedValues = form?.values;
+    pendingWrites.current.add(key);
+    try {
+      const data = await request("/utcp/tools/" + encodeURIComponent(authorized.name), "POST", args);
+      if (!alive.current) return;
+      if (form && form.values === submittedValues) form.values = {};
+      // Refresh reads when the user returns to this app, including reads earlier in the rail.
+      setWriteVersions(versions => ({ ...versions, [tool.app]: (versions[tool.app] ?? 0) + 1 }));
+      if (current.current !== place) return;
+      push({
+        type: "result", app: tool.app, tool: tool.name, directAction: authorized.directAction,
+        data, schema: authorized.output, label: operationLabel(authorized), path: "root",
+      });
+    } finally {
+      pendingWrites.current.delete(key);
+    }
+  }
   async function operate(tool: Tool, args: Data, proposal?: unknown) {
     const permitted = manual.find(
       (t) => t.name === tool.name && t.app === tool.app && t.kind === tool.kind,
@@ -1037,7 +1073,8 @@ function Workspace() {
     );
   }
   if (place.type === "result") {
-    const tool = manual.find((t) => t.app === place.app && t.name === place.tool && t.kind === "query");
+    const tool = manual.find(t => t.app === place.app && t.name === place.tool &&
+      (place.directAction ? t.kind === "mutation" && t.directAction === place.directAction : t.kind === "query"));
     if (!allApps.has(place.app) || !tool)
       return (
         <Canvas
@@ -1057,7 +1094,7 @@ function Workspace() {
         view={base}
         open={(next) => {
           if (
-            next.type === "result" &&
+            next.type === "result" && !place.directAction &&
             (getReceipt().lastPlace || getReceipt().conversationId)
           ) {
             const data = contentOf(next.data, next.schema);
@@ -1086,8 +1123,8 @@ function Workspace() {
         view={base}
         request={request}
         open={push}
-        authorityKey={JSON.stringify([scope.userId, accessEpoch])}
-        submit={(args) => operate(tool, args)}
+        authorityKey={JSON.stringify([scope.userId, accessEpoch, tool.kind === "query" ? writeVersions[tool.app] : undefined])}
+        submit={(args) => submitForm(tool, args)}
       />
     ) : (
       <Canvas

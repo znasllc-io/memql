@@ -3,6 +3,7 @@ import {
   buildCatalog,
   directorySearch,
   operationLabel,
+  operationMode,
   operationPurpose,
 } from "../src/catalog";
 import { Journey, type Place } from "../src/navigation";
@@ -76,6 +77,15 @@ describe("browsing an authorized Meli catalog", () => {
     expect(operationPurpose(tools[1]!)).toBe("Returns all cluster node rows.");
     expect(operationPurpose(tools[7]!)).toBe("Create a new AI agent template.");
   });
+  it("uses direct form actions only for mutations with a valid catalog label", () => {
+    const entries = toolsOf({ tools: [
+      { name: "changeOne", x_memql: { app: "settings", kind: "mutation", directAction: "Déconnecter" } },
+      { name: "readOne", x_memql: { app: "settings", kind: "query", directAction: "Disconnect" } },
+      { name: "changeTwo", x_memql: { app: "settings", kind: "mutation", directAction: "Plan · Disconnect" } },
+    ] });
+    expect(entries.map(t => t.directAction)).toEqual(["Déconnecter", undefined, undefined]);
+  });
+
   it("displays and searches authored operation labels while dispatching their stable tool IDs", () => {
     const available = toolsOf({
       tools: [
@@ -86,7 +96,7 @@ describe("browsing an authorized Meli catalog", () => {
         },
         {
           name: "disconnectExternalConnection",
-          x_memql: { app: "settings", kind: "mutation", label: "disconnectExternalConnection" },
+          x_memql: { app: "settings", kind: "mutation", label: "disconnectExternalConnection", directAction: "Disconnect" },
           title: "Disconnect an external connection",
         },
         {
@@ -98,6 +108,8 @@ describe("browsing an authorized Meli catalog", () => {
     expect(available.map(operationLabel)).toEqual([
       "Your external connections", "Disconnect an external connection", title("savedViews"),
     ]);
+    expect(available[1]!.directAction).toBe("Disconnect");
+    expect(operationMode(available[1]!)).toBe("Make changes");
     const place = { type: "context" as const, app: "settings", search: "your external" };
     const c = visit(place, available, new Map([["settings", "Settings"]]));
     const choices = c.render().view.entries!.filter((entry) => entry.action);

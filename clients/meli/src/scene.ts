@@ -24,6 +24,7 @@ export const summary = (v: unknown): string =>
 export interface Tool {
   subject?: string;
   label?: string;
+  directAction?: string;
   collection?: string;
   name: string;
   app: string;
@@ -56,6 +57,9 @@ export function toolsOf(manual: unknown): Tool[] {
         value.trim().length > 0 && value.trim().length <= 256 &&
         value.trim() !== t.name && !/[\u0000-\u001f\u007f]/.test(value),
     );
+    const directAction = kind === "mutation" && typeof meta.directAction === "string" &&
+      meta.directAction === meta.directAction.trim() && /^[\p{L}][\p{L}\p{M} -]{0,31}$/u.test(meta.directAction)
+      ? meta.directAction : undefined;
     const inputs = record(t.inputs) ? t.inputs : {},
       properties = record(inputs.properties) ? inputs.properties : {};
     const namespace =
@@ -66,6 +70,7 @@ export function toolsOf(manual: unknown): Tool[] {
       {
         name: t.name,
         ...(label ? { label: label.trim() } : {}),
+        ...(directAction ? { directAction } : {}),
         ...(namespace ? { subject: namespace.split("/")[0] } : {}),
         app,
         kind,

@@ -27,11 +27,15 @@ import type { WorkChoice, WorkChoices } from "./workChoices";
 import { maxSegments } from "./segmentedChoices";
 import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 
+export function fieldSubtitle(value?: string, required?: boolean, description?: string) {
+  return [value || "Set value", required && "Required", description].filter(Boolean).join(" · ");
+}
+
 export interface UtilityItem {
   id: string;
   data: Data;
-  /** Current editable input, painted locally and kept outside scene metadata. */
-  inputValue?: string;
+  /** Keep live input values and required state outside generated scene data. */
+  field?: { value?: string; required?: boolean };
   open?: (origin?: DeckAnchor) => void;
   selected?: boolean;
   icon?: WorkChoice["icon"];
@@ -461,6 +465,7 @@ export function GeneratedUtility({
           .filter(
             (k) =>
               row[k] != null &&
+              !(item.field && k === "description") &&
               k !== grouped &&
               !constantCategories.has(k) &&
               summary(row[k]) !== name,
@@ -475,10 +480,12 @@ export function GeneratedUtility({
         return {
           id,
           title: name,
-          detail:
-            part?.type === "segmented" && typeof row.description === "string"
+          detail: item.field
+            ? fieldSubtitle(item.field.value, item.field.required,
+                [row.description, detail].filter(Boolean).join(" · "))
+            : part?.type === "segmented" && typeof row.description === "string"
               ? row.description
-              : [item.inputValue, detail].filter(Boolean).join(" · ") || undefined,
+              : detail || undefined,
           ...(part?.type === "segmented" && item.selected !== undefined
             ? { exclusiveGroup, icon: item.icon }
             : {}),

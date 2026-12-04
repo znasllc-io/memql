@@ -8,30 +8,59 @@ import type { CanvasPosition, Place } from "./navigation";
 import type { Request } from "./data";
 import { fieldsOf, record, title, type Data, type Tool } from "./scene";
 
-function parsed(raw: string, schema: Data): unknown {
-  if (schema.type === "string" || (!schema.type && !raw.trim().match(/^[\[{]/)))
-    return raw;
-  if (schema.type === "integer" || schema.type === "number") {
-    const n = Number(raw);
-    if (
-      !raw.trim() ||
-      !Number.isFinite(n) ||
-      (schema.type === "integer" && !Number.isInteger(n))
-    )
-      throw new InputHint("Enter a valid " + schema.type + ".");
-    return n;
+function privateSchema(schema: unknown): boolean {
+  if (!record(schema)) return false;
+  if (schema.writeOnly === true || schema.format === "password") return true;
+  if (record(schema.properties)) {
+    const visible = fieldsOf(schema.properties);
+    if (Object.entries(schema.properties).some(([key, field]) => !visible.includes(key) || privateSchema(field)))
+      return true;
   }
-  if (schema.type === "boolean") {
-    if (raw === "true") return true;
-    if (raw === "false") return false;
-    throw new InputHint("Choose true or false.");
+  return privateSchema(schema.items) || [schema.anyOf, schema.oneOf, schema.allOf]
+    .some(branches => Array.isArray(branches) && branches.some(privateSchema));
+}
+
+function validateValue(value: unknown, schema: Data, label: string) {
+  const type = schema.type;
+  const valid = type === "array" ? Array.isArray(value)
+    : type === "object" ? record(value)
+    : type === "integer" ? Number.isInteger(value)
+    : type === "number" ? typeof value === "number" && Number.isFinite(value)
+    : type === "boolean" || type === "string" ? typeof value === type : true;
+  if (!valid) throw new InputHint("Enter a valid " + type + " for " + label + ".");
+  if (Array.isArray(schema.enum) && !schema.enum.some(item => JSON.stringify(item) === JSON.stringify(value)))
+    throw new InputHint("Choose an available value for " + label + ".");
+  if (Array.isArray(value) && record(schema.items))
+    for (const item of value) validateValue(item, schema.items, label);
+  if (record(value)) {
+    if (Array.isArray(schema.required) && schema.required.some(key => typeof key === "string" &&
+        (!Object.hasOwn(value, key) || value[key] == null ||
+          (typeof value[key] === "string" && !value[key].trim()))))
+      throw new InputHint("Fill in the required fields for " + label + ".");
+    if (record(schema.properties)) {
+      for (const [key, field] of Object.entries(schema.properties))
+        if (Object.hasOwn(value, key) && record(field)) validateValue(value[key], field, title(key));
+    }
   }
-  const value: unknown = JSON.parse(raw);
-  if (
-    (schema.type === "array" && !Array.isArray(value)) ||
-    (schema.type === "object" && !record(value))
-  )
-    throw new InputHint("Enter a JSON " + schema.type + ".");
+}
+
+function fieldValue(raw: string, schema: Data, label: string, required: boolean): unknown {
+  if (!raw.trim()) {
+    if (required) throw new InputHint(label + " is required.");
+    return undefined;
+  }
+  const type = schema.type;
+  let value: unknown = raw;
+  const structured = type === "object" || type === "array" || (!type && /^[\[{]/.test(raw.trim()));
+  if (structured || type === "boolean" || type === "integer" || type === "number") {
+    try { value = JSON.parse(raw); }
+    catch {
+      throw new InputHint(structured ? "Enter valid JSON for " + label + "." : "Enter a valid " + type + " for " + label + ".");
+    }
+  } else if (!type && Array.isArray(schema.enum)) {
+    value = schema.enum.find(item => String(item) === raw);
+  }
+  validateValue(value, schema, label);
   return value;
 }
 interface OperationProps {
@@ -46,7 +75,7 @@ type OperationState = NonNullable<CanvasPosition["operation"]>;
 
 export function Operation(props: OperationProps) {
   const { view: { position }, tool, request, authorityKey } = props;
-  const key = JSON.stringify([authorityKey, tool.app, tool.kind, tool.name, tool.input, tool.output]);
+  const key = JSON.stringify([authorityKey, tool.app, tool.kind, tool.name, tool.directAction, tool.input, tool.output]);
   const memory = useMemo<OperationState>(() => {
     const prior = position?.operation;
     if (prior?.request === request && prior.key === key) return prior;
@@ -125,21 +154,32 @@ const formFields = {
 function OperationForm({
   tool, view, submit, memory,
 }: OperationProps & { memory: OperationState }) {
-  const props = record(tool.input.properties) ? tool.input.properties : {},
-    keys = fieldsOf(props),
-    required = Array.isArray(tool.input.required) ? tool.input.required : [];
+  const props = record(tool.input.properties) ? tool.input.properties : {};
+  const keys = fieldsOf(props).filter(key => !privateSchema(props[key]));
+  const required = Array.isArray(tool.input.required)
+    ? tool.input.required.filter((key): key is string => typeof key === "string") : [];
+  const free = !Object.keys(props).length && tool.input.additionalProperties !== false;
+  const shown = free ? ["request"] : keys;
+  const values = memory.values;
+  const unavailable = required.some(key => !keys.includes(key)) && !free;
+  const missingRequired = free ? required.length > 0 && !values.request?.trim()
+    : required.some(key => !values[key]?.trim());
   function fieldLabel(key: string) {
     const field = props[key];
     if (record(field) && typeof field.title === "string" && field.title.trim())
       return field.title.trim();
     return title(key).replace(/\bid\b/gi, "ID");
   }
-  const values = memory.values;
-  const missingRequired = keys.some((key) => required.includes(key) && !values[key]?.trim());
-  const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const [editing, edit] = useState<string | null>(null),
-    [busy, lock] = useState(false),
-    [error, report] = useState<MeliMessage>("");
+  function fieldSchema(key: string): Data {
+    if (free) return { ...tool.input, type: "object" };
+    const field = props[key];
+    return record(field) ? field : {};
+  }
+  const [editing, edit] = useState<{ key: string; id: number }>();
+  const commandId = useRef(0);
+  const editorOpen = useRef(false);
+  const [busy, lock] = useState(false);
+  const [error, report] = useState<MeliMessage>("");
   const submitting = useRef(false);
   const active = useRef<OperationState | null>(null);
   useLayoutEffect(() => {
@@ -151,124 +191,93 @@ function OperationForm({
     if (view.position) view.position.resultOffset = offset;
     setPage(offset);
   }
-  function update(field: string, value: string) {
-    memory.values = { ...memory.values, [field]: value };
-    report("");
-    redraw();
-  }
-  const free = !keys.length && tool.input.additionalProperties !== false;
-  const shown = free ? ["request"] : keys;
-  async function send() {
+  function beginField(key: string) {
     if (submitting.current || active.current !== memory) return;
+    report("");
+    editorOpen.current = true;
+    edit({ key, id: ++commandId.current });
+  }
+  function closeField() {
+    if (editing?.id !== commandId.current) return;
+    commandId.current++;
+    editorOpen.current = false;
+    edit(undefined);
+    report("");
+  }
+  function stageField(raw: string) {
+    if (!editing || editing.id !== commandId.current || active.current !== memory) return;
+    const { key } = editing;
+    try {
+      const value = fieldValue(raw, fieldSchema(key), fieldLabel(key), free ? required.length > 0 : required.includes(key));
+      memory.values = { ...memory.values, [key]: value === undefined ? "" : raw };
+      closeField();
+    } catch (error) {
+      report(problem(error, "Meli couldn’t set this value."));
+    }
+  }
+  async function send() {
+    if (editorOpen.current || unavailable || submitting.current || active.current !== memory) return;
     try {
       const args: Data = {};
-      const values = memory.values;
-      for (const k of keys) {
-        const raw = values[k],
-          field = props[k];
-        if (!raw?.trim()) {
-          if (required.includes(k))
-            throw new InputHint(fieldLabel(k) + " is required.");
-          continue;
-        }
-        args[k] = parsed(raw, record(field) ? field : {});
+      for (const key of keys) {
+        const value = fieldValue(memory.values[key] ?? "", fieldSchema(key), fieldLabel(key), required.includes(key));
+        if (value !== undefined) args[key] = value;
       }
-      const raw = free && values.request ? JSON.parse(values.request) : args;
+      const raw = free ? fieldValue(memory.values.request ?? "", fieldSchema("request"), "Request", required.length > 0) ?? {} : args;
       if (!record(raw)) throw new InputHint("Arguments must be a JSON object.");
       submitting.current = true;
       lock(true);
       report("");
       await submit(raw);
     } catch (e) {
-      report(
-        e instanceof SyntaxError
-          ? "Enter valid JSON and try again."
-          : problem(e, "Meli couldn’t complete this operation."),
-      );
+      report(problem(e, "Meli couldn’t complete this operation."));
     } finally {
       submitting.current = false;
       lock(false);
     }
   }
-  const f = editing ? props[editing] : null,
-    schema = record(f) ? f : {};
+  const schema = editing ? fieldSchema(editing.key) : {};
+  const options = Array.isArray(schema.enum) ? schema.enum.map(String)
+    : schema.type === "boolean" ? ["true", "false"] : undefined;
+  const formReady = !editing && !unavailable && !missingRequired;
+  const command: CanvasView["command"] = editing ? {
+    purpose: "field", label: "Set value", context: fieldLabel(editing.key), id: editing.id,
+    initialValue: values[editing.key] ?? "", required: free ? required.length > 0 : required.includes(editing.key),
+    options,
+    inputType: schema.type === "array" || schema.type === "object" || schema.format === "multiline" ? "multiline" : undefined,
+    busy, submit: stageField, cancel: closeField,
+  } : view.command;
   return (
-    <>
-      <GeneratedUtility
-        scope={"form/" + tool.app + "/" + tool.name}
-        request={memory.request}
-        schema={formFields}
-        items={shown.map((key) => {
-          const field = props[key];
-          return {
-            id: key,
-            data: {
-              name: fieldLabel(key) + (required.includes(key) ? " · required" : ""),
-              description: record(field) && typeof field.description === "string" ? field.description : "",
-            },
-            inputValue: values[key] || "Set value",
-            open: () => edit(key),
-          };
-        })}
-        pagination={{
-          noun: "Fields", viewLabel: operationLabel(tool), start: page, selectStart: selectPage,
-          sourceKey: tool.name,
-          trail: { active: 0, authorityKey: memory.key, groups: [{
-            id: "fields", label: operationLabel(tool), start: page, open: (offset) => selectPage(offset ?? page),
-          }] },
-        }}
-        controls={{ save: { label: operationMode(tool), disabled: busy || missingRequired, invoke: () => void send() } }}
-        view={{ ...view, heading: operationLabel(tool), subtitle: operationPurpose(tool), message: error || view.message }}
-      />
-      {editing && (
-        <dialog
-          open
-          aria-label={"Edit " + fieldLabel(editing)}
-          className="native-dialog"
-        >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              edit(null);
-            }}
-          >
-            <label>
-              {fieldLabel(editing)}{required.includes(editing) ? " · required" : ""}
-              {typeof schema.description === "string" && (
-                <small>{schema.description}</small>
-              )}
-              {Array.isArray(schema.enum) || schema.type === "boolean" ? (
-                <select
-                  autoFocus
-                  aria-required={required.includes(editing)}
-                  value={values[editing] ?? ""}
-                  onChange={(e) =>
-                    update(editing, e.target.value)
-                  }
-                >
-                  <option value="">Choose…</option>
-                  {(Array.isArray(schema.enum)
-                    ? schema.enum
-                    : [true, false]
-                  ).map((x) => (
-                    <option key={String(x)}>{String(x)}</option>
-                  ))}
-                </select>
-              ) : (
-                <textarea
-                  autoFocus
-                  aria-required={required.includes(editing)}
-                  value={values[editing] ?? ""}
-                  onChange={(e) =>
-                    update(editing, e.target.value)
-                  }
-                />
-              )}
-            </label>
-            <button>Done</button>
-          </form>
-        </dialog>
-      )}
-    </>
+    <GeneratedUtility
+      scope={"form/" + tool.app + "/" + tool.name}
+      request={memory.request}
+      schema={formFields}
+      items={shown.map((key) => {
+        const field = props[key];
+        return {
+          id: key,
+          data: {
+            name: fieldLabel(key),
+            description: record(field) && typeof field.description === "string" ? field.description : "",
+          },
+          field: { value: values[key], required: free ? required.length > 0 : required.includes(key) },
+          open: () => beginField(key),
+        };
+      })}
+      pagination={{
+        noun: "Fields", viewLabel: operationLabel(tool), start: page, selectStart: selectPage,
+        sourceKey: tool.name,
+        trail: { active: 0, authorityKey: memory.key, groups: [{
+          id: "fields", label: operationLabel(tool), start: page, open: (offset) => selectPage(offset ?? page),
+        }] },
+      }}
+      controls={{ save: tool.directAction && !formReady ? undefined : {
+        label: tool.directAction ?? operationMode(tool),
+        disabled: busy || !formReady,
+        invoke: () => void send(),
+      } }}
+      view={{ ...view, command, heading: operationLabel(tool), subtitle: operationPurpose(tool),
+        message: error || (unavailable ? "This operation requires input unavailable in this form." : view.message) }}
+    />
   );
 }

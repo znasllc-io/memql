@@ -78,16 +78,13 @@ export function drawCollectionHeading(
   c.fillText(label, x, centerY);
   if (showBoth) {
     const labelMetrics = c.measureText(label);
-    const end = x + labelMetrics.width;
     const inkCenter = centerY + inkCenterOffset(labelMetrics);
     c.fillStyle = ink.muted;
-    c.beginPath();
-    c.arc(end + gap / 2, inkCenter, 1.6, 0, 2 * Math.PI);
-    c.fill();
+    c.textAlign = "right";
     c.font = detailFont;
     c.fillText(
       heading.detail,
-      end + gap,
+      x + width,
       inkCenter - inkCenterOffset(detailMetrics),
     );
   }

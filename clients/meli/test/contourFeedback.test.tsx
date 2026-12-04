@@ -172,6 +172,46 @@ it("keeps one collection heading above generated records across page turns", asy
   expect(ids).toEqual(rows.map((row) => row.name));
 });
 
+it("keeps authored record and status names intact while metrics and counts occupy subtitles", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const devices = [
+    { name: "North · Lab", temperature: 12, status: "Ready · verified" },
+    { name: "South", temperature: 18, status: "Ready · verified" },
+    { name: "West", temperature: 15, status: "Idle" },
+  ];
+  const scene = {
+    ...compose(contentOf(devices))!,
+    parts: [
+      { type: "metrics", fields: ["temperature"] },
+      { type: "status", fields: ["status"] },
+      { type: "records", fields: ["name", "status"] },
+    ],
+  };
+  const open = vi.fn();
+  render(<Result
+    request={async () => ({ default: scene })}
+    open={open}
+    place={{ type: "result", app: "fleet", tool: "devices", path: "root",
+      label: "Devices · test lab", schema: {}, data: devices }}
+    view={{ key: "device-results", heading: "" }}
+  />);
+  await waitFor(() => expect(rendered.deck!.sections!.some(section => section.noun === "Metrics")).toBe(true));
+  function items(noun: string) {
+    const section = rendered.deck!.sections!.find(section => section.noun === noun);
+    if (!section || !("choices" in section)) throw new Error("Missing result section " + noun);
+    return section.choices.items;
+  }
+  expect(rendered.heading).toBe("Devices · test lab");
+  expect(items("Metrics")[0]).toMatchObject({ title: "Temperature", detail: "12 – 18 · 3 values" });
+  expect(items("Status").map(({ title, detail }) => [title, detail])).toEqual([
+    ["Ready · verified", "Status · 2 records"], ["Idle", "Status · 1 record"],
+  ]);
+  const row = items("Records").find(row => row.title === "North · Lab")!;
+  expect(row.detail).toContain("Status · Ready · verified");
+  act(() => row.action!());
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ label: "North · Lab", data: devices[0] }));
+});
+
 it("queues feedback, preserves canceled and invalid edits, and saves one atomic revision on submit", async () => {
   vi.stubGlobal("crypto", webcrypto);
   const result = {

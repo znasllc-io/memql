@@ -75,12 +75,20 @@ html:has(.contour.night),
 }
 .contour .compose {
   caret-color: #567d66;
+  font-family: Inter, system-ui, sans-serif;
   font-size: 16px;
   user-select: text;
   touch-action: auto;
 }
 .contour .compose::selection {
   background: #a1ceba88;
+}
+.contour.night .compose {
+  color-scheme: dark;
+}
+.contour textarea.compose {
+  resize: none;
+  line-height: 20px;
 }
 .sr {
   position: absolute;
@@ -90,7 +98,6 @@ html:has(.contour.night),
   overflow: hidden;
   white-space: nowrap;
 }
-.native-dialog,
 .device-error {
   position: fixed;
   inset: auto 0 max(4rem, 10vh);
@@ -106,22 +113,15 @@ html:has(.contour.night),
   color: #292722;
   box-shadow: 0 12px 48px #29272227;
 }
-.native-dialog label,
-.native-dialog small {
-  display: block;
+.support-details {
+  margin-block: 0.75rem;
+  padding-inline-start: 1rem;
+  border-inline-start: 2px solid currentColor;
 }
-.native-dialog input,
-.native-dialog textarea,
-.native-dialog select {
-  box-sizing: border-box;
-  width: 100%;
-  margin: 0.75rem 0;
-  padding: 0.5rem;
+.support-details h2 {
+  font-size: 1.05em;
 }
-.native-dialog textarea {
-  min-height: 6rem;
-}
-.native-dialog button,
+.support-details button,
 .receipt-inline button {
   cursor: pointer;
 }

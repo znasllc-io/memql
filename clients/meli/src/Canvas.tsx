@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -124,7 +125,12 @@ export interface CanvasView {
   ask?: (text: string) => void;
   command?: {
     label: string;
-    purpose?: "filter";
+    purpose?: "filter" | "field";
+    context?: string;
+    initialValue?: string;
+    inputType?: "multiline" | "datetime-local";
+    required?: boolean;
+    options?: string[];
     placeholder?: string;
     id: number;
     busy: boolean;
@@ -360,7 +366,7 @@ function CanvasSurface({
     canvas = useRef<HTMLCanvasElement>(null),
     engine = useRef<ReturnType<typeof graphics> | null>(null),
     texture = useRef<HTMLCanvasElement | null>(null),
-    input = useRef<HTMLInputElement>(null);
+    input = useRef<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(null);
   const { w, h, dpr, zoomed } = useSize();
   const small = w < 720,
     margin = small ? 19 : Math.max(45, Math.min(90, w * 0.07));
@@ -523,13 +529,30 @@ function CanvasSurface({
     if (view.position) view.position.hiveRow = index;
     setOffset(index);
   }
-  const [annotation, setAnnotation] = useState("");
   const command = view.command,
+    field = command?.purpose === "field" ? command : undefined,
+    commandKey = command && JSON.stringify([view.key, command.id, command.purpose, command.label, command.context]),
     hasComposer = !!(view.ask || command);
+  const [entry, setEntry] = useState<{ key: string; value: string }>();
+  const annotation = entry && entry.key === commandKey ? entry.value : command?.initialValue ?? "";
+  const opener = useRef<{ key: string; label: string } | null>(null);
   useLayoutEffect(() => {
-    setAnnotation("");
-    if (command) input.current?.focus({ preventScroll: true });
-  }, [command?.id]);
+    setEntry(undefined);
+    if (command) {
+      const active = document.activeElement;
+      const label = active?.closest("button")?.getAttribute("aria-label");
+      if (field && label) opener.current = { key: view.key, label };
+      const node = input.current;
+      node?.focus({ preventScroll: true });
+      if (field && (node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement && node.type === "text")) node.select();
+    } else if (opener.current) {
+      const prior = opener.current;
+      opener.current = null;
+      if (prior.key === view.key)
+        Array.from(surface.current?.querySelectorAll("button") ?? [])
+          .find(button => button.getAttribute("aria-label") === prior.label)?.focus({ preventScroll: true });
+    }
+  }, [commandKey]);
   const inlineViewport = useRef<HTMLDivElement>(null);
   const [inlineHeights, setInlineHeights] = useState<
     ReadonlyMap<string, number>
@@ -773,8 +796,9 @@ function CanvasSurface({
   const boxW = Math.min(w - margin * 2, 620),
     boxX = (w - boxW) / 2,
     boxY = h - 62;
+  const chipLabel = field?.context ?? command?.label ?? "";
   const chipW = command
-    ? Math.min(boxW * 0.42, Math.max(63, command.label.length * 8 + 23))
+    ? Math.min(boxW * 0.42, Math.max(63, chipLabel.length * 8 + 23))
     : 0;
   const askRect = {
     x: command ? boxX + chipW + 18 : boxX + 50,
@@ -794,7 +818,7 @@ function CanvasSurface({
     if (command) {
       if (!command.busy) {
         submittedCommand.current = true;
-        command.submit(annotation.trim());
+        command.submit(field ? annotation : annotation.trim());
       }
       return;
     }
@@ -2158,7 +2182,7 @@ function CanvasSurface({
         const blueFill = night ? "#233c64" : "#e3edff",
           blueInk = night ? "#c6dcff" : "#154c9a";
         pill(boxX + 7, boxY + 7, chipW, 31, blueFill);
-        text(command.label, boxX + 18, boxY + 22, 13, blueInk, 660, chipW - 15);
+        text(chipLabel, boxX + 18, boxY + 22, 13, blueInk, 660, chipW - 15);
         hit(
           {
             label: "Cancel " + command.label + " command",
@@ -2183,7 +2207,7 @@ function CanvasSurface({
       if ((!command || command.purpose === "filter") && view.voice)
         icon({ ...view.voice, glyph: "mic" }, boxX + boxW - 90, boxY + 2);
       const a = {
-        label: command
+        label: field ? "Set value for " + chipLabel : command
           ? command.purpose === "filter"
             ? "Apply " + command.label + " filter"
             : "Submit " + command.label + " feedback"
@@ -2509,6 +2533,39 @@ function CanvasSurface({
       )}
     </button>
   );
+  type Editor = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  const composerProps = {
+    ref: (node: Editor | null) => { input.current = node; },
+    autoFocus: view.focusComposer && !view.position?.composerFocused,
+    className: "compose",
+    "data-command": command?.label,
+    "aria-label": field ? chipLabel + " value" : command
+      ? command.label + (command.purpose === "filter" ? " filter value" : " feedback note")
+      : "Ask the agent",
+    "aria-required": field?.required,
+    placeholder: command?.placeholder ?? (field ? "Enter value…" : command?.purpose === "filter" ? "Enter value…" : command ? "Add a note…" : undefined),
+    autoComplete: "off",
+    style: { ...rectStyle(askRect), ...(command ? { color: night ? "#f0ece7" : "#272322" } : {}) },
+    value: command ? annotation : draft,
+    onFocus: () => {
+      focus("");
+      if (view.focusComposer && view.position) view.position.composerFocused = true;
+    },
+    onChange: (event: ChangeEvent<Editor>) => {
+      if (commandKey) setEntry({ key: commandKey, value: event.target.value });
+      else write(event.target.value);
+    },
+    onKeyDown: (event: ReactKeyboardEvent<Editor>) => {
+      if (command && event.key === "Escape") {
+        event.preventDefault();
+        if (!command.busy) command.cancel();
+      } else if (event.key === "Enter" && !event.nativeEvent.isComposing &&
+          !(field?.inputType === "multiline" && event.shiftKey) && !field?.options) {
+        event.preventDefault();
+        send();
+      }
+    },
+  };
   return (
     <div
       ref={surface}
@@ -2732,54 +2789,17 @@ function CanvasSurface({
                 : undefined))}
             </div>
           ) : renderHit(section.hits[0]!, i))}
-          {hasComposer && (
-            <input
-              ref={input}
-              autoFocus={view.focusComposer && !view.position?.composerFocused}
-              className="compose"
-              data-command={command ? command.label : undefined}
-              onFocus={() => {
-                focus("");
-                if (view.focusComposer && view.position) view.position.composerFocused = true;
-              }}
-              aria-label={
-                command
-                  ? command.purpose === "filter"
-                    ? command.label + " filter value"
-                    : command.label + " feedback note"
-                  : "Ask the agent"
-              }
-              placeholder={
-                command
-                  ? command.purpose === "filter"
-                    ? command.placeholder ?? "Enter value…"
-                    : "Add a note…"
-                  : undefined
-              }
-              readOnly={command?.busy}
-              maxLength={command ? 1000 : undefined}
-              autoComplete="off"
-              style={{
-                ...rectStyle(askRect),
-                ...(command ? { color: night ? "#f0ece7" : "#272322" } : {}),
-              }}
-              value={command ? annotation : draft}
-              onChange={(e) =>
-                command ? setAnnotation(e.target.value) : write(e.target.value)
-              }
-              onKeyDown={(e) => {
-                if (command && e.key === "Escape") {
-                  e.preventDefault();
-                  if (!command.busy) command.cancel();
-                  return;
-                }
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-            />
-          )}
+          {hasComposer && (field?.options ? (
+            <select {...composerProps} disabled={field.busy}>
+              <option value="">{field.placeholder ?? "Choose…"}</option>
+              {field.options.filter(Boolean).map(value => <option value={value} key={value}>{value}</option>)}
+            </select>
+          ) : field?.inputType === "multiline" ? (
+            <textarea {...composerProps} rows={2} readOnly={command?.busy} />
+          ) : (
+            <input {...composerProps} type={field?.inputType ?? "text"} readOnly={command?.busy}
+              maxLength={command && !field ? 1000 : undefined} />
+          ))}
         </>
       )}
       {failure && (

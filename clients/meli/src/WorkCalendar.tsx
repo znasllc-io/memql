@@ -1,6 +1,7 @@
 import { problem, type MeliMessage, InputHint } from "./problems";
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
+import { fieldSubtitle } from "./GeneratedUtility";
 import {
   dayKey,
   localDay,
@@ -433,6 +434,7 @@ export function ScheduleWork({
     return editor;
   });
   const [edit, field] = useState<Field | null>(null);
+  const commandId = useRef(0);
   const [, redraw] = useReducer((v: number) => v + 1, 0);
   useEffect(() => {
     editor.notify = redraw;
@@ -441,12 +443,8 @@ export function ScheduleWork({
     };
   }, [editor]);
   const { draft, sending, error } = editor;
-  function set(value: Record<Field, string>) {
-    editor.draft = value;
-    redraw();
-  }
   async function save() {
-    if (editor.sending) return;
+    if (editor.sending || edit) return;
     editor.error = "";
     try {
       const name = draft.name.trim();
@@ -482,70 +480,48 @@ export function ScheduleWork({
     }
   }
   return (
-    <>
-      <Canvas
-        view={{
-          ...view,
-          heading: "Schedule work",
-          trail: "Calendar",
-          subtitle: "Add a commitment to your calendar.",
-          entries: (Object.keys(labels) as Field[]).map((k) => ({
-            title: labels[k],
-            detail: draft[k]
-              ? k === "start" || k === "end"
-                ? new Date(draft[k]).toLocaleString()
-                : draft[k]
-              : k === "name"
-                ? "Enter a title"
-                : "Optional",
-            action: sending ? undefined : () => field(k),
-          })),
-          actions: [
-            {
-              label: "Save to calendar",
-              disabled: sending,
-              invoke: () => void save(),
-            },
-          ],
-          message: error || view.message,
-          ask: undefined,
-          voice: undefined,
-        }}
-      />
-      {edit && (
-        <dialog open className="native-dialog" aria-label={labels[edit]}>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              field(null);
-            }}
-          >
-            <label>
-              {labels[edit]}
-              {edit === "notes" ? (
-                <textarea
-                  autoFocus
-                  value={draft.notes}
-                  onChange={(e) => set({ ...draft, notes: e.target.value })}
-                />
-              ) : (
-                <input
-                  autoFocus
-                  required={edit === "name" || edit === "start"}
-                  type={
-                    edit === "start" || edit === "end"
-                      ? "datetime-local"
-                      : "text"
-                  }
-                  value={draft[edit]}
-                  onChange={(e) => set({ ...draft, [edit]: e.target.value })}
-                />
-              )}
-            </label>
-            <button>Done</button>
-          </form>
-        </dialog>
-      )}
-    </>
+    <Canvas
+      view={{
+        ...view,
+        heading: "Schedule work",
+        trail: "Calendar",
+        subtitle: "Add a commitment to your calendar.",
+        entries: (Object.keys(labels) as Field[]).map((k) => ({
+          title: labels[k],
+          detail: fieldSubtitle(draft[k] && (k === "start" || k === "end")
+            ? new Date(draft[k]).toLocaleString() : draft[k], k === "name" || k === "start"),
+          action: sending ? undefined : () => { ++commandId.current; field(k); },
+        })),
+        actions: [
+          {
+            label: "Save to calendar",
+            disabled: sending || !!edit,
+            invoke: () => void save(),
+          },
+        ],
+        command: edit ? {
+          id: commandId.current, label: "Set value", purpose: "field", context: labels[edit],
+          initialValue: draft[edit], required: edit === "name" || edit === "start",
+          inputType: edit === "notes" ? "multiline" : edit === "start" || edit === "end" ? "datetime-local" : undefined,
+          placeholder: edit === "name" ? "Enter a work title…" : undefined,
+          busy: sending,
+          cancel: () => field(null),
+          submit: (value) => {
+            if (editor.sending) return;
+            if ((edit === "name" || edit === "start") && !value.trim()) {
+              editor.error = edit === "name" ? "Enter a work title." : "Choose a start time.";
+              redraw();
+              return;
+            }
+            editor.error = "";
+            editor.draft = { ...editor.draft, [edit]: value };
+            field(null);
+          },
+        } : undefined,
+        message: error || view.message,
+        ask: undefined,
+        voice: undefined,
+      }}
+    />
   );
 }

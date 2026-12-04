@@ -53,7 +53,7 @@ const operationSchema = {
     properties: {
       name: { type: "string" },
       description: { type: "string" },
-      category: { type: "string", enum: ["Read from cluster", "Plan with agent"] },
+      category: { type: "string", enum: ["Read from cluster", "Make changes", "Plan with agent"] },
     },
   },
 };
@@ -149,7 +149,7 @@ export function Settings({
   const authorityKey = JSON.stringify([
     accessKey,
     items.map((item) => item.id),
-    tools.map((tool) => [tool.name, tool.kind, tool.subject, tool.collection, operationLabel(tool), tool.description]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    tools.map((tool) => [tool.name, tool.kind, tool.subject, tool.collection, tool.directAction, operationLabel(tool), tool.description]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   ]);
   const pagination = search.pagination;
   return (

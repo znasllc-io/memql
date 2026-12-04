@@ -35,10 +35,10 @@ export function operationLabel(tool: Tool) {
   return tool.label ?? title(tool.name);
 }
 
-// Meli plans all writes through the harness. A name in the catalog describes
-// the task; the detail tells the operator whether opening it leads to a plan.
+// Only a declared direct mutation exposes its own submit action. Other writes use the harness.
 export function operationMode(tool: Tool) {
-  return tool.kind === "query" ? "Read from cluster" : "Plan with agent";
+  if (tool.kind === "query") return "Read from cluster";
+  return tool.directAction ? "Make changes" : "Plan with agent";
 }
 
 // UTCP descriptions may contain whole DSL authoring notes. Keep the leading
@@ -67,7 +67,7 @@ function topics(tools: Tool[]) {
         : tool.kind === "query"
           ? "Explore records"
           : tool.kind === "mutation"
-            ? "Plan changes"
+            ? (tool.directAction ? "Make changes" : "Plan changes")
             : "Run work";
     const entries = groups.get(subject) ?? [];
     entries.push(tool);

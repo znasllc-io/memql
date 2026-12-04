@@ -58,7 +58,7 @@ function sections(
       if (!graph) continue;
       sections.push({
         noun: graph.field
-          ? "Relationships · " + title(graph.field)
+          ? "Relationships by " + title(graph.field)
           : "Relationships",
         diagram: {
           origin: graph.label || place.label,
@@ -163,7 +163,8 @@ function sections(
               : min + " – " + max + " · " + count + " values";
           items.push({
             id: k,
-            title: title(k) + " · " + detail,
+            title: title(k),
+            detail,
             action: () =>
               drill(title(k), { minimum: min, maximum: max, count }, k),
           });
@@ -196,8 +197,8 @@ function sections(
         for (const [name, matches] of byStatus)
           items.push({
             id: k + "/" + name,
-            title: title(k) + " · " + name,
-            detail: String(matches.length),
+            title: name,
+            detail: title(k) + " · " + matches.length + (matches.length === 1 ? " record" : " records"),
             action: () => drill(name, matches, k),
           });
       }

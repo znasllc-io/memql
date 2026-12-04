@@ -498,3 +498,37 @@ it("uses one tab stop and keyboard selection within a segmented setting, leaving
   expect(workspace).toHaveBeenCalledOnce();
   expect(checked().getAttribute("aria-label")).toBe("Light");
 });
+
+it("edits a field in the composer with its existing value selected, restoring focus after apply or Escape", () => {
+  const submit = vi.fn();
+  function Editor() {
+    const [editing, edit] = useState(false);
+    return <Canvas view={{
+      key: "form", heading: "Edit connection", ask: vi.fn(), draftSeed: "original ask",
+      actions: [{ label: "Edit Connection ID", invoke: () => edit(true) }],
+      command: editing ? { purpose: "field", context: "Connection ID", label: "Set value", initialValue: "existing",
+        id: 1, required: true, busy: false, submit: value => { submit(value); edit(false); }, cancel: () => edit(false) } : undefined,
+    }} />;
+  }
+  render(<Editor />);
+  const begin = () => {
+    const trigger = screen.getByRole("button", { name: "Edit Connection ID" });
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    const input = screen.getByRole("textbox", { name: "Connection ID value" }) as HTMLInputElement;
+    expect(input).toBe(document.activeElement);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8]);
+    expect(input.getAttribute("aria-required")).toBe("true");
+    return input;
+  };
+  const draft = begin();
+  fireEvent.change(draft, { target: { value: "discard" } });
+  fireEvent.keyDown(draft, { key: "Escape" });
+  expect(submit).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit Connection ID" }));
+  const input = begin();
+  fireEvent.change(input, { target: { value: "  keep this  " } });
+  fireEvent.click(screen.getByRole("button", { name: "Set value for Connection ID" }));
+  expect(submit).toHaveBeenCalledExactlyOnceWith("  keep this  ");
+  expect((screen.getByRole("textbox", { name: "Ask the agent" }) as HTMLInputElement).value).toBe("original ask");
+});

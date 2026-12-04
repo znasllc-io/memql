@@ -1,9 +1,7 @@
 import {
   act,
   cleanup,
-  fireEvent,
   render,
-  screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -375,10 +373,16 @@ describe("Meli work calendar", () => {
     );
     expect(read).not.toHaveBeenCalled();
     act(() => surface.entries!.find((e) => e.title === "Notes")!.action!());
-    fireEvent.change(screen.getByLabelText("Notes", { selector: "textarea" }), {
-      target: { value: "Review only the failed test" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(surface.command).toMatchObject({ purpose: "field", context: "Notes", initialValue: "Original notes", inputType: "multiline" });
+    expect(action("Save to calendar").disabled).toBe(true);
+    act(() => surface.command!.cancel());
+    expect(surface.entries!.find(e => e.title === "Notes")?.detail).toBe("Original notes");
+    act(() => surface.entries!.find(e => e.title === "Starts")!.action!());
+    expect(surface.command).toMatchObject({ context: "Starts", inputType: "datetime-local", required: true });
+    act(() => surface.command!.cancel());
+    act(() => surface.entries!.find(e => e.title === "Notes")!.action!());
+    act(() => surface.command!.submit("Review only the failed test"));
+    expect(read).not.toHaveBeenCalled();
     await act(async () => action("Save to calendar").invoke());
     await waitFor(() =>
       expect(surface.message).toMatchObject({
@@ -440,10 +444,8 @@ describe("Meli work calendar", () => {
     act(() =>
       surface.entries!.find((e) => e.title === "Work title")!.action!(),
     );
-    fireEvent.change(screen.getByRole("textbox", { name: "Work title" }), {
-      target: { value: "Release review" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(surface.command).toMatchObject({ purpose: "field", context: "Work title", required: true });
+    act(() => surface.command!.submit("Release review"));
     act(() => action("Save to calendar").invoke());
     ui.unmount();
     trail.at(0);
@@ -457,7 +459,7 @@ describe("Meli work calendar", () => {
       message: expect.stringContaining("Check the calendar"),
     });
     expect(surface.entries!.find((e) => e.title === "Work title")?.detail).toBe(
-      "Release review",
+      "Release review · Required",
     );
     act(() => action("Save to calendar").invoke());
     expect(read.mock.calls[0]).toEqual(read.mock.calls[1]);

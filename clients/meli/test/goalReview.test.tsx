@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { GoalPlanReview } from "../src/runtime/Review";
+import { ErrorNotice } from "../src/ErrorDetails";
+import { MeliFailure } from "../src/problems";
 import { approvalFromRow } from "../src/runtime/client";
 
 const fixture = vi.hoisted(() => ({
@@ -18,6 +20,24 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it("expands support details inline and returns keyboard focus when dismissed", () => {
+  render(<ErrorNotice value={new MeliFailure("The review could not finish.", { errorId: "ERR-12ab34" })} />);
+  const trigger = screen.getByRole("button", { name: "Error details" });
+  fireEvent.click(trigger);
+  const details = screen.getByRole("region", { name: "Error details" });
+  expect(document.activeElement).toBe(details);
+  expect(details.id).toBe(trigger.getAttribute("aria-controls"));
+  expect(details.textContent).toContain("ERR-12ab34");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.keyDown(details, { key: "Escape" });
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("region", { name: "Error details" })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
 });
 
 it("discloses destructive targets, requires first-use consent and submits the bound assertion proof to the existing approval", async () => {
@@ -109,7 +129,9 @@ it("discloses destructive targets, requires first-use consent and submits the bo
     name: "Approve with passkey",
   });
   expect((approve as HTMLButtonElement).disabled).toBe(true);
-  expect(screen.getByText("delete · staging copy")).toBeTruthy();
+  expect(screen.getByText("delete").tagName).toBe("STRONG");
+  expect(screen.getByText("Target · staging copy").tagName).toBe("P");
+  expect(screen.getByText("Destructive change")).toBeTruthy();
   fireEvent.click(approve);
   expect(calls).toEqual(["review"]);
   fireEvent.click(screen.getByRole("checkbox"));

@@ -354,34 +354,29 @@ function Review({
                   </strong>
                   {step.effects?.length ? (
                     <ul>
-                      {step.effects.map((effect, n) => (
-                        <li key={n}>
-                          {effect.destructive && (
-                            <strong className="meli-plan-destructive">
-                              Destructive change ·{" "}
-                            </strong>
-                          )}
-                          {agentOperation(effect) ? (
-                            <details>
-                              <summary>Agent operation</summary>
-                              <p>
-                                {effect.operation} · {effect.target}
-                              </p>
-                              <p>{effect.description}</p>
-                            </details>
-                          ) : (
-                            <>
-                              <span>
-                                {effect.operation} · {effect.target}
-                              </span>
-                              <p>{effect.description}</p>
-                            </>
-                          )}
-                          {effect.computerPermission && (
-                            <MachineScope scope={effect.computerPermission} />
-                          )}
-                        </li>
-                      ))}
+                      {step.effects.map((effect, n) => {
+                        const information = <>
+                          <strong>{effect.operation}</strong>
+                          <p>Target · {effect.target}</p>
+                          <p>{effect.description}</p>
+                        </>;
+                        return (
+                          <li key={n}>
+                            {effect.destructive && (
+                              <p className="meli-plan-destructive"><strong>Destructive change</strong></p>
+                            )}
+                            {agentOperation(effect) ? (
+                              <details>
+                                <summary>Agent operation</summary>
+                                {information}
+                              </details>
+                            ) : information}
+                            {effect.computerPermission && (
+                              <MachineScope scope={effect.computerPermission} />
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   ) : (
                     <p>
