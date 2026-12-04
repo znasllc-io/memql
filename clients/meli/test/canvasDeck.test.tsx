@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { flushSync } from "react-dom";
 import {
   act,
   cleanup,
@@ -484,6 +485,47 @@ it.each(["keyboard", "pointer"])(
     expect(current().matches(":focus-visible")).toBe(false);
   },
 );
+
+it("delivers a pointer submission before dismissing the open feedback drawer", () => {
+  const submit = vi.fn();
+  render(<Canvas view={{
+    key: "settings", heading: "Settings", ask: vi.fn(),
+    feedbackActions: [{label: "Regenerate visual", invoke: vi.fn()}],
+    command: {label: "Regenerate", id: 1, busy: false, cancel: vi.fn(), submit},
+    deck: {...makeDeck(1), noun: "Settings", start: 0, selectStart: vi.fn()},
+  }}/>);
+  fireEvent.click(card("Layout feedback options"));
+  expect(card("Regenerate visual")).toBeTruthy();
+  fireEvent.change(screen.getByRole("textbox", {name: "Regenerate feedback note"}), {target: {value: "Try a different layout"}});
+  const send = card("Submit Regenerate feedback");
+  // A native click can commit updates between React's capture and bubble listeners.
+  send.addEventListener("click", () => flushSync(() => {}), {once: true});
+  fireEvent.click(send, {detail: 1});
+  expect(submit).toHaveBeenCalledExactlyOnceWith("Try a different layout");
+  expect(screen.queryByRole("button", {name: "Regenerate visual"})).toBeNull();
+});
+
+it("retains the same conversation revision when the eligibility check finishes and its controls appear", () => {
+  const proposal = (checking: boolean): CanvasView => ({
+    key: "settings", heading: "Settings", ask: vi.fn(),
+    deck: {
+      ...makeDeck(0), noun: "Settings", sourceKey: "first-proposal", start: 0, selectStart: vi.fn(),
+      conversation: {request: "Use a grid.", reply: ""},
+      notice: checking ? "Checking layout request…" : undefined,
+      controls: checking ? [] : [
+        {label: "Cancel", invoke: vi.fn()}, {label: "Generate layout", invoke: vi.fn()},
+      ],
+    },
+  });
+  const {rerender} = render(<Canvas view={proposal(true)}/>);
+  const waiting = frame();
+  rerender(<Canvas view={proposal(false)}/>);
+  const ready = frame();
+  expect(ready.revision).toBe(waiting.revision);
+  expect(ready.box.y).toBeLessThan(waiting.box.y);
+  expect(ready.box.h).not.toBe(waiting.box.h);
+  expect(card("Generate layout")).toBeTruthy();
+});
 
 it("uses one tab stop and keyboard selection within a segmented setting, leaving its workspace action independent", () => {
   vi.stubGlobal("innerWidth", 320);

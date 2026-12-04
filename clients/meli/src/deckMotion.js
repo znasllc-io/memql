@@ -4,6 +4,7 @@ export const deckCompositor = `
 uniform sampler2D oldPage;
 uniform vec4 deckBox;
 uniform vec4 oldBox;
+uniform float oldCanvasHeight;
 uniform float deckPhase;
 uniform float deckDirection;
 uniform vec4 railGeometry; // x, y, step, visible stops on each side
@@ -26,7 +27,7 @@ vec4 pageIndicator(vec2 point, vec4 beneath) {
   float combined = alpha + beneath.a * (1. - alpha);
   return vec4((railInk * alpha + beneath.rgb * beneath.a * (1. - alpha)) / max(combined, .0001), combined);
 }
-vec4 sheet(sampler2D atlas, vec2 point, float offset, vec4 sourceBox) {
+vec4 sheet(sampler2D atlas, vec2 point, float offset, vec4 sourceBox, float sourceHeight) {
   vec2 halfSize = deckBox.zw * .5;
   vec2 local = (point - deckBox.xy - halfSize -
     vec2(0., offset * min(65., deckBox.w * .28))) / halfSize;
@@ -39,20 +40,26 @@ vec4 sheet(sampler2D atlas, vec2 point, float offset, vec4 sourceBox) {
   vec2 samplePoint = deckBox.xy + halfSize * (1. + local);
   if (any(lessThan(samplePoint,sourceBox.xy)) ||
       any(greaterThanEqual(samplePoint,sourceBox.xy + sourceBox.zw))) return vec4(0.);
-  return texture(atlas, samplePoint / canvasSize);
+  return texture(atlas, samplePoint / vec2(canvasSize.x, sourceHeight));
 }
 vec4 turnPage(vec2 point) {
   float leave = smoothstep(0., .76, deckPhase);
   float enter = 1. - smoothstep(.19, 1., deckPhase);
-  vec4 before = sheet(oldPage, point, -deckDirection * leave, oldBox);
-  vec4 after = sheet(tex, point, deckDirection * enter, deckBox);
+  vec4 before = sheet(oldPage, point, -deckDirection * leave, oldBox, oldCanvasHeight);
+  vec4 after = sheet(tex, point, deckDirection * enter, deckBox, canvasSize.y);
   float a = before.a * (1. - smoothstep(.01, .65, deckPhase));
   float b = after.a * smoothstep(.21, .97, deckPhase);
   return vec4((before.rgb * a + after.rgb * b) / max(a + b, .0001), min(1., a + b));
 }`;
 
 export const deckDuration = 320;
-export function sameDeck(a, b) {
+export function sameDeck(a, b, inFlight = false) {
+  // A fresh assessment can add its action row during the roll. Keep the
+  // original sheet and clock while the same destination changes height.
+  const pending = a?.trail?.turn, current = b?.trail?.turn;
+  const sameArrival = inFlight && !!pending && current?.allowLayoutChange &&
+    pending.serial === current.serial && pending.from === current.from &&
+    current.to === b.trail.group && pending.to === current.to && a.page === b.page;
   return (
     !!a &&
     !!b &&
@@ -62,9 +69,8 @@ export function sameDeck(a, b) {
     a.trail?.group === b.trail?.group &&
     a.trail?.fit === b.trail?.fit &&
     a.box.x === b.box.x &&
-    a.box.y === b.box.y &&
     a.box.w === b.box.w &&
-    a.box.h === b.box.h
+    ((a.box.y === b.box.y && a.box.h === b.box.h) || sameArrival)
   );
 }
 

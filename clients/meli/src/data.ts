@@ -30,6 +30,8 @@ export function api(source: CredentialSource) {
         redirect: "error",
         headers: {
           Accept: "application/json",
+          ...(/^\/meli\/scenes\/[a-f0-9]{64}\/(?:preview|session-layouts)(?:\?|$)/.test(path)
+            ? { "Meli-Layout-Reply": "generated" } : {}),
           ...(bearer ? { Authorization: "Bearer " + bearer } : {}),
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },

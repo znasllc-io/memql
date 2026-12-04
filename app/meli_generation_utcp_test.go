@@ -39,7 +39,7 @@ func settingsGenerationRequest() meliGenerationRequest {
 }
 
 func settingsLayoutAnswer() meliLayoutAnswer {
-	return meliLayoutAnswer{Status: "apply", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
+	return meliLayoutAnswer{Status: "apply", Reply: "I gave each settings group more space so the choices are easier to scan.", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
 }
 
 func TestMeliLayoutProviderPins(t *testing.T) {
@@ -83,18 +83,24 @@ func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return meliLayoutFromAnswer(q, string(b), prefs)
+		layout, reason, err := meliLayoutFromAnswer(q, string(b), prefs)
+		return layout.Scene, reason, err
 	}
 	scene, reason, err := parse(settingsLayoutAnswer(), nil)
 	if err != nil || reason != "" || scene.Kind != q.Scene.Kind || scene.Accent != "fern" || scene.Parts[0].Type != "summary" {
 		t.Fatalf("valid redesign: %+v %q %v", scene, reason, err)
 	}
 	for label, edit := range map[string]func(*meliLayoutAnswer){
-		"unknown field":        func(d *meliLayoutAnswer) { d.FieldOrder = []string{"arbitrary"} },
-		"misapplied metric":    func(d *meliLayoutAnswer) { d.Parts[0].Type = "metrics" },
-		"moved fitted actions": func(d *meliLayoutAnswer) { d.ActionPlacement = "above" },
-		"made up group":        func(d *meliLayoutAnswer) { d.GroupBy = "name" },
-		"grid dividers":        func(d *meliLayoutAnswer) { d.RowDividers = "line" },
+		"unknown field":           func(d *meliLayoutAnswer) { d.FieldOrder = []string{"arbitrary"} },
+		"misapplied metric":       func(d *meliLayoutAnswer) { d.Parts[0].Type = "metrics" },
+		"moved fitted actions":    func(d *meliLayoutAnswer) { d.ActionPlacement = "above" },
+		"made up group":           func(d *meliLayoutAnswer) { d.GroupBy = "name" },
+		"missing reply":           func(d *meliLayoutAnswer) { d.Reply = "" },
+		"oversized reply":         func(d *meliLayoutAnswer) { d.Reply = strings.Repeat("a", 241) },
+		"markup in reply":         func(d *meliLayoutAnswer) { d.Reply = "<link>view</link>" },
+		"format control in reply": func(d *meliLayoutAnswer) { d.Reply = "more spacing\u202e" },
+		"link in reply":           func(d *meliLayoutAnswer) { d.Reply = "See https://example.test" },
+		"grid dividers":           func(d *meliLayoutAnswer) { d.RowDividers = "line" },
 	} {
 		t.Run(label, func(t *testing.T) {
 			d := settingsLayoutAnswer()
@@ -135,7 +141,7 @@ func TestMeliLayoutSegmentedApplicability(t *testing.T) {
 	d.Parts[0].Type = "segmented"
 	raw, _ := json.Marshal(d)
 	scene, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
-	if err != nil || reason != "" || !scene.valid() {
+	if err != nil || reason != "" || !scene.Scene.valid() {
 		t.Fatalf("segmented Settings layout: %v %q", err, reason)
 	}
 	q.Context.Segmented = false
@@ -339,10 +345,8 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	q.Confirmed = true
 	q.Instruction = "    "
 	first := post("/regenerate", q, 200)
-	var result struct {
-		Scene contourScene `json:"scene"`
-	}
-	if err := json.Unmarshal(first, &result); err != nil || len(result.Scene.Parts) != 1 || result.Scene.Parts[0].Type != "summary" {
+	var result meliGeneratedLayout
+	if err := json.Unmarshal(first, &result); err != nil || len(result.Scene.Parts) != 1 || result.Scene.Parts[0].Type != "summary" || result.Reply != p.answer.Reply {
 		t.Fatalf("wrong result: %s", first)
 	}
 	if p.prompt.Instruction != defaultMeliLayoutInstruction {
@@ -362,20 +366,25 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	next.RequestID = "4644c393-57fa-496b-9b1f-679ef7f81bc8"
 	next.Instruction = "Could I see a different view?"
 	p.answer.Parts[0].Type = "segmented"
+	p.answer.Reply = "I placed the choices side by side so you can switch between them."
 	second := post("/regenerate", next, 200)
 	if p.prompt.Instruction != next.Instruction || len(p.prompt.Recent) != 1 ||
 		!slices.Equal(p.prompt.Recent[0].Sections, []string{"records"}) ||
 		!slices.Equal(p.prompt.Untried, []string{"segmented"}) || p.calls != 2 {
 		t.Fatalf("ordinary request lost the previous list or an untried control: %+v", p.prompt)
 	}
-	if err := json.Unmarshal(second, &result); err != nil || result.Scene.Parts[0].Type != "segmented" {
+	if err := json.Unmarshal(second, &result); err != nil || result.Scene.Parts[0].Type != "segmented" || result.Reply != p.answer.Reply {
 		t.Fatalf("wrong second layout: %s", second)
 	}
 	next.Scene = result.Scene
 	next.RequestID = "87f25b1e-6382-47f1-8429-2e13f5bcc1a8"
 	next.Instruction = "Please bring back the grid"
 	p.answer = settingsLayoutAnswer()
-	post("/regenerate", next, 200)
+	p.answer.Reply = "I brought back the grid you requested."
+	require.NoError(t, json.Unmarshal(post("/regenerate", next, 200), &result))
+	require.Equal(t, p.answer.Reply, result.Reply)
+	// Two instructions can produce the same scene. Their words stay on their own receipts.
+	require.Equal(t, first, post("/regenerate", q, 200))
 	if p.calls != 3 || len(p.prompt.Recent) != 2 || len(p.prompt.Untried) != 0 {
 		t.Fatalf("explicit return to an earlier design: calls=%d, prompt=%+v", p.calls, p.prompt)
 	}

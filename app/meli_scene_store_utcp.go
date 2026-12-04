@@ -88,14 +88,14 @@ type contourQuery interface {
 // Replaying a browser retry is free, including while Fleet is unavailable.
 // Bind the UUID to the account, data shape and exact request before replaying.
 // Inactive claims eventually report failure, never automatic re-dispatch.
-func lookupContourGeneration(ctx context.Context, db contourQuery, owner, scope, shape, requestID, inputHash string) (*contourScene, error) {
+func lookupContourGeneration(ctx context.Context, db contourQuery, owner, scope, shape, requestID, inputHash string) (*meliGeneratedLayout, error) {
 	var matches, expired bool
-	var state string
+	var state, reply string
 	var result []byte
 	err := db.QueryRowContext(ctx, `SELECT account_scope=$3 AND schema_hash=$4 AND input_hash=$5,state,result,
-  started_at<clock_timestamp()-interval '15 minutes'
+  started_at<clock_timestamp()-interval '15 minutes',COALESCE(generated_reply,'')
   FROM memql_meli_scene_generations WHERE owner_id=$1 AND request_id=$2
-  AND started_at>=((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-2)::timestamp AT TIME ZONE 'UTC'`, owner, requestID, scope, shape, inputHash).Scan(&matches, &state, &result, &expired)
+  AND started_at>=((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-2)::timestamp AT TIME ZONE 'UTC'`, owner, requestID, scope, shape, inputHash).Scan(&matches, &state, &result, &expired, &reply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -111,7 +111,7 @@ func lookupContourGeneration(ctx context.Context, db contourQuery, owner, scope,
 		if err = json.Unmarshal(result, &scene); err != nil {
 			return nil, err
 		}
-		return &scene, nil
+		return &meliGeneratedLayout{Scene: scene, Reply: reply}, nil
 	case "pending":
 		if !expired {
 			return nil, errContourGenerationPending
@@ -120,7 +120,7 @@ func lookupContourGeneration(ctx context.Context, db contourQuery, owner, scope,
 	return nil, errContourGenerationFailed
 }
 
-func claimContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string) (*contourScene, time.Time, error) {
+func claimContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string) (*meliGeneratedLayout, time.Time, error) {
 	return claimMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, false, nil)
 }
 
@@ -138,7 +138,7 @@ func availableMeliDefault(ctx context.Context, db contourQuery, owner, scope, sh
 	return &scene, err
 }
 
-func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, initial bool, stop *meliLayoutStop) (*contourScene, time.Time, error) {
+func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, initial bool, stop *meliLayoutStop) (*meliGeneratedLayout, time.Time, error) {
 	var reset time.Time
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -187,8 +187,12 @@ func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, reque
 		}
 	}
 	if initial {
-		if scene, err := availableMeliDefault(ctx, tx, owner, scope, shape); scene != nil || err != nil {
-			return scene, reset, err
+		scene, err := availableMeliDefault(ctx, tx, owner, scope, shape)
+		if err != nil {
+			return nil, reset, err
+		}
+		if scene != nil {
+			return &meliGeneratedLayout{Scene: *scene}, reset, nil
 		}
 		// Concurrent tabs can send different request IDs. Reserve at most one
 		// first design for a shape, even across different UTCP replicas.
@@ -222,11 +226,12 @@ func failContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape,
 	return err
 }
 func finishContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, current, output contourScene) error {
-	return finishMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, current, output, "", nil)
+	return finishMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, current, meliGeneratedLayout{Scene: output}, "", nil)
 }
 
-func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, current, output contourScene, initialWorkGoal string, stop *meliLayoutStop) error {
-	if !current.valid() || !output.valid() {
+func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, current contourScene, layout meliGeneratedLayout, initialWorkGoal string, stop *meliLayoutStop) error {
+	output := layout.Scene
+	if !current.valid() || !output.valid() || (layout.Reply != "" && !validMeliLayoutReply(layout.Reply)) {
 		return errors.New("invalid layout for generation")
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -240,7 +245,7 @@ func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requ
 	}
 	// The receipt and selected fallback are committed together. A retry can
 	// replay the exact result, and a failed write cannot displace a good scene.
-	result, err := tx.ExecContext(ctx, `UPDATE memql_meli_scene_generations SET state='complete',result=$6::jsonb WHERE `+contourClaimKey+` AND state='pending'`, owner, scope, shape, requestID, inputHash, string(raw))
+	result, err := tx.ExecContext(ctx, `UPDATE memql_meli_scene_generations SET state='complete',result=$6::jsonb,generated_reply=NULLIF($7,'') WHERE `+contourClaimKey+` AND state='pending'`, owner, scope, shape, requestID, inputHash, string(raw), layout.Reply)
 	if err != nil {
 		return err
 	}
@@ -298,10 +303,10 @@ func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requ
 	// Keep the stop and paid result atomic. Replaying the inference receipt
 	// then reopens the same stop even if the client lost the first response.
 	if stop != nil {
-		result, err = tx.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET result_hash=$1,request_hash=$2
+		result, err = tx.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET result_hash=$1,request_hash=$2,generated_reply=NULLIF($11,'')
 			WHERE owner_id=$3 AND account_scope=$4 AND schema_hash=$5 AND goal_id=$6 AND stop_id=$7 AND attempt_id=$8
 			AND group_key=$9 AND previous_hash=$10 AND result_hash IS NULL AND eligible AND NOT canceled`,
-			contourDigest(raw), inputHash, owner, scope, shape, stop.Goal, stop.ID, requestID, stop.Group, contourDigest(original))
+			contourDigest(raw), inputHash, owner, scope, shape, stop.Goal, stop.ID, requestID, stop.Group, contourDigest(original), layout.Reply)
 		if err != nil {
 			return err
 		}

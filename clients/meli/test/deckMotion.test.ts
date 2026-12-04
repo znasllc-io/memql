@@ -26,7 +26,7 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
     removeEventListener: vi.fn(),
   };
   vi.stubGlobal("matchMedia", () => media);
-  const phases: number[] = [],
+  const oldHeights: number[] = [], phases: number[] = [],
     directions: number[] = [],
     cursors: number[] = [];
   const uploads = vi.fn(),
@@ -47,6 +47,7 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
       if (key === "railPages") cursors.push(value);
     },
     uniform1f: (key: string, v: number) => {
+      if (key === "oldCanvasHeight") oldHeights.push(v);
       if (key === "deckPhase") phases.push(v);
       if (key === "deckDirection") directions.push(v);
     },
@@ -169,5 +170,42 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
   engine.draw(query, source);
   tick(565);
   expect(phases.at(-1)).toBe(-1);
+  // The first proposal briefly has no actions. Its fast preview adds the
+  // confirmation footer before the outgoing settings sheet is offscreen.
+  const settings = scoped("settings", 20);
+  settings.deck!.suspended = true;
+  settings.deck!.rail = undefined;
+  engine.draw(settings, source);
+  tick(600);
+  const proposal = scoped("proposal", 21);
+  proposal.deck!.rail!.active = 1;
+  proposal.deck!.trail!.turn = {
+    serial: 4, from: "settings", to: "proposal", allowLayoutChange: true, direction: "forward",
+  };
+  engine.draw(proposal, source);
+  tick(610);
+  const ready = { ...proposal, deck: { ...proposal.deck!, box: { ...proposal.deck!.box, h: 307 } } };
+  engine.draw(ready, source);
+  expect(engine.isDeckTurning()).toBe(true);
+  tick(626);
+  expect(phases.at(-1)).toBeCloseTo(16/320);
+  // Dismissing the software keyboard changes the viewport, header and footer
+  // geometry. Sample the source sheet in its original CSS pixel coordinates.
+  const expanded = { ...ready, height: 920, deck: { ...ready.deck, box: { ...ready.deck.box, y: 208, h: 501 } } };
+  engine.draw(expanded, source);
+  tick(770);
+  expect(oldHeights.at(-1)).toBe(settings.height);
+  expect(phases.at(-1)).toBeCloseTo(.5);
+  expect(cursors.at(-1)).toBeCloseTo(.5);
+  tick(940);
+  expect(phases.at(-1)).toBe(-1);
+
+  // Another message changes this same stop's height without creating a turn.
+  engine.draw(proposal, source);
+  tick(950);
+  engine.draw(ready, source);
+  tick(960);
+  expect(phases.at(-1)).toBe(-1);
+  expect(engine.isDeckTurning()).toBe(false);
   engine.dispose();
 });

@@ -148,9 +148,9 @@ func meliGenerationWait(w http.ResponseWriter, status int, code, message string,
 	}})
 }
 
-func writeMeliGeneratedScene(w http.ResponseWriter, scene *contourScene) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]*contourScene{"scene": scene})
+type meliGeneratedLayout struct {
+	Scene contourScene `json:"scene"`
+	Reply string       `json:"reply,omitempty"`
 }
 
 func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error, reset time.Time) {
@@ -271,11 +271,12 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 		return
 	}
 	ctx := auth.ContextWithAccess(r.Context(), ac)
-	reply := func(scene *contourScene) {
+	reply := func(layout *meliGeneratedLayout) {
 		if first {
 			a.writeContourSceneState(w, r, store.DB, owner, scope, shape, q.WorkGoalID)
 		} else {
-			writeMeliGeneratedScene(w, scene)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(layout)
 		}
 	}
 	if first {
@@ -285,7 +286,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 			return
 		}
 		if scene != nil {
-			reply(scene)
+			reply(&meliGeneratedLayout{Scene: *scene})
 			return
 		}
 	}
@@ -370,7 +371,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 		a.meliUnavailable(w, r, "The Fleet app couldn’t complete this layout request.", err)
 		return
 	}
-	scene, explanation, err := meliLayoutFromAnswer(q, answer, preferences)
+	layout, explanation, err := meliLayoutFromAnswer(q, answer, preferences)
 	if err != nil {
 		server.WriteSafeError(w, r, a.Logger, 502, "meli_layout_invalid", "The Fleet app returned a layout Meli couldn’t display. You can try again.", err)
 		return
@@ -383,7 +384,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	// the browser disconnected so a retry can retrieve the same revision.
 	commit, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelCommit()
-	err = finishMeliLayout(commit, store.DB, owner, scope, shape, q.RequestID, digest, q.Scene, scene, q.WorkGoalID, q.Directory)
+	err = finishMeliLayout(commit, store.DB, owner, scope, shape, q.RequestID, digest, q.Scene, layout, q.WorkGoalID, q.Directory)
 	if errors.Is(err, errContourRejected) {
 		meliGenerationProblem(w, 422, "That layout was previously disliked. Try another arrangement.")
 		return
@@ -396,5 +397,5 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	if first {
 		r = r.WithContext(commit)
 	}
-	reply(&scene)
+	reply(&layout)
 }

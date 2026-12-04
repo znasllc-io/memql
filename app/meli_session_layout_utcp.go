@@ -37,18 +37,30 @@ func (s meliLayoutSubmission) valid() bool {
 }
 
 type meliLayoutRevision struct {
-	SegmentID   string          `json:"segmentId,omitempty"`
-	ThreadID    string          `json:"threadId,omitempty"`
-	Superseded  bool            `json:"superseded,omitempty"`
-	Retryable   bool            `json:"retryable,omitempty"`
-	Confirmed   bool            `json:"confirmed,omitempty"`
-	Canceled    bool            `json:"canceled,omitempty"`
-	ID          string          `json:"id,omitempty"`
-	Previous    json.RawMessage `json:"previous,omitempty"`
-	Result      json.RawMessage `json:"result,omitempty"`
-	Instruction *string         `json:"instruction,omitempty"`
-	Eligible    *bool           `json:"eligible,omitempty"`
-	Reply       *string         `json:"reply,omitempty"`
+	generatedReply *string
+	SegmentID      string          `json:"segmentId,omitempty"`
+	ThreadID       string          `json:"threadId,omitempty"`
+	Superseded     bool            `json:"superseded,omitempty"`
+	Retryable      bool            `json:"retryable,omitempty"`
+	Confirmed      bool            `json:"confirmed,omitempty"`
+	Canceled       bool            `json:"canceled,omitempty"`
+	ID             string          `json:"id,omitempty"`
+	Previous       json.RawMessage `json:"previous,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
+	Instruction    *string         `json:"instruction,omitempty"`
+	Eligible       *bool           `json:"eligible,omitempty"`
+	Reply          *string         `json:"reply,omitempty"`
+}
+
+// Older clients require a nonempty eligibility acknowledgement. New clients
+// show an eligible exchange's Meli turn only when a confirmed generation wrote it.
+func (v *meliLayoutRevision) projectReply(r *http.Request) {
+	if v.generatedReply != nil {
+		v.Reply = v.generatedReply
+	} else if r.Header.Get("Meli-Layout-Reply") == "generated" && v.Eligible != nil && *v.Eligible {
+		empty := ""
+		v.Reply = &empty
+	}
 }
 
 // The short-lived receipt distinguishes a live reservation from an interrupted
@@ -86,7 +98,7 @@ func (a *App) meliSessionLayouts(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This directory session is unavailable", http.StatusForbidden)
 		return
 	}
-	rows, err := a.BunDB().DB.QueryContext(r.Context(), `SELECT s.stop_id,COALESCE(s.segment_id,s.stop_id),COALESCE(s.thread_id,s.stop_id),(s.next_stop_id IS NOT NULL AND s.result_hash IS NULL),p.descriptor,n.descriptor,s.instruction,s.eligible,s.reply,s.canceled,`+meliOutstandingLayoutAttempt+`
+	rows, err := a.BunDB().DB.QueryContext(r.Context(), `SELECT s.stop_id,COALESCE(s.segment_id,s.stop_id),COALESCE(s.thread_id,s.stop_id),(s.next_stop_id IS NOT NULL AND s.result_hash IS NULL),p.descriptor,n.descriptor,s.instruction,s.eligible,s.reply,s.generated_reply,s.canceled,`+meliOutstandingLayoutAttempt+`
  FROM memql_meli_session_layouts s
  JOIN memql_contour_scenes p ON (p.owner_id,p.account_scope,p.schema_hash,p.scene_hash)=(s.owner_id,s.account_scope,s.schema_hash,s.previous_hash)
  LEFT JOIN memql_contour_scenes n ON (n.owner_id,n.account_scope,n.schema_hash,n.scene_hash)=(s.owner_id,s.account_scope,s.schema_hash,s.result_hash)
@@ -102,11 +114,12 @@ func (a *App) meliSessionLayouts(w http.ResponseWriter, r *http.Request) {
 		var v meliLayoutRevision
 		var pending sql.NullBool
 		var result []byte
-		if err := rows.Scan(&v.ID, &v.SegmentID, &v.ThreadID, &v.Superseded, &v.Previous, &result, &v.Instruction, &v.Eligible, &v.Reply, &v.Canceled, &pending); err != nil {
+		if err := rows.Scan(&v.ID, &v.SegmentID, &v.ThreadID, &v.Superseded, &v.Previous, &result, &v.Instruction, &v.Eligible, &v.Reply, &v.generatedReply, &v.Canceled, &pending); err != nil {
 			a.meliUnavailable(w, r, "Could not read this layout history", err)
 			return
 		}
 		v.Result = result
+		v.projectReply(r)
 		v.setAttempt(pending)
 		revisions = append(revisions, v)
 	}
@@ -115,6 +128,7 @@ func (a *App) meliSessionLayouts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Vary", "Meli-Layout-Reply")
 	_ = json.NewEncoder(w).Encode(revisions)
 }
 
@@ -181,6 +195,8 @@ func (a *App) previewMeliLayout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	revision.projectReply(r)
+	w.Header().Add("Vary", "Meli-Layout-Reply")
 	_ = json.NewEncoder(w).Encode(revision)
 }
 
@@ -288,9 +304,9 @@ func storeMeliLayoutProposal(ctx context.Context, db *sql.DB, owner, scope, shap
 		WHERE (s.owner_id,s.account_scope,s.schema_hash,s.group_key,s.previous_hash,s.instruction)=
 		      (excluded.owner_id,excluded.account_scope,excluded.schema_hash,excluded.group_key,excluded.previous_hash,excluded.instruction)
 		AND s.parent_stop_id IS NOT DISTINCT FROM excluded.parent_stop_id
-		RETURNING COALESCE(s.segment_id,s.stop_id),COALESCE(s.thread_id,s.stop_id),(s.next_stop_id IS NOT NULL AND s.result_hash IS NULL),s.eligible,s.reply,s.canceled,`+meliOutstandingLayoutAttempt+`,
+		RETURNING COALESCE(s.segment_id,s.stop_id),COALESCE(s.thread_id,s.stop_id),(s.next_stop_id IS NOT NULL AND s.result_hash IS NULL),s.eligible,s.reply,s.generated_reply,s.canceled,`+meliOutstandingLayoutAttempt+`,
 		(SELECT n.descriptor FROM memql_contour_scenes n WHERE (n.owner_id,n.account_scope,n.schema_hash,n.scene_hash)=
-		(s.owner_id,s.account_scope,s.schema_hash,s.result_hash))`, s.Goal, s.Group, shape, s.ID, owner, scope, hash, *revision.Instruction, *revision.Eligible, *revision.Reply, segment, thread, s.Follows+s.Continues).Scan(&revision.SegmentID, &revision.ThreadID, &revision.Superseded, &revision.Eligible, &revision.Reply, &revision.Canceled, &pending, &result)
+		(s.owner_id,s.account_scope,s.schema_hash,s.result_hash))`, s.Goal, s.Group, shape, s.ID, owner, scope, hash, *revision.Instruction, *revision.Eligible, *revision.Reply, segment, thread, s.Follows+s.Continues).Scan(&revision.SegmentID, &revision.ThreadID, &revision.Superseded, &revision.Eligible, &revision.Reply, &revision.generatedReply, &revision.Canceled, &pending, &result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errMeliStopConflict
 	}
@@ -304,16 +320,17 @@ func storeMeliLayoutProposal(ctx context.Context, db *sql.DB, owner, scope, shap
 
 // A retry must match the submitted source and note. Completed stops remain
 // available after the short-lived generation receipt expires.
-func lookupMeliLayoutStop(ctx context.Context, db *sql.DB, owner, scope, shape, digest string, stop meliLayoutStop, previous contourScene, instruction string) (*contourScene, error) {
+func lookupMeliLayoutStop(ctx context.Context, db *sql.DB, owner, scope, shape, digest string, stop meliLayoutStop, previous contourScene, instruction string) (*meliGeneratedLayout, error) {
 	var savedShape, group, previousHash string
 	var note, savedDigest sql.NullString
 	var eligible sql.NullBool
 	var canceled bool
 	var result []byte
-	err := db.QueryRowContext(ctx, `SELECT s.schema_hash,s.group_key,s.previous_hash,s.instruction,s.eligible,s.request_hash,n.descriptor,s.canceled
+	var reply string
+	err := db.QueryRowContext(ctx, `SELECT s.schema_hash,s.group_key,s.previous_hash,s.instruction,s.eligible,s.request_hash,n.descriptor,s.canceled,COALESCE(s.generated_reply,'')
 		FROM memql_meli_session_layouts s
 		LEFT JOIN memql_contour_scenes n ON (n.owner_id,n.account_scope,n.schema_hash,n.scene_hash)=(s.owner_id,s.account_scope,s.schema_hash,s.result_hash)
-		WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.goal_id=$3 AND s.stop_id=$4 AND (s.next_stop_id IS NULL OR s.result_hash IS NOT NULL)`, owner, scope, stop.Goal, stop.ID).Scan(&savedShape, &group, &previousHash, &note, &eligible, &savedDigest, &result, &canceled)
+		WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.goal_id=$3 AND s.stop_id=$4 AND (s.next_stop_id IS NULL OR s.result_hash IS NOT NULL)`, owner, scope, stop.Goal, stop.ID).Scan(&savedShape, &group, &previousHash, &note, &eligible, &savedDigest, &result, &canceled, &reply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errMeliStopConflict
 	}
@@ -334,5 +351,5 @@ func lookupMeliLayoutStop(ctx context.Context, db *sql.DB, owner, scope, shape, 
 	if err = json.Unmarshal(result, &scene); err != nil {
 		return nil, err
 	}
-	return &scene, nil
+	return &meliGeneratedLayout{Scene: scene, Reply: reply}, nil
 }

@@ -59,7 +59,7 @@ ink+=(noise(floor(s*1.7))-.5)*mix(.014,.018,night);
 color=vec4(ink,1.);}`,
   );
   const blit = program(quadVS, markCompositor);
-  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "oldBox", "deckPhase", "deckDirection", "railGeometry", "railPages", "railInk"]);
+  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "oldBox", "oldCanvasHeight", "deckPhase", "deckDirection", "railGeometry", "railPages", "railInk"]);
   function atlas() {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -69,7 +69,7 @@ color=vec4(ink,1.);}`,
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return texture;
   }
-  let tex = atlas(), oldTex = null, oldBox, railFrom, paintedCursor, paintedDeck, turnAt = 0, direction = 0;
+  let tex = atlas(), oldTex = null, oldBox, oldCanvasHeight, paintedHeight, railFrom, paintedCursor, paintedDeck, turnAt = 0, direction = 0;
   let entrySerial, entering = false;
   function finishTurn() {
     entering = false;
@@ -261,6 +261,7 @@ void main(){
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
         }
         oldBox = compatible ? source.box : deck.box;
+        oldCanvasHeight = h;
         railFrom = compatible ? source.cursor : (deck.rail?.active ?? 0) - entry.direction;
         direction = entry.direction;
         turnAt = now;
@@ -274,10 +275,14 @@ void main(){
         tex = nextTex;
         turnAt = now;
         oldBox = paintedDeck.box;
-        railFrom = paintedCursor;
+        oldCanvasHeight = paintedHeight;
+        // A single-stop source has no painted indicator. Its first forward
+        // turn still brings the destination dot in from the adjacent slot.
+        railFrom = paintedCursor ?? (turn && deck.rail ? deck.rail.active - turn : undefined);
         direction = turn || 0;
-      } else if (!deck || deck.suspended || (!entering && !sameDeck(paintedDeck, deck))) finishTurn();
+      } else if (!deck || deck.suspended || (!entering && !sameDeck(paintedDeck, deck, !!oldTex))) finishTurn();
       paintedDeck = deck;
+      paintedHeight = h;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(
@@ -308,6 +313,7 @@ void main(){
       const box = state.deck.box;
       gl.uniform4f(compositor.deckBox, box.x, box.y, box.w, box.h);
       gl.uniform4f(compositor.oldBox, oldBox.x, oldBox.y, oldBox.w, oldBox.h);
+      gl.uniform1f(compositor.oldCanvasHeight, oldCanvasHeight);
       transition = true;
     } else finishTurn();
     const rail = state.deck?.rail;
@@ -357,7 +363,7 @@ void main(){
     isDeckTurning() {
       if (!state?.deck || state.deck.suspended || reduced.matches) return false;
       return !!turnDirection(paintedDeck, state.deck) || revealsRevision(paintedDeck, state.deck) ||
-        (sameDeck(paintedDeck, state.deck) && !!oldTex && performance.now() - turnAt < deckDuration);
+        (!!oldTex && sameDeck(paintedDeck, state.deck, true) && performance.now() - turnAt < deckDuration);
     },
     highlightHive(groupIndex) {
       if (highlighted === groupIndex) return;
@@ -370,7 +376,11 @@ void main(){
       repaint();
     },
     draw(next, glyphCanvas) {
-      if (state && (next.width !== state.width || next.height !== state.height || next.night !== state.night)) {
+      // Dismissing a software keyboard can resize the visual viewport while
+      // an explicit turn is underway. The old texture keeps its own CSS height.
+      const resizingTurn = state && next.height !== state.height && next.deck?.trail?.turn?.allowLayoutChange &&
+        !reduced.matches && (turnDirection(paintedDeck, next.deck) || (oldTex && sameDeck(paintedDeck, next.deck, true)));
+      if (state && (next.width !== state.width || next.night !== state.night || (next.height !== state.height && !resizingTurn))) {
         paintedDeck = undefined;
         finishTurn();
       }

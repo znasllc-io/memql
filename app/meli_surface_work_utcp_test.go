@@ -180,12 +180,16 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 		_, _ = db.DB.Exec(`DELETE FROM memql_meli_surface_work WHERE owner_id=$1`, owner)
 		_, _ = db.DB.Exec(`DELETE FROM "MemoryNodes" WHERE payload->>'ownerUserId' IN ($1,'v1:identity:user:'||$1)`, owner)
 	})
+	modernClient := true
 	call := func(c context.Context, method, path string, input any, status int) []byte {
 		t.Helper()
 		raw, err := json.Marshal(input)
 		require.NoError(t, err)
 		r := httptest.NewRequest(method, path, bytes.NewReader(raw)).WithContext(c)
 		r.Header.Set("Content-Type", "application/json")
+		if modernClient {
+			r.Header.Set("Meli-Layout-Reply", "generated")
+		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		require.Equal(t, status, w.Code, "%s", w.Body.String())
@@ -225,7 +229,12 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.NoError(t, json.Unmarshal(assessed, &draft))
 	require.Equal(t, q.Instruction, *draft.Instruction)
 	require.True(t, *draft.Eligible)
-	require.NotEmpty(t, *draft.Reply)
+	require.Empty(t, *draft.Reply)
+	modernClient = false
+	var legacyPreview meliLayoutRevision
+	require.NoError(t, json.Unmarshal(call(authorized, "POST", key+"/preview", preview(q), 200), &legacyPreview))
+	require.NotEmpty(t, *legacyPreview.Reply)
+	modernClient = true
 	require.Empty(t, draft.Result)
 	require.JSONEq(t, `[`+string(assessed)+`]`, string(call(authorized, "GET", mine, nil, 200)))
 	require.JSONEq(t, string(assessed), string(call(authorized, "POST", key+"/preview", preview(q), 200)))
@@ -302,11 +311,10 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.NoError(t, db.DB.QueryRow("SELECT COUNT(*) FROM memql_meli_scene_generations WHERE owner_id=$1", owner).Scan(&attempts))
 	require.Zero(t, attempts)
 	raw := call(authorized, "POST", key+"/regenerate", q, 200)
-	var generated struct {
-		Scene contourScene `json:"scene"`
-	}
+	var generated meliGeneratedLayout
 	require.NoError(t, json.Unmarshal(raw, &generated))
 	require.Equal(t, "summary", generated.Scene.Parts[0].Type)
+	require.Equal(t, provider.answer.Reply, generated.Reply)
 	call(authorized, "POST", key+"/cancel", cancelBody(*q.Directory), 409)
 	completedPreview := call(authorized, "POST", key+"/preview", preview(q), 200)
 	require.JSONEq(t, `[`+string(completedPreview)+`]`, string(call(authorized, "GET", mine, nil, 200)))
@@ -324,7 +332,7 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.Equal(t, q.Directory.ID, revisions[0].ID)
 	require.Equal(t, q.Instruction, revisions[0].Instruction)
 	require.True(t, revisions[0].Eligible)
-	require.Equal(t, *draft.Reply, revisions[0].Reply)
+	require.Equal(t, generated.Reply, revisions[0].Reply)
 	require.Equal(t, q.Scene, revisions[0].Previous)
 	require.Equal(t, generated.Scene, revisions[0].Result)
 	require.JSONEq(t, "[]", string(call(authorized, "GET", path(key, "settings", "search-2"), nil, 200)))
@@ -450,6 +458,12 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	}
 	// Rows from before the proposal migration still reopen with their exact
 	// descriptor pair. There is no historical request text to display.
+	_, err = db.DB.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET generated_reply=NULL WHERE owner_id=$1 AND result_hash IS NOT NULL`, owner)
+	require.NoError(t, err)
+	var legacyCompleted []meliLayoutRevision
+	require.NoError(t, json.Unmarshal(call(authorized, "GET", mine, nil, 200), &legacyCompleted))
+	require.Empty(t, *legacyCompleted[0].Reply)
+	require.NotEmpty(t, legacyCompleted[0].Result)
 	_, err = db.DB.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET instruction=NULL,eligible=NULL,reply=NULL WHERE owner_id=$1 AND result_hash IS NOT NULL`, owner)
 	require.NoError(t, err)
 	legacy := call(authorized, "GET", mine, nil, 200)

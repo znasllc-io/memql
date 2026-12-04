@@ -93,6 +93,19 @@ describe("Meli's authenticated transport", () => {
       errorId: "ERR-a123ef",
     });
   });
+  it("requests generated conversation replies for previews and saved history across a token refresh", async () => {
+    const request = api({ bearer: async () => "first", refresh: async () => "renewed" });
+    const read = vi.fn().mockResolvedValueOnce(new Response(null, {status:401}))
+      .mockImplementation(async () => json({}));
+    vi.stubGlobal("fetch", read);
+    const scene = "/meli/scenes/" + "a".repeat(64);
+    await request(scene + "/preview", "POST", {});
+    await request(scene + "/session-layouts?surface=apps");
+    await request("/meli/history");
+    const headers = read.mock.calls.map(([, init]) => init.headers);
+    expect(headers.map(h => h["Meli-Layout-Reply"])).toEqual(["generated", "generated", "generated", undefined]);
+    expect(headers[1].Authorization).toBe("Bearer renewed");
+  });
   it("shares only the signed-in layout budget and keeps other retry deadlines local", async () => {
     const path = "/meli/scenes/" + "0".repeat(64) + "/regenerate";
     const request = api({ bearer: async () => "test", refresh: async () => null });

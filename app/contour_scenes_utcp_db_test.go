@@ -140,7 +140,7 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 	if err := finishContourGeneration(ctx, pool, owner, scope, shape, uuid, hash, original, next); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, err := claimContourGeneration(ctx, pool, owner, scope, shape, uuid, hash); err != nil || got == nil || got.Layout.RowDensity != "compact" {
+	if got, _, err := claimContourGeneration(ctx, pool, owner, scope, shape, uuid, hash); err != nil || got == nil || got.Scene.Layout.RowDensity != "compact" {
 		t.Fatalf("lost result on replay: %+v %v", got, err)
 	}
 	req("POST", key+"/feedback", `{"scene":`+replacement+`,"action":"like","reason":"Better spacing"}`, claims, 204)
@@ -456,7 +456,7 @@ func TestMeliInitialLayoutUsesOneClaimAndKeepsItsDefault(t *testing.T) {
 	seed := settingsGenerationRequest().Scene
 	design := seed
 	design.Layout = &contourLayout{SectionGap: "wide"}
-	if err = finishMeliLayout(ctx, db, owner, scope, shape, winner, digest, seed, design, "settings-day-one", nil); err != nil {
+	if err = finishMeliLayout(ctx, db, owner, scope, shape, winner, digest, seed, meliGeneratedLayout{Scene: design}, "settings-day-one", nil); err != nil {
 		t.Fatal(err)
 	}
 	var rows, defaults, votes int
@@ -474,7 +474,7 @@ func TestMeliInitialLayoutUsesOneClaimAndKeepsItsDefault(t *testing.T) {
 	}
 	newID := "6731977d-7df7-4480-94ad-0094d6eb7135"
 	replayed, _, err := claimMeliLayout(ctx, db, owner, scope, shape, newID, digest, true, nil)
-	if err != nil || replayed == nil || !equivalentMeliLayout(*replayed, design) {
+	if err != nil || replayed == nil || !equivalentMeliLayout(replayed.Scene, design) {
 		t.Fatalf("returning default: %+v %v", replayed, err)
 	}
 	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM memql_meli_scene_generations WHERE owner_id=$1`, owner).Scan(&rows); err != nil || rows != 0 {

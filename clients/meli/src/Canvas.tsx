@@ -713,7 +713,9 @@ function CanvasSurface({
       view.key,
       deck.noun,
       deck.sourceKey,
-      deck.notice,
+      // Proposal status and messages can update in the first frame. The
+      // segment remains the same destination while its footer is measured.
+      deck.conversation ? undefined : deck.notice,
       deck.limit,
       deck.origin,
       sectionRevision.current.id,
@@ -2716,7 +2718,9 @@ function CanvasSurface({
           surface.current?.querySelector<HTMLButtonElement>("[data-feedback-disclosure]")?.focus({ preventScroll: true });
         }
       }}
-      onClickCapture={e => {
+      // Let the activated hit receive its click before closing the drawer
+      // redraws the canvas and replaces the affected hit targets.
+      onClick={e => {
         if (feedbackOpen && !(e.target as Element).closest("[data-visual-action], [data-feedback-disclosure], [data-command]"))
           setFeedbackOpen(false);
       }}

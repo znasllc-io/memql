@@ -21,6 +21,7 @@ export interface VisualRevision {
     eligible?: boolean;
     status?: "canceled" | "reserved" | "superseded" | "unavailable";
     cancelFailed?: boolean;
+    checkError?: string;
     reply: string;
     start: number;
   };
@@ -110,6 +111,8 @@ export class VisualHistory {
     let changed = false;
     for (const stop of stops) {
       const id = owner + "/layout-" + stop.id;
+      // An eligible preview has no model answer until its layout is generated.
+      const reply = stop.eligible && !stop.result ? "" : stop.reply ?? "";
       const known = group.revisions.find(r => r.id === id);
       if (known) {
         if (!known.conversation || stop.instruction !== known.note) continue;
@@ -122,8 +125,9 @@ export class VisualHistory {
             changed = true;
           }
         }
-        if (stop.reply && (known.conversation.reply !== stop.reply || known.conversation.eligible !== stop.eligible)) {
-          known.conversation.reply = stop.reply;
+        if (typeof stop.eligible === "boolean" && (stop.result || !known.conversation.confirmed) &&
+            (known.conversation.reply !== reply || known.conversation.eligible !== stop.eligible)) {
+          known.conversation.reply = reply;
           known.conversation.eligible = stop.eligible;
           changed = true;
         }
@@ -145,7 +149,6 @@ export class VisualHistory {
         } else if (stop.result && (!known.conversation.confirmed || known.progress?.state === "error")) {
           known.conversation.confirmed = true;
           known.conversation.status = undefined;
-          if (stop.reply) known.conversation.reply = stop.reply;
           known.scene = stop.result;
           known.progress = undefined;
           known.recovery = undefined;
@@ -168,7 +171,7 @@ export class VisualHistory {
           id: owner + "/conversation-" + (stop.segmentId ?? stop.id), threadId:stop.threadId ?? stop.id,
           proposalId:stop.id, previous: stop.previous,
           status: stop.result ? undefined : stop.canceled ? "canceled" : stop.confirmed ? "reserved" : stop.superseded ? "superseded" : undefined,
-          eligible: stop.eligible, reply: stop.reply ?? "", confirmed: !!stop.result, start: 0,
+          eligible: stop.eligible, reply, confirmed: !!stop.result, start: 0,
         } : undefined,
       };
       if (stop.retryable && !stop.result && !stop.canceled && revision.conversation) restoreRetry(revision);
@@ -236,7 +239,7 @@ export class VisualHistory {
       conversation: { id: append ? open.id : owner + "/conversation-" + requestId, previous: scene,
         threadId: link ? source!.threadId : requestId, proposalId:requestId,
         submission: append ? requestId : undefined,
-        reply: "Checking this layout request…", confirmed: false, start: append ? open.start : 0 },
+        reply: "", confirmed: false, start: append ? open.start : 0 },
     };
     group.revisions.push(revision);
     const conversation = revision.conversation!;
@@ -387,6 +390,8 @@ export class VisualHistory {
     }
     return {
       ...deck,
+      ...(current?.conversation?.confirmed && !progress && current.conversation.reply && !deck.notice
+        ? { notice: current.conversation.reply } : {}),
       ...(exchange?.conversation ? {
         sourceKey: exchange.conversation.id, start: exchange.conversation.start,
         selectStart: (start: number) => { exchange.conversation!.start = start; repaint(); },
@@ -396,7 +401,9 @@ export class VisualHistory {
         notice: exchange.conversation.status === "canceled" ? "Canceled"
           : exchange.conversation.status === "reserved" ? "Generation requested"
           : exchange.conversation.status === "unavailable" ? "This request is no longer available."
-          : !exchange.conversation.confirmed && exchange.conversation.cancelFailed ? "Couldn’t cancel. Try again." : undefined,
+          : !exchange.conversation.confirmed && exchange.conversation.cancelFailed ? "Couldn’t cancel. Try again."
+          : exchange.conversation.eligible === undefined ? exchange.conversation.checkError ?? "Checking layout request…"
+          : undefined,
       } : {}),
       ...(progress
         ? {

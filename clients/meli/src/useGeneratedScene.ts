@@ -281,7 +281,7 @@ export function useGeneratedScene(
         const instruction = typeof row.instruction === "string" && row.instruction.trim() ? row.instruction : undefined;
         if (!previous || (row.result != null && !result) || (!result && !instruction)) return [];
         const reply = typeof row.reply === "string" ? row.reply.trim() : undefined;
-        const eligible = reply && typeof row.eligible === "boolean" ? row.eligible : undefined;
+        const eligible = typeof row.eligible === "boolean" ? row.eligible : undefined;
         return [{ id: row.id, previous, result: result ?? undefined, instruction, eligible, reply,
           segmentId:typeof row.segmentId === "string" ? row.segmentId : undefined,
           threadId:typeof row.threadId === "string" ? row.threadId : undefined, superseded:row.superseded === true,
@@ -357,7 +357,7 @@ export function useGeneratedScene(
       }, ctrl.signal);
       ctrl.signal.throwIfAborted();
       if (!record(result) || result.instruction !== revision.note || typeof result.eligible !== "boolean"
-          || typeof result.reply !== "string" || !result.reply.trim() || (result.id !== undefined && result.id !== revision.requestId))
+          || typeof result.reply !== "string" || (!result.eligible && !result.reply.trim()) || (result.id !== undefined && result.id !== revision.requestId))
         throw new Error("Invalid layout preview");
       const completed = result.result == null ? null : checkedScene(result.result, model.fields, model.segmented);
       if (result.result != null && !completed) throw new Error("Invalid completed layout");
@@ -378,9 +378,14 @@ export function useGeneratedScene(
         }
         return;
       }
-      revision.conversation!.reply = "Meli couldn’t check this request. You can revise it and try again.";
-      if (!ctrl.signal.aborted && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)
-        notify(problem(e, "Meli couldn’t check your layout request."));
+      if (!ctrl.signal.aborted && revision.conversation) {
+        const issue = problem(e, "Meli couldn’t check your layout request.");
+        revision.conversation.checkError = messageText(issue);
+        if (activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature) {
+          if (typeof issue !== "string") reportNotice?.(issue);
+          repaint();
+        }
+      }
     } finally {
       if (pending.current === ctrl) {
         pending.current = null;
@@ -494,6 +499,8 @@ export function useGeneratedScene(
         );
         return;
       }
+      if (revision.conversation && record(result) && typeof result.reply === "string")
+        revision.conversation.reply = result.reply.trim();
       feedbackJob.current!.stored = next;
       // Persist immediately. Let the entry turn settle before revealing a fast
       // result. Reduced motion has no dwell.

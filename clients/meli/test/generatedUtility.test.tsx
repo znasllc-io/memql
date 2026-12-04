@@ -50,6 +50,7 @@ function layout() {
     surface.entries!.find((e) => e.choices)?.choices!.layout
   );
 }
+const generatedReply = "I switched the items to a summary so you can scan them together.";
 function scenes() {
   const current = new Map<string, Scene>();
   const rejected = new Map<string, Scene[]>();
@@ -68,7 +69,7 @@ function scenes() {
     async (path: string, method = "GET", body?: unknown) => {
       const pref = body as { scene: Scene; action?: string; reason?: string; instruction?: string };
       if (path.endsWith("/usage")) return {};
-      if (path.endsWith("/preview")) return { instruction: pref.instruction, eligible: true, reply: "Ready to generate a different layout for this view." };
+      if (path.endsWith("/preview")) return { instruction: pref.instruction, eligible: true, reply: "" };
       const key = path.replace(/\/(feedback|regenerate)$/, "");
       const state = () => ({
           scene:
@@ -81,7 +82,7 @@ function scenes() {
       if (path.endsWith("/regenerate")) {
         const next = await design(pref.scene);
         current.set(key, next);
-        return { scene: next };
+        return { scene: next, reply: generatedReply };
       }
       if (method === "PUT") {
         current.set(key, pref.scene);
@@ -326,7 +327,7 @@ describe("generated utility views", () => {
     await act(async () => surface.command!.submit(note));
     const preview = request.mock.calls.find(([path]) => path.endsWith("/preview"))?.[2] as {eventId:string};
     expect(preview.eventId).toEqual(expect.any(String));
-    expect(surface.deck!.conversation).toEqual({ request: note, reply: "Ready to generate a different layout for this view." });
+    expect(surface.deck!.conversation).toEqual({ request: note, reply: "" });
     expect(surface.deck!.trail!.groups).toHaveLength(2);
     expect(request.mock.calls.filter(([p]) => p.endsWith("/regenerate"))).toHaveLength(0);
     const confirm = surface.deck!.controls.find(a => a.label === "Generate layout")!;
@@ -348,12 +349,13 @@ describe("generated utility views", () => {
     expect(surface.deck!.trail!.active).toBe(0);
     expect(layout()).toBe(original);
     act(() => surface.deck!.trail!.groups[1]!.open());
-    expect(surface.deck!.conversation?.request).toBe(note);
+    expect(surface.deck!.conversation).toEqual({request:note, reply:generatedReply});
     expect(surface.deck!.controls.some(action => action.label === "Generate layout")).toBe(false);
     act(() => surface.deck!.trail!.groups[2]!.open());
     expect(surface.deck!.progress).toBeUndefined();
     expect(surface.deck!.trail!.groups).toHaveLength(3);
     expect(layout()).not.toBe(original);
+    expect(surface.deck!.notice).toBe(generatedReply);
     expect(surface.message).toBeUndefined();
     expect(
       saved.request.mock.calls.filter(([path]) =>
@@ -1178,7 +1180,7 @@ it("reopens a daily directory on its default with previously generated versions 
 it("assesses typed layout requests before confirmation, keeps other Ask routing, and fails closed on denial or errors", async () => {
   const saved = scenes(), ordinary = vi.fn();
   const fallback = "Give this view a fresh, different layout that fits the same content.";
-  const reply = "Ready to generate a different layout for this view.";
+  const reply = "";
   let decision: "pending" | "allowed" | "denied" | "offline" | "malformed" = "pending";
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -1247,7 +1249,11 @@ it("assesses typed layout requests before confirmation, keeps other Ask routing,
     expect(!!action("Cancel")).toBe(decision === "denied");
     expect(surface.deck!.conversation?.request).toBe(words);
     if (decision === "denied") expect(surface.deck!.conversation?.reply).toBe("Try a layout change, such as a list.");
-    else expect(surface.deck!.conversation?.reply).toContain("couldn’t check");
+    else {
+      expect(surface.deck!.conversation?.reply).toBe("");
+      expect(surface.deck!.notice).toBeTruthy();
+      expect(surface.deck!.notice).not.toBe("Checking layout request…");
+    }
     act(() => action("Revise request")!.invoke());
     expect(surface.command!.initialValue).toBe(words);
     act(() => surface.command!.cancel());
@@ -1262,7 +1268,7 @@ it("restores the verified replies, draft permissions, and completed conversation
   const rows = [
     {id:"first", previous:original, instruction:"use cards", reply:"Ready to try cards.", eligible:true},
     {id:"second", previous:original, instruction:"order a pizza", reply:"I can help with this layout.", eligible:false},
-    {id:"third", previous:original, result, instruction:"try a list", reply:"Ready to try a list.", eligible:true},
+    {id:"third", previous:original, result, instruction:"try a list", reply:"I arranged the settings as a list.", eligible:true},
     {id:"legacy", previous:original, result},
   ];
   const request = vi.fn(async (p: string) => p.includes("/session-layouts?") ? rows : {scene:original, default:original});
@@ -1271,15 +1277,15 @@ it("restores the verified replies, draft permissions, and completed conversation
   await waitFor(() => expect(surface.deck!.trail!.groups).toHaveLength(6));
   const select = (index: number) => act(() => surface.deck!.trail!.groups[index]!.open());
   select(1);
-  expect(surface.deck!.conversation).toEqual({request:"use cards",reply:"Ready to try cards."});
+  expect(surface.deck!.conversation).toEqual({request:"use cards",reply:""});
   expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Cancel", "Generate layout"]);
   select(2);
   expect(surface.deck!.conversation).toEqual({request:"order a pizza",reply:"I can help with this layout."});
   expect(surface.deck!.controls.map(a=>a.label)).toEqual(["Cancel", "Revise request"]);
   select(3);
-  expect(surface.deck!.conversation?.reply).toBe("Ready to try a list.");
+  expect(surface.deck!.conversation?.reply).toBe("I arranged the settings as a list.");
   expect(surface.deck!.controls).toEqual([]);
-  select(4); expect(surface.deck!.conversation).toBeUndefined();
+  select(4); expect(surface.deck!.notice).toBe("I arranged the settings as a list.");
   select(5); expect(surface.deck!.conversation).toBeUndefined();
   expect(request.mock.calls.every(([p]) => !p.endsWith("/regenerate"))).toBe(true);
 });
@@ -1441,11 +1447,16 @@ it("appends layout follow-ups to one segment and links only related segments acr
       const {id, follows, continues} = wire.directory, prior = rows.find(row => row.id === (follows ?? continues));
       if (prior && follows) prior.superseded = true;
       const row: Stop = {id, segmentId:follows ? prior!.segmentId : id, threadId:prior?.threadId ?? id,
-        instruction:wire.instruction, previous:wire.scene, reply:"Assessment " + (rows.length + 1), eligible:true};
+        instruction:wire.instruction, previous:wire.scene, reply:"", eligible:true};
       rows.push(row);
       return {...row};
     }
-    if (path.endsWith("/regenerate")) { rows.find(row=>row.id === wire.directory.id)!.result = result; return {scene:result}; }
+    if (path.endsWith("/regenerate")) {
+      const row = rows.find(row => row.id === wire.directory.id)!;
+      row.result = result;
+      row.reply = generatedReply;
+      return {scene:result, reply:row.reply};
+    }
     if (path.endsWith("/cancel")) { rows.find(row=>row.id === wire.directory.id)!.canceled = true; return null; }
     return {scene:source,default:source};
   });
@@ -1464,8 +1475,8 @@ it("appends layout follow-ups to one segment and links only related segments acr
   expect(surface.deck!.sourceKey).toBe(firstStop);
   expect(surface.deck!.trail!.groups).toHaveLength(2);
   expect(surface.deck!.conversation!.messages).toEqual([
-    {speaker:"You",text:"regenerate this view"},{speaker:"Meli",text:"Assessment 1"},
-    {speaker:"You",text:"make it roomier"},{speaker:"Meli",text:"Assessment 2"},
+    {speaker:"You",text:"regenerate this view"},
+    {speaker:"You",text:"make it roomier"},
   ]);
   expect(surface.deck!.conversation!.previous).toBeUndefined();
   expect(surface.deck!.conversation!.next).toBeUndefined();
@@ -1500,7 +1511,7 @@ it("appends layout follow-ups to one segment and links only related segments acr
   mounted.unmount(); render(ui());
   await waitFor(()=>expect(surface.deck!.trail!.groups).toHaveLength(5));
   open(1);
-  expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual(["regenerate this view","Assessment 1","make it roomier","Assessment 2"]);
+  expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual(["regenerate this view","make it roomier",generatedReply]);
   expect(surface.deck!.controls).toEqual([]);
   act(()=>surface.deck!.conversation!.next!());
   expect(surface.deck!.notice).toBe("Canceled");
@@ -1540,8 +1551,8 @@ it("restores the winning follow-up from another tab and leaves an unaccepted rep
   act(()=>surface.deck!.trail!.groups[1]!.open());
   const oldGenerate = surface.deck!.controls.find(a=>a.label==="Generate layout")!;
   await act(async ()=>surface.ask!("Airier please"));
-  await waitFor(()=>expect(surface.deck!.conversation!.reply).toBe(winner.reply));
-  expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual([base.instruction,base.reply,winner.instruction,winner.reply]);
+  await waitFor(()=>expect(surface.deck!.conversation!.request).toBe(winner.instruction));
+  expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual([base.instruction,winner.instruction]);
   expect(surface.deck!.trail!.groups).toHaveLength(2);
   expect(surface.command!.initialValue).toBe("Airier please");
   expect(ordinary).not.toHaveBeenCalled();
@@ -1549,7 +1560,7 @@ it("restores the winning follow-up from another tab and leaves an unaccepted rep
   expect(request.mock.calls.filter(([path])=>path.endsWith("/regenerate") || path.endsWith("/cancel"))).toEqual([]);
   act(()=>surface.command!.cancel());
   await act(async ()=>surface.deck!.controls.find(a=>a.label==="Generate layout")!.invoke());
-  await waitFor(()=>expect(surface.deck!.conversation?.reply).toBe(finalReply.reply));
+  await waitFor(()=>expect(surface.deck!.conversation?.request).toBe(finalReply.instruction));
   expect(surface.deck!.progress).toBeUndefined();
   expect(surface.deck!.trail!.groups).toHaveLength(2);
 });
