@@ -4,6 +4,11 @@ export interface CollectionHeading {
   announcement: string;
 }
 
+// Scale separation between independent groups with the available reading height.
+export function collectionSectionGap(availableHeight = Infinity) {
+  return Math.round(Math.min(36, Math.max(16, availableHeight / 10)));
+}
+
 // The window uses the same zero-based, end-exclusive offsets as Array.slice.
 export function collectionHeading(
   noun: string,

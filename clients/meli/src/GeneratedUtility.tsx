@@ -25,7 +25,7 @@ import { choiceLayout, choicePart } from "./visualFeedback";
 import type { DirectoryPageStep, PageRequest } from "./catalog";
 import type { WorkChoice, WorkChoices } from "./workChoices";
 import { maxSegments } from "./segmentedChoices";
-import { collectionHeading } from "./collectionHeading";
+import { collectionHeading, collectionSectionGap } from "./collectionHeading";
 import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 
 export function fieldSubtitle(value?: string, required?: boolean, description?: string) {
@@ -621,7 +621,11 @@ export function GeneratedUtility({
     if (!batches) choices(live.keys(), "");
   }
   if (!deck && diagram && !diagramFirst) entries.push(diagram);
-  if (!deck && !above && actionRow) entries.push(actionRow);
+  if (!deck && !above && actionRow) {
+    // In-flow receipt actions can use the full section gap as the receipt scrolls.
+    if (entries.length) actionRow.gapBefore = collectionSectionGap();
+    entries.push(actionRow);
+  }
   if (!deck && batches && visual.hasRevisions) {
     // Older receipts start out anchored to batch entries. Once they gain a
     // layout revision, keep each batch and diagram reachable on the dot rail.

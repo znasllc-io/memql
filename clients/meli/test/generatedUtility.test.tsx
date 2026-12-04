@@ -573,6 +573,7 @@ describe("generated utility views", () => {
         schema={schema}
         view={view}
         request={request}
+        controls={{save:{label:"Save",invoke:vi.fn()}}}
         batches={[
           { title: "First batch", anchor: "first", ids: ["one", "two"] },
         ]}
@@ -582,6 +583,8 @@ describe("generated utility views", () => {
       expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
     );
     expect(surface.deck).toBeUndefined();
+    expect(surface.entries?.at(-1)?.controls?.actions[0]?.label).toBe("Save");
+    expect(surface.entries?.at(-1)?.gapBefore).toBeGreaterThanOrEqual(24);
     act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await confirmed("use a list");
     const deck = surface.deck!;

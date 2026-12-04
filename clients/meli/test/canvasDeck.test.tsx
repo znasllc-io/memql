@@ -220,6 +220,22 @@ it("keeps further cursor batches in one collection and preserves a separate deta
   expect(slider().getAttribute("aria-valuenow")).toBe("0");
 });
 
+it.each([[380, 680], [1024, 768]])("keeps a generated receipt's first row clear of its collection header at %i×%i", (w, h) => {
+  vi.stubGlobal("innerWidth", w);
+  vi.stubGlobal("innerHeight", h);
+  const item = {id:"one", title:"Workspace settings", detail:"Open your workspace configuration.", action:vi.fn()};
+  render(<Canvas view={{
+    key:"receipt", heading:"Settings", receipt:{anchor:"batch"},
+    feedbackHeading:{label:"Settings", detail:"1 total", announcement:"Settings, 1 total"},
+    feedbackActions:[{label:"Regenerate visual", glyph:"regenerate", invoke:vi.fn()}],
+    entries:[{title:"", anchor:"batch", choices:{layout:"stack", items:[item]}}],
+  }}/>);
+  const disclosure = rect(card("Layout feedback options"));
+  const row = rect(card("Workspace settings"));
+  expect(row.y - (disclosure.y + disclosure.h)).toBeGreaterThanOrEqual(16);
+  expect(row.h).toBeGreaterThanOrEqual(44);
+});
+
 it("fits a section caption and full setting target above the footer on a landscape phone", () => {
   vi.stubGlobal("innerWidth", 667);
   vi.stubGlobal("innerHeight", 375);

@@ -7,7 +7,7 @@ import {
 } from "./paragraphPages";
 import { diagramGeometry, type Diagram } from "./diagram";
 import { maxUtilityPageSize, title } from "./scene";
-import { collectionHeading } from "./collectionHeading";
+import { collectionHeading, collectionSectionGap } from "./collectionHeading";
 import { exclusiveGroupEnd } from "./segmentedChoices";
 import {
   layoutChoices,
@@ -92,6 +92,60 @@ function deckFooter(
   };
 }
 
+const subtitleLeading = 18;
+
+function deckContentBounds(
+  c: CanvasRenderingContext2D, box: Rect, width: number, controlsY: number,
+  hasControls: boolean, slots: number, subtitle: string | undefined, wrap: Wrap,
+) {
+  const feedback = feedbackHeader(width, slots);
+  const available = controlsY - box.y;
+  const gap = collectionSectionGap(available);
+  const headerY = box.y + (slots ? 22 : 12);
+  const beside = !!subtitle && available < 116 && feedback.captionWidth >= 235;
+  const headingWidth = beside ? Math.min(340, Math.floor(feedback.captionWidth * 0.57)) : feedback.captionWidth;
+  const extraRows = feedback.wrapped ? feedback.height - 44 : 0;
+  // A short viewport still needs room for a group caption and a full choice.
+  const minimumReadingHeight = 70;
+  let textBottom = headerY + 8;
+  let notice;
+  if (subtitle) {
+    const x = beside ? box.x + headingWidth + 12 : box.x;
+    // Beneath a wrapped disclosure, the following lines can use the full
+    // content width, including the space below its 44px hit target.
+    const w = feedback.wrapped && !beside ? width : Math.max(1, feedback.captionWidth - (x - box.x));
+    const y = beside ? headerY : headerY + (feedback.wrapped ? 29 : 22);
+    // Preserve a full row of content when the tray opens on a short phone.
+    const linesThatFit = Math.max(1, 1 + Math.floor((controlsY - y - 9 - extraRows - minimumReadingHeight - 16) / subtitleLeading));
+    c.save();
+    c.font = "450 13px Inter, system-ui, sans-serif";
+    const wrapped = wrap(c, subtitle, w);
+    const lines = wrapped.slice(0, beside ? 1 : linesThatFit);
+    if (lines.length < wrapped.length) {
+      const tail = Array.from(lines.at(-1)!.trimEnd());
+      while (tail.length && c.measureText(tail.join("") + "…").width > w) tail.pop();
+      lines[lines.length - 1] = tail.join("") + "…";
+    }
+    c.restore();
+    notice = { x, y, w, text: subtitle, lines, leading: subtitleLeading };
+    textBottom = y + Math.max(0, lines.length - 1) * subtitleLeading + 9;
+  }
+  const wrappedOffset = extraRows && notice ? Math.max(0, textBottom + 2 - (box.y + 44)) : 0;
+  const buttonsBottom = box.y + feedback.height + wrappedOffset;
+  const headerBottom = Math.max(textBottom, buttonsBottom);
+  // The expanded actions can use the break below the subtitle. Reserve their
+  // space when collapsed too so opening the options leaves the list in place.
+  const afterHeader = Math.max(textBottom + gap, buttonsBottom + 6) - headerBottom;
+  const beforeFooter = hasControls ? gap : 8;
+  const availableGaps = Math.max(0, controlsY - headerBottom - minimumReadingHeight);
+  const scale = Math.min(1, availableGaps / (afterHeader + beforeFooter));
+  return {
+    headerY, headingWidth, notice, wrappedOffset,
+    top: headerBottom + Math.round(afterHeader * scale),
+    bottom: controlsY - Math.floor(beforeFooter * scale),
+  };
+}
+
 function layoutChoicePage(
   c: CanvasRenderingContext2D,
   deck: ChoiceDeck,
@@ -105,31 +159,14 @@ function layoutChoicePage(
   const markerX = railRight - 22;
   const contentWidth = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
   const footer = deckFooter(c, deck, { ...box, w: contentWidth });
-  const feedback = feedbackHeader(contentWidth, feedbackCount);
-  const available = footer.controlsY - box.y;
-  const tight = available < 116;
-  const noticeBeside = !!deck.notice && tight && feedback.captionWidth >= 235;
-  const headerY = box.y + (feedbackCount ? 22 : 12);
-  const headingWidth = noticeBeside
-    ? Math.min(340, Math.floor(feedback.captionWidth * 0.57))
-    : feedback.captionWidth;
-  const headerHeight = Math.max(tight ? 24 : 32, feedback.height);
-  const notice = deck.notice
-    ? {
-        x: noticeBeside ? box.x + headingWidth + 12 : box.x,
-        y: noticeBeside ? headerY : box.y + headerHeight + 8,
-        w: noticeBeside ? Math.max(1, feedback.captionWidth - headingWidth - 12) : contentWidth,
-        text: deck.notice,
-      }
-    : undefined;
-  const middleTop =
-    box.y + headerHeight + (notice && !noticeBeside ? 20 : 0);
+  const header = deckContentBounds(c, box, contentWidth, footer.controlsY,
+    footer.controls.buttons.length > 0, feedbackCount, deck.notice, wrap);
   const inset = scrolling ? scrollInset(box.x) : 0;
   const middle = {
     x: box.x + inset,
-    y: middleTop,
+    y: header.top,
     w: Math.max(1, contentWidth - inset),
-    h: Math.max(0, footer.controlsY - middleTop - (tight ? 2 : 10)),
+    h: Math.max(0, header.bottom - header.top),
   };
   // The rail belongs to the fixed shell. Its center must survive a wrapped
   // footer, a new contextual action, and the temporary generation footer.
@@ -265,10 +302,11 @@ function layoutChoicePage(
     active,
     layout,
     heading,
-    headerY,
+    headerY: header.headerY,
     feedbackY: box.y,
-    headingWidth,
-    notice,
+    feedbackWrappedOffset: header.wrappedOffset,
+    headingWidth: header.headingWidth,
+    notice: header.notice,
     pageTitle: heading.announcement,
     contentY: centeredContent(middle, markerY, layout.height),
   };

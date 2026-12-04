@@ -40,7 +40,7 @@ import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeader } from "./workFeedback";
 import { deckRail, railGeometry, type RailGeometry } from "./deckRail";
-import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
+import { collectionHeading, collectionSectionGap, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading, paragraphLines } from "./paragraphPages";
 import { conversationMessages, paintConversation, paintConversationMessage, scrollInset, type SegmentLinks, type Speaker } from "./conversationLayout";
 import { continuationActions, DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
@@ -1324,14 +1324,14 @@ function CanvasSurface({
       );
     }
     const feedbackCount = feedbackAvailable ? (feedbackOpen ? view.feedbackActions!.length + 1 : 1) : 0;
-    function paintFeedback(y: number, width: number) {
+    function paintFeedback(y: number, width: number, wrappedOffset = 0) {
       const actions = view.feedbackActions;
       if (!actions?.length) return;
       const disclosure: Action = {
         label: "Layout feedback options", glyph: "more", expanded: feedbackOpen,
         invoke: () => setFeedbackOpen(open => !open),
       };
-      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], bodyLeft, y, width);
+      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], bodyLeft, y, width, wrappedOffset);
       const options = buttons.pop()!;
       // Keep the disclosure in place and first in the tab order. The actions
       // follow in reading order and only exist while expanded.
@@ -1442,7 +1442,10 @@ function CanvasSurface({
         drawCollectionHeading(c, view.feedbackHeading, margin, top + (feedbackSlots ? 22 : 12),
           feedbackHeader(documentWidth, feedbackCount).captionWidth, { fg, muted });
       paintFeedback(top, documentWidth);
-      top += Math.max(32, header.height);
+      const headerHeight = Math.max(32, header.height);
+      const remaining = bottom - top - headerHeight;
+      // Keep a full row reachable even when the phone keyboard reduces the viewport.
+      top += headerHeight + Math.min(collectionSectionGap(remaining), Math.max(0, remaining - 44));
     }
     if (view.deck) {
       const deck = view.deck;
@@ -1473,7 +1476,7 @@ function CanvasSurface({
         active,
         controls: footer,
         controlsY,
-        feedbackY,
+        feedbackY, feedbackWrappedOffset,
         right,
         markerX,
         markerY,
@@ -1600,8 +1603,9 @@ function CanvasSurface({
         collectionHeading(heading.label, !!deck.filtered, 0, deck.progressTotal, deck.progressTotal);
       if (currentHeading) drawCollectionHeading(c, currentHeading, box.x, headerY,
         notice?.y === headerY ? headingWidth : feedbackHeader(right, feedbackCount).captionWidth, {fg, muted});
-      paintFeedback(feedbackY, right);
-      if (!deck.progress && notice) text(notice.text, notice.x, notice.y, 13, muted, 450, notice.w);
+      paintFeedback(feedbackY, right, feedbackWrappedOffset);
+      if (!deck.progress && notice)
+        notice.lines.forEach((line, i) => text(line, notice.x, notice.y + i * notice.leading, 13, muted, 450, notice.w));
       c.save();
       c.beginPath();
       c.rect(middle.x, middle.y, middle.w, middle.h);

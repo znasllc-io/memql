@@ -258,17 +258,10 @@ it("keeps the group and complete 44px option together when only 51px remains", (
     wrap,
     0,
   );
-  const probe = layoutChoiceDeck(
-    c,
-    deck,
-    { x: 0, y: 0, w: 500, h: 110 },
-    wrap,
-    0,
-  );
   const tight = layoutChoiceDeck(
     c,
     deck,
-    { x: 0, y: 0, w: 500, h: 110 + 51 - probe.middle.h },
+    { x: 0, y: 0, w: 500, h: 71 },
     wrap,
     0,
   );
@@ -316,7 +309,7 @@ describe("optional generated pager", () => {
     },
   );
   it("first fits a small directory in the space saved by omitting the arrows", () => {
-    const box = { x: 0, y: 0, w: 338, h: 259 }; // 282px for controls beside the gutter
+    const box = { x: 0, y: 0, w: 338, h: 288 }; // 282px for controls beside the gutter
     const deck = directory(3);
     const choices = {
       layout: "stack" as const,
@@ -376,7 +369,7 @@ it("keeps a fitting segmented setting together at page boundaries", () => {
   const deck: ChoiceDeck = {
     ...directory(0), choices: { layout: "segmented", items: [action, ...options, { ...action, id: "after" }] },
   };
-  const box = { ...desktop, w: 425, h: 300 };
+  const box = { ...desktop, w: 425, h: 333 };
   const page = layoutChoiceDeck(c, deck, box, wrap, 0);
   expect(page.starts).toEqual([0, 4]);
   expect(page.layout.cards.filter((card) => card.segment)).toHaveLength(3);
@@ -427,4 +420,31 @@ it("keeps the full wrapped transcript in one rail stop with fixed actions", () =
   const single = layoutChoiceDeck(c, { ...base, conversation: { request: "Use a list.", reply: "" } }, compact, wrap, 5);
   expect(single.conversationPage!.blocks.map(b => b.speaker)).toEqual(["You"]);
   expect(single.heading.detail).toBe("1 message");
+});
+
+const phoneWithFooter = { x: 19, y: 178, w: 282, h: 323, railRight: 314 };
+it.each([desktop, phoneWithFooter])("keeps a generated subtitle with its title and separates both ends of the scrollable list", box => {
+  const deck = directory(40);
+  const subtitle = "I switched to a spacious list grouped by category, with divider lines between rows and wider gaps between sections.";
+  const frame = layoutChoiceDeck(c, { ...deck, notice: subtitle }, box, wrap, 6);
+  const plain = layoutChoiceDeck(c, deck, box, wrap, 6);
+  const notice = frame.notice!;
+  expect(notice.lines.join("")).toBe(subtitle);
+  expect(notice.lines.length > 1).toBe(box === phoneWithFooter);
+  const lastLine = notice.y + (notice.lines.length - 1) * notice.leading;
+  const innerGap = notice.y - frame.headerY - 13;
+  expect(frame.middle.y - lastLine - 7).toBeGreaterThan(innerGap + 12);
+  expect(frame.controlsY - (frame.middle.y + frame.middle.h)).toBeGreaterThanOrEqual(24);
+  expect(frame.controlsY).toBe(plain.controlsY);
+  expect(frame.markerY).toBe(plain.markerY);
+  if (box === phoneWithFooter) expect(frame.feedbackY + 44 + frame.feedbackWrappedOffset).toBeGreaterThan(lastLine + 6);
+});
+
+it("keeps a long reply in the accessible heading when the shortest viewport can only fit a preview", () => {
+  const notice = "A very long layout description. ".repeat(7);
+  const frame = layoutChoiceDeck(c, { ...directory(4), notice }, short, wrap, 3);
+  expect(frame.notice?.text).toBe(notice);
+  expect(frame.notice?.lines).toHaveLength(1);
+  expect(frame.notice?.lines[0]).toMatch(/…$/);
+  expect(frame.middle.h).toBeGreaterThanOrEqual(44);
 });

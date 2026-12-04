@@ -15,6 +15,7 @@ export function feedbackButtons(
   left: number,
   top: number,
   width: number,
+  wrappedOffset = 0,
 ) {
   const { wrapped, perRow } = feedbackHeader(width, actions.length);
   const right = left + width;
@@ -25,7 +26,7 @@ export function feedbackButtons(
     const row = Math.floor(index / perRow);
     const rowEnd = Math.min(actions.length - 1, (row + 1) * perRow);
     return { action, x: right - (rowEnd - index) * hitSize,
-      y: top + (row + 1) * hitSize, w: hitSize, h: hitSize };
+      y: top + wrappedOffset + (row + 1) * hitSize, w: hitSize, h: hitSize };
   });
 }
 
