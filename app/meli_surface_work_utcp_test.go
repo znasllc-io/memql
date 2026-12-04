@@ -458,4 +458,78 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.NotContains(t, string(legacy), `"eligible"`)
 	require.Contains(t, string(legacy), `"result"`)
 
+	t.Run("follow-ups and continuations", func(t *testing.T) {
+		base := settingsGenerationRequest()
+		group := "search-29"
+		stop := func(id string) meliLayoutStop {
+			return meliLayoutStop{Goal: work.GoalID, Surface: "settings", Group: group, ID: id}
+		}
+		submit := func(stop meliLayoutStop, follows, continues, note string, scene contourScene, status int) meliLayoutRevision {
+			t.Helper()
+			body := map[string]any{"directory": meliLayoutSubmission{meliLayoutStop: stop, Follows: follows, Continues: continues}, "context": base.Context, "scene": scene, "instruction": note}
+			data := call(authorized, "POST", key+"/preview", body, status)
+			var row meliLayoutRevision
+			if status == 200 {
+				require.NoError(t, json.Unmarshal(data, &row))
+			}
+			return row
+		}
+		root := stop("8f5e741a-9f02-4892-9cf8-747da9a00001")
+		reply := stop("8f5e741a-9f02-4892-9cf8-747da9a00002")
+		next := stop("8f5e741a-9f02-4892-9cf8-747da9a00003")
+		proposal := submit(root, "", "", "Use a list.", base.Scene, 200)
+		require.Equal(t, root.ID, proposal.ThreadID)
+		follow := submit(reply, root.ID, "", "Use a grid.", base.Scene, 200)
+		require.Equal(t, root.ID, follow.SegmentID)
+		require.Equal(t, root.ID, follow.ThreadID)
+		require.Equal(t, follow, submit(reply, root.ID, "", "Use a grid.", base.Scene, 200))
+		require.True(t, submit(root, "", "", "Use a list.", base.Scene, 200).Superseded)
+		submit(next, root.ID, "", "Use a grid.", base.Scene, 409)
+		submit(root, reply.ID, "", "Use a list.", base.Scene, 409)
+		wrongGroup := next
+		wrongGroup.Group = "search-28"
+		submit(wrongGroup, reply.ID, "", "Use a grid.", base.Scene, 409)
+		call(authorized, "POST", key+"/cancel", cancelBody(root), 409)
+		base.RequestID, base.Directory, base.Instruction = root.ID, &root, "Use a list."
+		call(authorized, "POST", key+"/regenerate", base, 409)
+		submit(next, "", reply.ID, "Give the sections more space.", base.Scene, 409)
+
+		base.RequestID, base.Directory, base.Instruction = reply.ID, &reply, "Use a grid."
+		provider.offline = false
+		provider.answer = settingsLayoutAnswer()
+		var result struct{ Scene contourScene }
+		require.NoError(t, json.Unmarshal(call(authorized, "POST", key+"/regenerate", base, 200), &result))
+		submit(next, reply.ID, "", "Give the sections more space.", base.Scene, 409)
+		continuation := submit(next, "", reply.ID, "Give the sections more space.", result.Scene, 200)
+		require.Equal(t, next.ID, continuation.SegmentID)
+		require.Equal(t, root.ID, continuation.ThreadID)
+		var rows []meliLayoutRevision
+		require.NoError(t, json.Unmarshal(call(authorized, "GET", path(key, "settings", group), nil, 200), &rows))
+		require.Len(t, rows, 3)
+		require.True(t, rows[0].Superseded)
+		require.Equal(t, rows[0].SegmentID, rows[1].SegmentID)
+		require.Equal(t, continuation.ID, rows[2].ID)
+		require.Equal(t, continuation.SegmentID, rows[2].SegmentID)
+		require.Equal(t, continuation.ThreadID, rows[2].ThreadID)
+		require.JSONEq(t, string(continuation.Previous), string(rows[2].Previous))
+		call(authorized, "POST", key+"/cancel", cancelBody(next), 204)
+		later := stop("8f5e741a-9f02-4892-9cf8-747da9a00004")
+		submit(later, next.ID, "", "Use a list.", result.Scene, 409)
+		independent := submit(later, "", "", "Use a list.", result.Scene, 200)
+		require.Equal(t, later.ID, independent.ThreadID)
+		// Two tabs advancing the same segment can admit just one new turn.
+		source, err := json.Marshal(result.Scene)
+		require.NoError(t, err)
+		outcomes := make(chan error, 2)
+		for _, candidate := range []string{"8f5e741a-9f02-4892-9cf8-747da9a00005", "8f5e741a-9f02-4892-9cf8-747da9a00006"} {
+			go func(id string) {
+				note, reply, yes := "Use a grid.", "Ready.", true
+				draft := meliLayoutRevision{Previous: source, Instruction: &note, Reply: &reply, Eligible: &yes}
+				outcomes <- storeMeliLayoutProposal(ctx, db.DB, owner, scope, strings.Repeat("a", 64), meliLayoutSubmission{meliLayoutStop: stop(id), Follows: later.ID}, &draft)
+			}(candidate)
+		}
+		first, second := <-outcomes, <-outcomes
+		require.True(t, (first == nil && errors.Is(second, errMeliStopConflict)) || (second == nil && errors.Is(first, errMeliStopConflict)), "concurrent replies: %v, %v", first, second)
+	})
+
 }

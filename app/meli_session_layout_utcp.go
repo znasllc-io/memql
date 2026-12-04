@@ -20,7 +20,26 @@ type meliLayoutStop struct {
 	ID      string `json:"id"`
 }
 
+// Follows appends to a still-open exchange. Continues resumes from its
+// resulting view. These links only belong to preview, never to dispatch.
+type meliLayoutSubmission struct {
+	meliLayoutStop
+	Follows   string `json:"follows,omitempty"`
+	Continues string `json:"continues,omitempty"`
+}
+
+func (s meliLayoutSubmission) valid() bool {
+	if !s.meliLayoutStop.valid() || (s.Follows != "" && s.Continues != "") {
+		return false
+	}
+	parent := s.Follows + s.Continues
+	return parent == "" || (parent != s.ID && meliLayoutStopID.MatchString(parent))
+}
+
 type meliLayoutRevision struct {
+	SegmentID   string          `json:"segmentId,omitempty"`
+	ThreadID    string          `json:"threadId,omitempty"`
+	Superseded  bool            `json:"superseded,omitempty"`
 	Retryable   bool            `json:"retryable,omitempty"`
 	Confirmed   bool            `json:"confirmed,omitempty"`
 	Canceled    bool            `json:"canceled,omitempty"`
@@ -67,7 +86,7 @@ func (a *App) meliSessionLayouts(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This directory session is unavailable", http.StatusForbidden)
 		return
 	}
-	rows, err := a.BunDB().DB.QueryContext(r.Context(), `SELECT s.stop_id,p.descriptor,n.descriptor,s.instruction,s.eligible,s.reply,s.canceled,`+meliOutstandingLayoutAttempt+`
+	rows, err := a.BunDB().DB.QueryContext(r.Context(), `SELECT s.stop_id,COALESCE(s.segment_id,s.stop_id),COALESCE(s.thread_id,s.stop_id),s.superseded_by IS NOT NULL,p.descriptor,n.descriptor,s.instruction,s.eligible,s.reply,s.canceled,`+meliOutstandingLayoutAttempt+`
  FROM memql_meli_session_layouts s
  JOIN memql_contour_scenes p ON (p.owner_id,p.account_scope,p.schema_hash,p.scene_hash)=(s.owner_id,s.account_scope,s.schema_hash,s.previous_hash)
  LEFT JOIN memql_contour_scenes n ON (n.owner_id,n.account_scope,n.schema_hash,n.scene_hash)=(s.owner_id,s.account_scope,s.schema_hash,s.result_hash)
@@ -83,7 +102,7 @@ func (a *App) meliSessionLayouts(w http.ResponseWriter, r *http.Request) {
 		var v meliLayoutRevision
 		var pending sql.NullBool
 		var result []byte
-		if err := rows.Scan(&v.ID, &v.Previous, &result, &v.Instruction, &v.Eligible, &v.Reply, &v.Canceled, &pending); err != nil {
+		if err := rows.Scan(&v.ID, &v.SegmentID, &v.ThreadID, &v.Superseded, &v.Previous, &result, &v.Instruction, &v.Eligible, &v.Reply, &v.Canceled, &pending); err != nil {
 			a.meliUnavailable(w, r, "Could not read this layout history", err)
 			return
 		}
@@ -111,11 +130,11 @@ func (a *App) previewMeliLayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		EventID     string            `json:"eventId,omitempty"`
-		Directory   *meliLayoutStop   `json:"directory,omitempty"`
-		Instruction string            `json:"instruction"`
-		Scene       contourScene      `json:"scene"`
-		Context     meliLayoutContext `json:"context"`
+		EventID     string                `json:"eventId,omitempty"`
+		Directory   *meliLayoutSubmission `json:"directory,omitempty"`
+		Instruction string                `json:"instruction"`
+		Scene       contourScene          `json:"scene"`
+		Context     meliLayoutContext     `json:"context"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 	dec.DisallowUnknownFields()
@@ -155,7 +174,7 @@ func (a *App) previewMeliLayout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if eligible && !revision.Canceled && !revision.Confirmed && !revision.Retryable && len(revision.Result) == 0 && body.EventID != "" {
+	if eligible && !revision.Superseded && !revision.Canceled && !revision.Confirmed && !revision.Retryable && len(revision.Result) == 0 && body.EventID != "" {
 		if db := a.BunDB(); db != nil {
 			for _, signal := range assessment.signals {
 				_ = observeMeliUsage(r.Context(), db.DB, owner, scope, shape, "request."+signal, "", body.EventID)
@@ -209,7 +228,7 @@ func cancelMeliLayoutStop(ctx context.Context, db *sql.DB, owner, scope, shape s
 	// A repeated cancel still matches; it retains the original exchange.
 	result, err := db.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET canceled=true
 		WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 AND goal_id=$4 AND group_key=$5 AND stop_id=$6
-		AND instruction IS NOT NULL AND result_hash IS NULL AND attempt_id IS NULL`, owner, scope, shape, s.Goal, s.Group, s.ID)
+		AND instruction IS NOT NULL AND result_hash IS NULL AND attempt_id IS NULL AND superseded_by IS NULL`, owner, scope, shape, s.Goal, s.Group, s.ID)
 	if err != nil {
 		return err
 	}
@@ -220,27 +239,57 @@ func cancelMeliLayoutStop(ctx context.Context, db *sql.DB, owner, scope, shape s
 	return err
 }
 
-func storeMeliLayoutProposal(ctx context.Context, db *sql.DB, owner, scope, shape string, s meliLayoutStop, revision *meliLayoutRevision) error {
+// Advancing the head updates the same row that Cancel and Generate guard.
+// If the new turn cannot be stored, the surrounding transaction also rolls
+// back this update. Replaying the same child is idempotent.
+func (s meliLayoutSubmission) resolveSegment(ctx context.Context, tx *sql.Tx, owner, scope, shape, hash string) (segment, thread string, err error) {
+	switch {
+	case s.Follows != "":
+		err = tx.QueryRowContext(ctx, `UPDATE memql_meli_session_layouts SET superseded_by=$8
+			WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 AND goal_id=$4 AND group_key=$5 AND stop_id=$6
+			AND previous_hash=$7 AND instruction IS NOT NULL AND result_hash IS NULL AND attempt_id IS NULL AND NOT canceled
+			AND (superseded_by IS NULL OR superseded_by=$8)
+			RETURNING COALESCE(segment_id,stop_id),COALESCE(thread_id,stop_id)`, owner, scope, shape, s.Goal, s.Group, s.Follows, hash, s.ID).Scan(&segment, &thread)
+	case s.Continues != "":
+		segment = s.ID
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(thread_id,stop_id) FROM memql_meli_session_layouts
+			WHERE owner_id=$1 AND account_scope=$2 AND schema_hash=$3 AND goal_id=$4 AND group_key=$5 AND stop_id=$6
+			AND result_hash=$7 AND instruction IS NOT NULL`, owner, scope, shape, s.Goal, s.Group, s.Continues, hash).Scan(&thread)
+	default:
+		return s.ID, s.ID, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errMeliStopConflict
+	}
+	return segment, thread, err
+}
+
+func storeMeliLayoutProposal(ctx context.Context, db *sql.DB, owner, scope, shape string, s meliLayoutSubmission, revision *meliLayoutRevision) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	hash := contourDigest(revision.Previous)
+	segment, thread, err := s.resolveSegment(ctx, tx, owner, scope, shape, hash)
+	if err != nil {
+		return err
+	}
 	var pending sql.NullBool
 	var result []byte
 	// Bind the proposal to an already-saved source in this user and account.
 	// A preview cannot register a scene or change its default.
 	err = tx.QueryRowContext(ctx, `INSERT INTO memql_meli_session_layouts AS s
-		(goal_id,group_key,schema_hash,stop_id,owner_id,account_scope,previous_hash,instruction,eligible,reply)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 FROM memql_contour_scenes p
+		(goal_id,group_key,schema_hash,stop_id,owner_id,account_scope,previous_hash,instruction,eligible,reply,segment_id,thread_id,parent_stop_id)
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULLIF($13,'') FROM memql_contour_scenes p
 		WHERE (p.owner_id,p.account_scope,p.schema_hash,p.scene_hash)=($5,$6,$3,$7)
 		ON CONFLICT(goal_id,stop_id) DO UPDATE SET instruction=s.instruction
 		WHERE (s.owner_id,s.account_scope,s.schema_hash,s.group_key,s.previous_hash,s.instruction)=
 		      (excluded.owner_id,excluded.account_scope,excluded.schema_hash,excluded.group_key,excluded.previous_hash,excluded.instruction)
-		RETURNING s.eligible,s.reply,s.canceled,`+meliOutstandingLayoutAttempt+`,
+		AND s.parent_stop_id IS NOT DISTINCT FROM excluded.parent_stop_id
+		RETURNING COALESCE(s.segment_id,s.stop_id),COALESCE(s.thread_id,s.stop_id),s.superseded_by IS NOT NULL,s.eligible,s.reply,s.canceled,`+meliOutstandingLayoutAttempt+`,
 		(SELECT n.descriptor FROM memql_contour_scenes n WHERE (n.owner_id,n.account_scope,n.schema_hash,n.scene_hash)=
-		(s.owner_id,s.account_scope,s.schema_hash,s.result_hash))`, s.Goal, s.Group, shape, s.ID, owner, scope, hash, *revision.Instruction, *revision.Eligible, *revision.Reply).Scan(&revision.Eligible, &revision.Reply, &revision.Canceled, &pending, &result)
+		(s.owner_id,s.account_scope,s.schema_hash,s.result_hash))`, s.Goal, s.Group, shape, s.ID, owner, scope, hash, *revision.Instruction, *revision.Eligible, *revision.Reply, segment, thread, s.Follows+s.Continues).Scan(&revision.SegmentID, &revision.ThreadID, &revision.Superseded, &revision.Eligible, &revision.Reply, &revision.Canceled, &pending, &result)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errMeliStopConflict
 	}
@@ -263,7 +312,7 @@ func lookupMeliLayoutStop(ctx context.Context, db *sql.DB, owner, scope, shape, 
 	err := db.QueryRowContext(ctx, `SELECT s.schema_hash,s.group_key,s.previous_hash,s.instruction,s.eligible,s.request_hash,n.descriptor,s.canceled
 		FROM memql_meli_session_layouts s
 		LEFT JOIN memql_contour_scenes n ON (n.owner_id,n.account_scope,n.schema_hash,n.scene_hash)=(s.owner_id,s.account_scope,s.schema_hash,s.result_hash)
-		WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.goal_id=$3 AND s.stop_id=$4`, owner, scope, stop.Goal, stop.ID).Scan(&savedShape, &group, &previousHash, &note, &eligible, &savedDigest, &result, &canceled)
+		WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.goal_id=$3 AND s.stop_id=$4 AND s.superseded_by IS NULL`, owner, scope, stop.Goal, stop.ID).Scan(&savedShape, &group, &previousHash, &note, &eligible, &savedDigest, &result, &canceled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errMeliStopConflict
 	}
