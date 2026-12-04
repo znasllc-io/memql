@@ -111,7 +111,7 @@ func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 		})
 	}
 	raw, _ := json.Marshal(settingsLayoutAnswer())
-	for _, override := range []string{`"background":"red"`, `"heading":"Settings"`, `"optionsPlacement":"footer"`} {
+	for _, override := range []string{`"background":"red"`, `"heading":"Settings"`, `"subtitle":"I changed the layout."`, `"optionsPlacement":"footer"`} {
 		answer := strings.Replace(string(raw), `"status":"apply"`, `"status":"apply",`+override, 1)
 		if _, _, err := meliLayoutFromAnswer(q, answer, nil); err == nil {
 			t.Errorf("renderer-owned property accepted: %s", override)
@@ -475,6 +475,8 @@ func TestMeliInitialLayoutDailyWorkRoute(t *testing.T) {
 	q.WorkGoalID = settings.GoalID
 	first := call("POST", key+"/initialize", q, 200)
 	require.NotNil(t, first["default"])
+	require.NotContains(t, first["default"], "subtitle")
+	require.NotContains(t, first["default"], "reply")
 	require.Empty(t, first["liked"])
 	require.Equal(t, 1, provider.calls)
 	provider.offline = true
