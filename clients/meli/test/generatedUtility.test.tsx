@@ -422,6 +422,46 @@ describe("generated utility views", () => {
     act(() => oldSave());
     expect(save).not.toHaveBeenCalled();
   });
+  it("shares one saved fit across searches, empty matches and temporary limits, and changes it on regeneration", async () => {
+    const { request } = scenes();
+    const selectStart = vi.fn();
+    const rows = items();
+    const ui = (shown: UtilityItem[], query: string, limit?: number) => (
+      <GeneratedUtility
+        scope="services"
+        items={shown}
+        request={request}
+        schema={schema}
+        view={view}
+        pagination={{ noun: "Services", start: 0, sourceKey: query, limit, selectStart }}
+      />
+    );
+    const { rerender, unmount } = render(ui(rows, ""));
+    await waitFor(() => expect(surface.feedbackActions![2]!.disabled).toBe(false));
+    const original = surface.deck!.fitKey;
+    expect(original).toBeTruthy();
+    rerender(ui(rows.slice(0, 1), "one", 2));
+    expect(surface.deck!.fitKey).toBe(original);
+    act(() => surface.feedbackActions![2]!.invoke());
+    await act(async () => surface.command!.submit("use a vertical list and compact rows"));
+    const revised = surface.deck!.fitKey;
+    expect(revised).toBeTruthy();
+    expect(revised).not.toBe(original);
+    rerender(ui([], "no matches"));
+    expect(surface.deck!.fitKey).toBe(revised);
+    expect(surface.deck!.choices.items).toEqual([]);
+    rerender(ui(rows, ""));
+    expect(surface.deck!.fitKey).toBe(revised);
+    await waitFor(() => expect(surface.feedbackActions![2]!.disabled).toBe(false));
+    expect(surface.deck!.fitKey).toBe(revised);
+    unmount();
+    render(ui(rows, ""));
+    await waitFor(() => expect(surface.feedbackActions![2]!.disabled).toBe(false));
+    expect(surface.deck!.fitKey).toBe(revised);
+    act(() => surface.feedbackActions![2]!.invoke());
+    await act(async () => surface.command!.submit("show 4 per page"));
+    expect(surface.deck!.fitKey).not.toBe(revised);
+  });
   it("ignores a previous search's measurements until the current fit arrives and keeps a visible staged choice during reflow", async () => {
     const { request } = scenes(),
       selectStart = vi.fn(),

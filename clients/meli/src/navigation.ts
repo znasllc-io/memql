@@ -4,6 +4,17 @@ import { useEffect, useRef, useState } from "react";
 import type { Browse } from "./collection";
 import type { Data } from "./scene";
 
+export interface AppSearchGroup {
+  query: string;
+  start: number;
+  limit?: number;
+  origin?: number;
+}
+export interface AppSearchHistory {
+  groups: AppSearchGroup[];
+  active: number;
+  transition?: import("./choiceDeck").ChoiceDeckTrail["transition"];
+}
 export type Place = { receiptId?: string } & (
   | { type: "goal"; row: HiveGoal }
   | { type: "event"; row: CalendarWork }
@@ -41,6 +52,7 @@ export type Place = { receiptId?: string } & (
   | { type: "settings"; search?: string; finding?: boolean }
   | {
       type: "apps";
+      searches?: AppSearchHistory;
       start?: number;
       limit?: number;
       origin?: number;

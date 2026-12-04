@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useGeneratedScene } from "./useGeneratedScene";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
+import { collectionHeading } from "./collectionHeading";
 import {
   contentOf,
   record,
@@ -102,11 +103,22 @@ function sections(
       const pages = Math.max(1, Math.ceil(flat.length / PAGE)),
         current = Math.min(page, pages - 1),
         slice = flat.slice(current * PAGE, (current + 1) * PAGE);
+      const noun =
+        flat.length > model.rows.length
+          ? "Memberships"
+          : model.relation
+            ? title(model.relation.field)
+            : "Records";
+      const heading = collectionHeading(
+        noun,
+        false,
+        current * PAGE,
+        current * PAGE + slice.length,
+        flat.length,
+      );
       entries.push({
-        title:
-          (model.relation ? title(model.relation.field) : "Records") +
-          " · " +
-          model.rows.length,
+        title: heading.announcement,
+        collectionHeading: heading,
         kind: "section",
       });
       let lastGroup: string | undefined;
@@ -144,16 +156,6 @@ function sections(
         });
       }
       if (pages > 1) {
-        entries.push({
-          title:
-            "Records " +
-            (current * PAGE + 1) +
-            "–" +
-            Math.min(flat.length, (current + 1) * PAGE) +
-            " of " +
-            flat.length,
-          kind: "section",
-        });
         if (current > 0)
           entries.push({
             title: "Previous records",
@@ -258,7 +260,10 @@ export function Result({
         key: view.key + "/records/" + page,
         heading: place.label,
         trail: view.trail ?? title(place.app),
-        subtitle: model.many ? model.rows.length + " records" : undefined,
+        subtitle: model.many
+          ? model.rows.length +
+            (model.rows.length === 1 ? " record" : " records")
+          : undefined,
         entries,
         feedbackActions: visual.actions,
         command: visual.command,

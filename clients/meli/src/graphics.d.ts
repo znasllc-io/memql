@@ -15,6 +15,19 @@ export interface Terrain {
 }
 export interface DeckFrame {
   revision: number;
+  suspended?: boolean;
+  trail?: {
+    workspace: string;
+    group: string;
+    authority: string;
+    fit?: string;
+    turn?: {
+      serial: number;
+      from: string;
+      to: string;
+      direction: "forward" | "backward";
+    };
+  };
   page: number;
   box: { x: number; y: number; w: number; h: number };
 }

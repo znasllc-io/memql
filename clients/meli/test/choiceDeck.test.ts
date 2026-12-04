@@ -71,6 +71,41 @@ describe("fitted directory", () => {
     },
   );
 
+  it.each([desktop, phone, compact, short])(
+    "anchors the collection heading independently of page size and match count",
+    (box) => {
+      const source = directory(22);
+      const complete = layoutChoiceDeck(c, source, box, wrap, 3);
+      const cases = [
+        { ...source, limit: 3, start: 21 },
+        { ...directory(1), filtered: true },
+        { ...directory(0), filtered: true },
+        { ...directory(0) },
+        {
+          ...source,
+          notice: "A long notice about the currently displayed choices.",
+        },
+      ];
+      for (const deck of cases) {
+        const current = layoutChoiceDeck(c, deck, box, wrap, 3);
+        expect(current.headerY).toBe(complete.headerY);
+        expect(current.headerY).toBeLessThan(current.middle.y);
+        expect(current.layout.captions).toEqual([]);
+        expect(current.controlsY).toBe(complete.controlsY);
+        expect(current.heading.label).toBe(
+          deck.filtered ? "Search results" : "Apps",
+        );
+        if (current.notice)
+          expect(current.notice.y).toBeLessThan(current.middle.y);
+        if (current.layout.cards.length) {
+          expect(current.contentY).toBeGreaterThanOrEqual(current.middle.y);
+          expect(current.contentY + current.layout.height).toBeLessThanOrEqual(
+            current.controlsY,
+          );
+        }
+      }
+    },
+  );
   it("uses available desktop space, fits smaller displays, and honors a smaller requested amount", () => {
     const deck = directory(22);
     const wide = layoutChoiceDeck(c, deck, desktop, wrap, 3);
@@ -84,7 +119,7 @@ describe("fitted directory", () => {
       wrap,
       3,
     );
-    expect(limited.pageTitle).toBe("Apps 16–18 of 22");
+    expect(limited.pageTitle).toBe("Apps, 16–18 of 22");
     limited.controls.buttons[0]!.action.invoke();
     expect(deck.selectStart).toHaveBeenCalledWith(12);
   });
@@ -92,7 +127,7 @@ describe("fitted directory", () => {
   it("keeps the first unseen item as the start after changing the requested quantity", () => {
     const deck = { ...directory(40), start: 17, origin: 17, limit: 5 };
     const current = layoutChoiceDeck(c, deck, desktop, wrap, 3);
-    expect(current.pageTitle).toBe("Apps 18–22 of 40");
+    expect(current.pageTitle).toBe("Apps, 18–22 of 40");
     expect(current.starts).toContain(17);
     const previous = layoutChoiceDeck(
       c,
@@ -101,7 +136,7 @@ describe("fitted directory", () => {
       wrap,
       3,
     );
-    expect(previous.pageTitle).toBe("Apps 13–17 of 40");
+    expect(previous.pageTitle).toBe("Apps, 13–17 of 40");
     current.controls.buttons[1]!.action.invoke();
     expect(deck.selectStart).toHaveBeenCalledWith(22);
     expect(

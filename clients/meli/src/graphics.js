@@ -1,4 +1,4 @@
-import { deckDuration, sameDeck } from "./deckMotion.js";
+import { deckDuration, sameDeck, turnDirection } from "./deckMotion.js";
 import { markCompositor, sporadicMark } from "./markMotion.js";
 import { hiveSurface } from "./hiveSurface.js";
 import { hiveElevation, layoutHive } from "./hiveGeometry.js";
@@ -58,7 +58,7 @@ ink+=(noise(floor(s*1.7))-.5)*mix(.014,.018,night);
 color=vec4(ink,1.);}`,
   );
   const blit = program(quadVS, markCompositor);
-  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "deckPhase", "deckDirection"]);
+  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "oldBox", "deckPhase", "deckDirection"]);
   function atlas() {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -68,10 +68,11 @@ color=vec4(ink,1.);}`,
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return texture;
   }
-  let tex = atlas(), oldTex = null, paintedDeck, turnAt = 0, direction = 0;
+  let tex = atlas(), oldTex = null, oldBox, paintedDeck, turnAt = 0, direction = 0;
   function finishTurn() {
     if (oldTex) gl.deleteTexture(oldTex);
     oldTex = null;
+    oldBox = undefined;
   }
   function uniforms(p, names) {
     return Object.fromEntries(
@@ -241,15 +242,17 @@ void main(){
     gl.activeTexture(gl.TEXTURE0);
     if (changed && glyphs) {
       const deck = state.deck;
-      if (!reduced.matches && sameDeck(paintedDeck, deck) && paintedDeck.page !== deck.page) {
+      const turn = !reduced.matches && turnDirection(paintedDeck, deck);
+      if (turn) {
         // During a turn only, keep the last uploaded sheet on the GPU.
         // A quick second turn can reuse the oldest texture for the new page.
         const nextTex = oldTex ?? atlas();
         oldTex = tex;
         tex = nextTex;
         turnAt = now;
-        direction = Math.sign(deck.page - paintedDeck.page);
-      } else if (!sameDeck(paintedDeck, deck)) finishTurn();
+        oldBox = paintedDeck.box;
+        direction = turn;
+      } else if (!sameDeck(paintedDeck, deck) || deck?.suspended) finishTurn();
       paintedDeck = deck;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -268,6 +271,7 @@ void main(){
       phase = Math.min(1, Math.max(0, (now - turnAt) / deckDuration));
       const box = state.deck.box;
       gl.uniform4f(compositor.deckBox, box.x, box.y, box.w, box.h);
+      gl.uniform4f(compositor.oldBox, oldBox.x, oldBox.y, oldBox.w, oldBox.h);
       transition = true;
     } else finishTurn();
     gl.uniform1f(compositor.deckPhase, phase);
@@ -295,8 +299,9 @@ void main(){
   return {
     maxSurfaceSize,
     isDeckTurning() {
-      if (!state?.deck || reduced.matches || !sameDeck(paintedDeck, state.deck)) return false;
-      return paintedDeck.page !== state.deck.page || (!!oldTex && performance.now() - turnAt < deckDuration);
+      if (!state?.deck || state.deck.suspended || reduced.matches) return false;
+      return !!turnDirection(paintedDeck, state.deck) ||
+        (sameDeck(paintedDeck, state.deck) && !!oldTex && performance.now() - turnAt < deckDuration);
     },
     highlightHive(groupIndex) {
       if (highlighted === groupIndex) return;

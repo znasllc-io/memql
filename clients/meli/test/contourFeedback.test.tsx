@@ -230,6 +230,42 @@ describe("composed relationships and submitted visual preferences", () => {
   );
 });
 
+it("keeps one collection heading above generated records across page turns", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const rows = Array.from({ length: 21 }, (_, i) => ({
+    name: "Machine " + (i + 1),
+  }));
+  render(
+    <Result
+      request={async () => ({})}
+      open={() => {}}
+      place={{
+        type: "result",
+        app: "fleet",
+        tool: "machines",
+        path: "root",
+        label: "Machines",
+        schema: {},
+        data: rows,
+      }}
+      view={{ key: "machines", heading: "" }}
+    />,
+  );
+  const headings = () => rendered.entries!.filter((e) => e.collectionHeading);
+  await waitFor(() =>
+    expect(headings().map((e) => e.title)).toEqual(["Records, 1–20 of 21"]),
+  );
+  const initialIndex = rendered.entries!.indexOf(headings()[0]!);
+  act(() =>
+    rendered.entries!.find((e) => e.title === "Next records")!.action!(),
+  );
+  expect(headings().map((e) => e.title)).toEqual(["Records, 21 of 21"]);
+  expect(rendered.entries!.indexOf(headings()[0]!)).toBe(initialIndex);
+  expect(rendered.entries!.some((e) => e.title === "Previous records")).toBe(
+    true,
+  );
+});
+
 it("queues feedback, preserves canceled and invalid edits, and saves one atomic revision on submit", async () => {
   vi.stubGlobal("crypto", webcrypto);
   const request = vi.fn(async (_path: string, method: string) =>

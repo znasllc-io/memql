@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { CanvasView } from "./Canvas";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 import type { AppDirectory, AppPageStep } from "./catalog";
@@ -20,6 +20,7 @@ export function AppPicker({
   view,
   apps,
   directory,
+  accessKey,
   register,
   tools,
   request,
@@ -30,6 +31,7 @@ export function AppPicker({
   view: CanvasView;
   apps: Map<string, string>;
   directory: AppDirectory;
+  accessKey: string;
   register: (step: AppPageStep | null) => void;
   tools: Tool[];
   request: Request;
@@ -46,9 +48,23 @@ export function AppPicker({
   useEffect(() => {
     if (selected && !apps.has(selected)) choose(undefined);
   }, [selected, apps]);
-  const counts = new Map<string, number>();
-  for (const tool of tools)
-    counts.set(tool.app, (counts.get(tool.app) ?? 0) + 1);
+  const { counts, authorityKey } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const authorized = tools.map((tool) => {
+      counts.set(tool.app, (counts.get(tool.app) ?? 0) + 1);
+      return JSON.stringify([tool.app, tool.subject, tool.kind, tool.name]);
+    });
+    // Kept only for this mounted canvas. A renamed app, permission change, or
+    // replacement of the directory invalidates the previous animation frame.
+    return {
+      counts,
+      authorityKey: JSON.stringify([
+        accessKey,
+        [...apps].sort(([a], [b]) => a.localeCompare(b)),
+        authorized.sort(),
+      ]),
+    };
+  }, [apps, tools, accessKey]);
   const items: UtilityItem[] = [];
   for (const id of directory.ids) {
     const name = apps.get(id);
@@ -73,10 +89,14 @@ export function AppPicker({
       scope="apps"
       items={items}
       pagination={{
+        filtered: !!directory.clearFilter,
         start: directory.start,
         limit: directory.limit,
         origin: directory.origin,
         sourceKey: directory.sourceKey,
+        trail: directory.trail
+          ? { ...directory.trail, authorityKey }
+          : undefined,
         selectStart: directory.selectStart,
         noun: "Apps",
         register,

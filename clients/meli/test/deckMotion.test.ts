@@ -104,5 +104,60 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
   tick(490);
   expect(phases.at(-1)).toBe(-1);
   expect(callbacks.size).toBe(0);
+  const scoped = (
+    group: string,
+    revision: number,
+    authority = "owner",
+    turn?: NonNullable<Frame["deck"]>["trail"],
+  ) => {
+    const f = frame(0, revision);
+    f.deck!.trail = turn ?? { group, workspace: "directory", authority };
+    return f;
+  };
+  const directory = scoped("catalog", 10);
+  engine.draw(directory, source);
+  tick(510);
+  engine.draw(
+    { ...directory, deck: { ...directory.deck!, suspended: true } },
+    source,
+  );
+  tick(521);
+  const query = scoped("fleet", 11);
+  query.deck!.trail!.turn = {
+    serial: 1,
+    from: "catalog",
+    to: "fleet",
+    direction: "forward",
+  };
+  query.deck!.box = { ...query.deck!.box, h: 240 };
+  engine.draw(query, source);
+  expect(engine.isDeckTurning()).toBe(true);
+  tick(531);
+  expect(phases.at(-1)).toBe(0);
+  expect(directions.at(-1)).toBe(1);
+  const returned = scoped("catalog", 12);
+  returned.deck!.trail!.turn = {
+    serial: 2,
+    from: "fleet",
+    to: "catalog",
+    direction: "backward",
+  };
+  engine.draw(returned, source);
+  tick(543);
+  expect(directions.at(-1)).toBe(-1);
+  const revoked = scoped("catalog", 12, "reader");
+  engine.draw(revoked, source);
+  expect(engine.isDeckTurning()).toBe(false);
+  tick(551);
+  expect(phases.at(-1)).toBe(-1);
+  query.deck!.trail!.turn = {
+    serial: 3,
+    from: "catalog",
+    to: "fleet",
+    direction: "forward",
+  };
+  engine.draw(query, source);
+  tick(565);
+  expect(phases.at(-1)).toBe(-1);
   engine.dispose();
 });

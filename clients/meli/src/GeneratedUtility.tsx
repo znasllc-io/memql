@@ -13,6 +13,7 @@ import {
   maxUtilityPageSize,
   contentOf,
   rowLabel,
+  sceneKey,
   summary,
   title,
   type Content,
@@ -37,6 +38,8 @@ export interface UtilityBatch {
   ids: string[];
 }
 export interface UtilityPagination extends PageRequest {
+  filtered?: boolean;
+  trail?: ChoiceDeck["trail"];
   start: number;
   sourceKey?: string;
   selectStart: (start: number, request?: PageRequest) => void;
@@ -143,7 +146,37 @@ export function GeneratedUtility({
       previousDeckScope: paged ? viewScope : undefined,
     },
   );
-  const scene = visual.spec;
+  const authorityKey = pagination?.trail?.authorityKey;
+  const resolvedScene = useRef<
+    | {
+        scope: string;
+        request: Request;
+        schema: Data;
+        authority?: string;
+        scene: Scene | null;
+      }
+    | undefined
+  >(undefined);
+  if (paged && live.size && visual.ready) {
+    resolvedScene.current = {
+      scope, request, schema, authority: authorityKey, scene: visual.spec,
+    };
+  }
+  const resolved = resolvedScene.current;
+  // An empty search pauses preference reads. Keep the shared layout while its
+  // choice set is empty and while returning to a nonempty search.
+  const scene =
+    paged &&
+    resolved?.scope === scope &&
+    resolved.request === request &&
+    resolved.schema === schema &&
+    resolved.authority === authorityKey
+      ? resolved.scene
+      : visual.spec;
+  const fitKey = useMemo(
+    () => paged && scene ? sceneKey(scene) : undefined,
+    [paged, scene],
+  );
   const part = scene?.parts?.find(
     (p) => p.type === "records" || p.type === "summary",
   );
@@ -186,6 +219,7 @@ export function GeneratedUtility({
   );
   type Measured = {
     source: string;
+    authority?: string;
     size?: number;
     starts: number[];
     active: number;
@@ -196,18 +230,29 @@ export function GeneratedUtility({
   const onPages = useCallback(
     (starts: number[], active: number) => {
       const previous = pages.current;
-      if (previous?.source === sourceKey && previous.size !== savedSize)
+      if (
+        previous?.source === sourceKey &&
+        previous.authority === authorityKey &&
+        previous.size !== savedSize
+      )
         beforeResize.current = previous;
-      pages.current = { source: sourceKey, size: savedSize, starts, active };
+      pages.current = {
+        source: sourceKey,
+        authority: authorityKey,
+        size: savedSize,
+        starts,
+        active,
+      };
     },
-    [sourceKey, savedSize],
+    [sourceKey, authorityKey, savedSize],
   );
   const renderedChoices = useRef<WorkChoices | undefined>(undefined);
   const step: AppPageStep = useCallback(
     (direction, count) => {
       if (!pagination) return false;
       const measured = pages.current;
-      if (measured?.source !== sourceKey) return false;
+      if (measured?.source !== sourceKey || measured.authority !== authorityKey)
+        return false;
       const { starts, active } = measured;
       const from = starts[active];
       if (from === undefined) return false;
@@ -236,7 +281,7 @@ export function GeneratedUtility({
       }
       return true;
     },
-    [pagination, sourceKey, scene?.layout?.pageSize],
+    [pagination, sourceKey, authorityKey, scene?.layout?.pageSize],
   );
   const register = pagination?.register;
   useEffect(() => {
@@ -260,7 +305,10 @@ export function GeneratedUtility({
     // display bounds when deciding whether the selected card should stay here.
     const measured =
       pages.current?.size === prior.size ? pages.current : beforeResize.current;
-    const previous = measured?.source === sourceKey ? measured : undefined;
+    const previous =
+      measured?.source === sourceKey && measured.authority === authorityKey
+        ? measured
+        : undefined;
     const from = previous?.starts[previous.active] ?? pagination?.start ?? 0;
     const end =
       previous?.starts[previous.active + 1] ??
@@ -277,6 +325,7 @@ export function GeneratedUtility({
     scene?.layout?.pageSize,
     selectStart,
     sourceKey,
+    authorityKey,
     pagination?.start,
   ]);
   const currentControls = useRef(controls);
@@ -421,12 +470,15 @@ export function GeneratedUtility({
     pagination && deckChoices
       ? {
           noun: explore ? "Groups" : pagination.noun,
+          filtered: pagination.filtered,
           choices: deckChoices,
+          trail: pagination.trail,
           controls: actions,
           start: pagination.start,
           origin: pagination.origin,
           limit: pagination.limit ?? scene?.layout?.pageSize,
           sourceKey,
+          fitKey,
           selectStart: pagination.selectStart,
           onPages,
           notice: visual.guidance || undefined,

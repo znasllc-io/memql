@@ -8,6 +8,10 @@ Use Meli’s current light or dark palette, typography, icon shapes and focus tr
 
 Use the Hive’s responsive spacing for the title, subtitle and action row in Apps and Settings. In a paged directory, keep the heading, action row and footer in place. Align the middle of the current group with the active dot on the right and align its text with the heading’s left edge. Measure the space between the fixed controls using the actual card text and layout. A requested batch size is an upper bound of up to 24 items. Changing groups replaces the middle content with a short, directional turn and fade. Reduced motion switches groups immediately.
 
+Give each generated collection a heading and a quieter count, with a small ink dot between them. Reserve the heading’s position above the cards for full, partial, single and empty groups. Show a range only when more records are available outside the current group. Search results use match counts.
+
+Submitting a directory search adds its results to the current rail. Keep earlier groups reachable, including their fitted pages. A swipe, wheel gesture or rail dot moves through the same sequence. A user can return to an earlier group and start another search from there. Store the query and page position and rebuild its choices from the current catalog. Only user-directed turns within the same authorized catalog may animate outgoing cards.
+
 ## Actions
 
 Save acts on the staged choice. Cancel discards it and returns to the originating view. Put contextual actions such as Search first in the action row. Follow them with the Hive’s dot separator and tinted navigation. Apps links to Your Hive and Settings, and Settings links to Your Hive and Apps, in that order. In a paged directory, keep Previous, Next, Save and Cancel at the lower left and visual feedback at the lower right. Reserve the pager’s space at both ends of the directory and disable unavailable directions. Paging controls and the composer use the same measured boundaries.

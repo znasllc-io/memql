@@ -1,6 +1,8 @@
 import type { Action, CanvasView, Entry } from "./Canvas";
-import type { Place } from "./navigation";
+import type { AppSearchGroup, Place } from "./navigation";
+import type { ChoiceDeckTrail } from "./choiceDeck";
 import { cleanWords } from "./collection";
+import { collectionHeading } from "./collectionHeading";
 import { title, type Tool } from "./scene";
 
 type CatalogPlace = Extract<Place, { type: "apps" | "context" }>;
@@ -24,6 +26,7 @@ export interface AppDirectory extends PageRequest {
   sourceKey: string;
   selectStart: (start: number, request?: PageRequest) => void;
   clearFilter?: Action;
+  trail?: Omit<ChoiceDeckTrail, "authorityKey">;
 }
 const batchSize = 6;
 const topicsPerMap = 4;
@@ -69,6 +72,80 @@ function topics(tools: Tool[]) {
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
+type AppsPlace = Extract<Place, { type: "apps" }>;
+function appSearchHistory(place: AppsPlace, open: (p: Place) => void) {
+  const current: AppSearchGroup = {
+    query: place.search ?? "",
+    start: place.start ?? (place.page ?? 0) * batchSize,
+    limit: place.limit,
+    origin: place.origin,
+  };
+  const full = { query: "", start: 0 };
+  // Older journeys contain only the active query and offset. Recreate its
+  // parent as the full directory; all choices still come from the live catalog.
+  const groups =
+    place.searches?.groups.slice() ??
+    (cleanWords(current.query) ? [full, current] : [current]);
+  const active = place.searches?.active ?? groups.length - 1;
+  groups[active] = current;
+  const id = (index: number) => "search-" + index;
+  function visit(next: AppSearchGroup[], index: number, start?: number) {
+    const group = next[index];
+    if (!group) return;
+    const saved = start === undefined ? group : { ...group, start };
+    const transition: ChoiceDeckTrail["transition"] =
+      active === index
+        ? place.searches?.transition
+        : {
+            serial: (place.searches?.transition?.serial ?? 0) + 1,
+            from: id(active),
+            to: id(index),
+            direction: index > active ? "forward" : "backward",
+          };
+    open({
+      ...place,
+      search: saved.query,
+      start: saved.start,
+      limit: saved.limit,
+      origin: saved.origin,
+      finding: false,
+      page: undefined,
+      searches: {
+        groups: next.map((g, i) => (i === index ? saved : g)),
+        active: index,
+        transition,
+      },
+    });
+  }
+  function submit(raw: string) {
+    const query = raw.trim(),
+      needle = cleanWords(query);
+    if (!needle) return visit(groups, 0);
+    if (needle === cleanWords(current.query)) return visit(groups, active);
+    visit(
+      [...groups, { query, start: 0, limit: current.limit }],
+      groups.length,
+    );
+  }
+  function selectStart(start: number, request?: PageRequest) {
+    const next = groups.slice();
+    next[active] = request
+      ? { ...current, start, limit: request.limit, origin: request.origin }
+      : { ...current, start };
+    visit(next, active);
+  }
+  const trail: Omit<ChoiceDeckTrail, "authorityKey"> = {
+    active,
+    transition: place.searches?.transition,
+    groups: groups.map((group, index) => ({
+      id: id(index),
+      label: group.query ? "Search “" + group.query + "”" : "All apps",
+      start: group.start,
+      open: (start) => visit(groups, index, start),
+    })),
+  };
+  return { trail, submit, selectStart, current };
+}
 type SearchPlace = Extract<Place, { type: "apps" | "settings" | "context" }>;
 
 // Search commands operate on the current authorized directory. Route updates
@@ -76,22 +153,25 @@ type SearchPlace = Extract<Place, { type: "apps" | "settings" | "context" }>;
 export function directorySearch(
   place: SearchPlace,
   open: (place: Place) => void,
+  submit?: (query: string) => void,
 ) {
   const scope = place.type === "context" ? "operations" : place.type;
   const label = place.type === "context" ? "Find operation" : "Search";
   const query = place.search?.trim() ?? "";
   const needle = cleanWords(query);
-  const filter = (value: string) =>
-    open({
-      ...place,
-      search: value.trim(),
-      ...(place.type === "apps"
-        ? { start: 0, origin: undefined, page: undefined }
-        : place.type === "context"
-          ? { page: 0 }
-          : {}),
-      finding: false,
-    });
+  const filter =
+    submit ??
+    ((value: string) =>
+      open({
+        ...place,
+        search: value.trim(),
+        ...(place.type === "apps"
+          ? { start: 0, origin: undefined, page: undefined }
+          : place.type === "context"
+            ? { page: 0 }
+            : {}),
+        finding: false,
+      }));
   const clear = needle
     ? { label: "Clear filter", invoke: () => filter("") }
     : undefined;
@@ -217,7 +297,9 @@ export function buildCatalog(
       },
       input: () => false,
     };
-  const search = directorySearch(place, open);
+  const history =
+    place.type === "apps" ? appSearchHistory(place, open) : undefined;
+  const search = directorySearch(place, open, history?.submit);
   const { needle, clear: clearFilter, action: findAction, input } = search;
   const turn = (page: number) => open({ ...place, finding: false, page });
   const noun = place.type === "apps" ? "apps" : "operations";
@@ -236,7 +318,7 @@ export function buildCatalog(
     entries,
   };
   const emptyText = search.status(0) ?? "No " + noun + " available";
-  if (place.type === "apps") {
+  if (place.type === "apps" && history) {
     const ids = matchChoices(
       [...apps].map(([id, title]) => ({ id, title })),
     ).map((item) => item.id);
@@ -246,20 +328,12 @@ export function buildCatalog(
       view,
       directory: {
         ids,
-        sourceKey: place.search ?? "",
-        start: place.start ?? (place.page ?? 0) * batchSize,
-        limit: place.limit,
-        origin: place.origin,
-        selectStart: (start, request) =>
-          open({
-            ...place,
-            start,
-            ...(request
-              ? { limit: request.limit, origin: request.origin }
-              : {}),
-            page: undefined,
-            finding: false,
-          }),
+        sourceKey: history.trail.groups[history.trail.active]!.id,
+        start: history.current.start,
+        limit: history.current.limit,
+        origin: history.current.origin,
+        selectStart: history.selectStart,
+        trail: history.trail,
         clearFilter,
       },
       input: (raw) =>
@@ -337,17 +411,24 @@ export function buildCatalog(
     for (let i = 0; i <= page; i++) {
       const start = i * size;
       const batch = matches.slice(start, start + size);
-      const label =
-        title(noun) +
-        " " +
-        (start + 1) +
-        "–" +
-        (start + batch.length) +
-        " of " +
-        total;
+      const heading = collectionHeading(
+        title(noun),
+        !!needle,
+        start,
+        start + batch.length,
+        total,
+      );
       const anchor = "batch-" + i;
       if (i) entries.push({ title: "", kind: "divider" });
-      entries.push({ title: label, kind: "section", anchor }, ...batch);
+      entries.push(
+        {
+          title: heading.announcement,
+          collectionHeading: heading,
+          kind: "section",
+          anchor,
+        },
+        ...batch,
+      );
     }
     view.receipt = { anchor: "batch-" + page };
   }

@@ -191,3 +191,114 @@ it("clips the body to the space between its header and composer when a software 
     expect(box.y + box.h).toBeLessThanOrEqual(composer.y);
   }
 });
+
+it("appends a filtered group, restores a specific previous page, and keeps the label above the animation", () => {
+  vi.stubGlobal("innerWidth", 1280);
+  vi.stubGlobal("innerHeight", 850);
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  const paint = vi.fn();
+  ctx.fillText = paint;
+  function Directory() {
+    const [state, set] = useState({ id: 0, stored: [6], serial: 0, from: 0 });
+    const groups = state.stored.map((start, i) => ({
+      id: "g" + i,
+      label: i ? "Search “nothing”" : "All apps",
+      start,
+      open: (offset = start) =>
+        set((s) => ({
+          ...s,
+          id: i,
+          stored: s.stored.map((v, j) => (j === i ? offset : v)),
+          serial: s.serial + 1,
+          from: s.id,
+        })),
+    }));
+    const deck: ChoiceDeck = {
+      ...makeDeck(state.id ? 0 : 10),
+      sourceKey: "g" + state.id,
+      filtered: !!state.id,
+      start: state.stored[state.id]!,
+      selectStart: (offset) => groups[state.id]!.open(offset),
+      trail: {
+        active: state.id,
+        groups,
+        authorityKey: "Apps allowed",
+        transition: state.serial
+          ? {
+              serial: state.serial,
+              from: "g" + state.from,
+              to: "g" + state.id,
+              direction: state.id > state.from ? "forward" : "backward",
+            }
+          : undefined,
+      },
+    };
+    return (
+      <Canvas
+        view={{
+          key: "search",
+          heading: "Directory",
+          headingLayout: "overview",
+          deck,
+          ask: vi.fn(),
+          actions: [
+            {
+              label: "Search",
+              invoke: () =>
+                set((s) => ({
+                  ...s,
+                  id: 1,
+                  stored: [s.stored[0]!, 0],
+                  serial: s.serial + 1,
+                  from: s.id,
+                })),
+            },
+          ],
+        }}
+      />
+    );
+  }
+  render(<Directory />);
+  const headerPos = (s: string) =>
+    paint.mock.calls
+      .filter((args) => args[0] === s)
+      .at(-1)!
+      .slice(1, 3);
+  const origin = headerPos("Apps");
+  expect(origin[1]).toBeLessThan(frame().box.y);
+  expect(current().getAttribute("aria-label")).toBe("Current group 3 of 4");
+  fireEvent.click(card("Search"));
+  expect(current().getAttribute("aria-label")).toBe("Current group 5 of 5");
+  expect(current().getAttribute("aria-description")).toBe("Search “nothing”");
+  expect(headerPos("Search results")).toEqual(origin);
+  expect(screen.getByRole("status").textContent).toContain(
+    "Search results, No matches",
+  );
+  expect(screen.queryByRole("button", { name: "App 6" })).toBeNull();
+  const box = frame().box;
+  const { x, y } = box;
+  const wheel = new WheelEvent("wheel", {
+    deltaY: -100,
+    clientX: x + 10,
+    clientY: y + 10,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => document.querySelector(".contour")!.dispatchEvent(wheel));
+  expect(wheel.defaultPrevented).toBe(true);
+  expect(current().getAttribute("aria-label")).toBe("Current group 4 of 5");
+  expect(card("App 9")).toBeTruthy();
+  fireEvent.keyDown(document.body, { key: "PageDown" });
+  expect(current().getAttribute("aria-label")).toBe("Current group 5 of 5");
+  expect(card("Previous").hasAttribute("disabled")).toBe(true);
+  const prior = card("Go to group 4 of 5");
+  expect(prior.getAttribute("aria-description")).toBe("All apps · Page 4 of 4");
+  fireEvent.click(prior);
+  expect(card("App 9")).toBeTruthy();
+  expect(current().getAttribute("aria-label")).toBe("Current group 4 of 5");
+  act(() => current().focus());
+  fireEvent.keyDown(current(), { key: "Home" });
+  expect(card("App 0")).toBeTruthy();
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 5");
+  expect(document.activeElement).toBe(current());
+});

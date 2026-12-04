@@ -4,7 +4,7 @@ import {
   directorySearch,
   operationPurpose,
 } from "../src/catalog";
-import type { Place } from "../src/navigation";
+import { Journey, type Place } from "../src/navigation";
 import { title, toolsOf } from "../src/scene";
 
 const apps = new Map([
@@ -146,6 +146,96 @@ describe("browsing an authorized Meli catalog", () => {
     });
     expect(settings.input("next 2")).toBe(false);
     expect(settings.input("why did integration tests fail?", step)).toBe(false);
+  });
+  it("keeps search groups, selected pages and numeric caps in the same journey while rebuilding results from current permissions", () => {
+    const journey = new Journey({ type: "apps", receiptId: "work" });
+    journey.positions[0]!.appSelection = "fleet";
+    let place = journey.entries[0] as Extract<Place, { type: "apps" }>;
+    let registry = new Map([
+      ["north", "Northern Fleet"],
+      ["south", "Southern Fleet"],
+      ["roles", "Roles"],
+    ]);
+    const render = () =>
+      buildCatalog(
+        place,
+        registry,
+        [],
+        (next) => {
+          expect(journey.replace(place, next, true)).toBe(true);
+          place = next as typeof place;
+        },
+        vi.fn(),
+      );
+    const directory = () => render().directory!;
+    const trail = () => directory().trail!;
+    expect(trail().groups.map((g) => g.label)).toEqual(["All apps"]);
+    directory().selectStart(2, { limit: 2, origin: 2 });
+    render().input("search apps for Fleet");
+    expect(trail().active).toBe(1);
+    expect(directory().ids).toEqual(["north", "south"]);
+    expect(trail().groups.map((g) => g.label)).toEqual([
+      "All apps",
+      "Search “Fleet”",
+    ]);
+    expect(trail().transition).toMatchObject({
+      serial: 1,
+      from: "search-0",
+      to: "search-1",
+      direction: "forward",
+    });
+    directory().selectStart(1, { limit: 1, origin: 1 });
+    expect(trail().transition?.serial).toBe(1);
+    render().input("search for no match");
+    expect(directory().ids).toEqual([]);
+    expect(trail().active).toBe(2);
+    expect(trail().groups).toHaveLength(3);
+    render().input("search no Match");
+    expect(trail().groups).toHaveLength(3);
+    trail().groups[1]!.open();
+    expect(directory()).toMatchObject({ start: 1, origin: 1, limit: 1 });
+    expect(trail().transition).toMatchObject({
+      serial: 3,
+      from: "search-2",
+      to: "search-1",
+      direction: "backward",
+    });
+    registry = new Map([
+      ["south", "Southern Fleet"],
+      ["roles", "Roles"],
+    ]);
+    expect(directory().ids).toEqual(["south"]);
+    render().input("clear filter");
+    expect(directory()).toMatchObject({
+      ids: ["roles", "south"],
+      start: 2,
+      limit: 2,
+      origin: 2,
+    });
+    expect(trail().active).toBe(0);
+    expect(trail().groups).toHaveLength(3);
+    render().input("search Roles");
+    expect(trail().groups.map((g) => g.label)).toEqual([
+      "All apps",
+      "Search “Fleet”",
+      "Search “no match”",
+      "Search “Roles”",
+    ]);
+    trail().groups[0]!.open(0);
+    expect(directory().start).toBe(0);
+    expect(directory().limit).toBe(2);
+    expect(journey.entries).toHaveLength(1);
+    expect(journey.positions[0]?.appSelection).toBe("fleet");
+    expect(JSON.stringify(place)).not.toMatch(
+      /Northern Fleet|Southern Fleet|"ids"|invoke|callback/,
+    );
+    const retained = place;
+    journey.push({ type: "settings" });
+    journey.at(0);
+    expect(journey.entries[0]).toBe(retained);
+    trail().groups[1]!.open(0);
+    expect(journey.entries[1]).toEqual({ type: "settings" });
+    expect(directory()).toMatchObject({ start: 0, limit: 1, ids: ["south"] });
   });
   it("filters the full authorized catalog across subjects, supports new apps, and hides removed operations", () => {
     const c = visit({ type: "context", app: "cluster" });

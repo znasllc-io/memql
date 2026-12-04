@@ -34,6 +34,8 @@ import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from 
 import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
+import { deckRail, type RailMemory } from "./deckRail";
+import { drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
 import type { DeckFrame } from "./graphics.js";
 import { drawChoices, layoutChoices, type WorkChoices, type ChoicesLayout } from "./workChoices";
@@ -64,6 +66,7 @@ export interface Action {
 }
 export interface Entry extends Partial<Terrain> {
   title: string;
+  collectionHeading?: CollectionHeading;
   failure?: MeliFailure;
   detail?: string;
   action?: () => void;
@@ -509,6 +512,18 @@ function CanvasSurface({
         );
     return layouts;
   }, [view.entries, !!view.receipt, w, margin]);
+  const railMemory = useRef<RailMemory>({ signature: "", pages: new Map() });
+  const focusMarker = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!focusMarker.current || !surface.current) return;
+    const current = surface.current.querySelector<HTMLButtonElement>(
+      "[data-deck-marker][aria-current=page]",
+    );
+    if (current && current.dataset.deckMarker === focusMarker.current) {
+      focusMarker.current = null;
+      current.focus({ preventScroll: true });
+    }
+  }, [controls]);
   const deckLayout = useRef<{
     deck: ChoiceDeck;
     signature: string;
@@ -516,9 +531,7 @@ function CanvasSurface({
   } | null>(null);
   const deckNavigation = useRef<{
     middle: Rect;
-    active: number;
-    starts: number[];
-    select: (start: number) => void;
+    rail: ReturnType<typeof deckRail>;
   } | null>(null);
   const reportedPages = useRef<{
     key: string;
@@ -548,11 +561,12 @@ function CanvasSurface({
     const r = deckNavigation.current?.middle;
     return !!r && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
   }
-  function jumpDeck(index: number) {
-    const nav = deckNavigation.current;
-    if (!nav) return;
-    const page = Math.max(0, Math.min(index, nav.starts.length - 1));
-    if (page !== nav.active) nav.select(nav.starts[page]!);
+  function jumpDeck(index: number, keepFocus = false) {
+    const rail = deckNavigation.current?.rail;
+    if (!rail || index < 0 || index >= rail.count || index === rail.active) return;
+    const stop = rail.at(index);
+    if (keepFocus) focusMarker.current = "deck-page/" + stop.key;
+    stop.open();
   }
   const receiptIndex = useMemo(() => {
     if (!view.receipt) return null;
@@ -1182,7 +1196,9 @@ function CanvasSurface({
     let deckFrame: DeckFrame | undefined;
     deckNavigation.current = null;
     if (!view.deck) {
+      focusMarker.current = null;
       deckLayout.current = null;
+      railMemory.current.pages.clear();
       reportedPages.current = null;
     }
     if (deckDataset !== deckRevision.current.dataset) {
@@ -1229,10 +1245,30 @@ function CanvasSurface({
         right,
         markerX,
         markerY,
+        heading, headerY, headingWidth, notice,
       } = deckLayout.current.value;
+      const scope = deck.trail?.groups[deck.trail.active];
+      const railSignature = JSON.stringify([
+        view.key,
+        deck.trail?.authorityKey,
+        deck.fitKey,
+        w,
+        h,
+        dpr,
+      ]);
+      if (railMemory.current.signature !== railSignature)
+        focusMarker.current = null;
+      const rail = deckRail(
+        deck,
+        starts,
+        active,
+        railMemory.current,
+        railSignature,
+      );
       const pagesKey = JSON.stringify([
         view.key,
         deck.sourceKey,
+        deck.fitKey,
         deck.limit,
         deck.origin,
         starts,
@@ -1245,27 +1281,42 @@ function CanvasSurface({
         reportedPages.current = { key: pagesKey, listener: deck.onPages };
         deck.onPages?.(starts, active);
       }
-      setDeckAnnouncement(deckLayout.current.value.pageTitle);
+      setDeckAnnouncement(
+        [deckLayout.current.value.pageTitle, notice?.text]
+          .filter(Boolean)
+          .join(". "),
+      );
       introLimit.current = maxScroll.current = 0;
       if (introScroll || scroll) moveDocument(0);
       if (!menu && !actionsOpen) {
-        deckNavigation.current = {
-          middle: { ...middle, w: box.w },
-          starts,
-          active,
-          select: deck.selectStart,
-        };
-        if (!view.command && middle.h > 0)
+        deckNavigation.current = { middle: { ...middle, w: box.w }, rail };
+        if (
+          (!view.command || view.command.purpose === "filter") &&
+          middle.h > 0
+        )
           deckFrame = {
             revision: deckRevision.current.revision,
             page: active,
             box: middle,
+            suspended: !!view.command,
+            trail:
+              scope && deck.trail
+                ? {
+                    workspace: view.key,
+                    group: scope.id,
+                    authority: deck.trail.authorityKey,
+                    fit: deck.fitKey,
+                    turn: deck.trail.transition,
+                  }
+                : undefined,
           };
       }
       c.save();
       c.beginPath();
       c.rect(box.x, box.y, box.w, box.h);
       c.clip();
+      drawCollectionHeading(c, heading, box.x, headerY, headingWidth, {fg, muted});
+      if (notice) text(notice.text, notice.x, notice.y, 13, muted, 450, notice.w);
       c.save();
       c.beginPath();
       c.rect(middle.x, middle.y, middle.w, middle.h);
@@ -1310,16 +1361,27 @@ function CanvasSurface({
           );
       }
       c.restore();
+      // With the software keyboard open there may be room for only part of
+      // the footer. Its native hits must obey the same clip as the painted ink.
+      top = middle.y;
+      c.save();
+      c.beginPath();
+      c.rect(box.x, top, box.w, Math.max(0, bottom - top));
+      c.clip();
       paintControls(footer, controlsY, "deck-controls");
       feedbackFooter(feedbackY, right);
-      if (deck.choices.items.length > 0 && middle.h > 0) {
+      c.restore();
+      top = box.y;
+      if (view.feedbackActions?.length) feedbackArea.current = box;
+      if ((deck.choices.items.length > 0 || rail.count > 1 || deck.filtered) && middle.h > 0) {
         const neighbors = middle.h >= 190 ? 2 : 1;
         const step = Math.min(44, middle.h / (2 * neighbors + 1));
         const width = Math.min(44, 2 * (margin + right - markerX));
         const controlGroup = { key: "deck-pages", label: "Page navigation" };
         for (let rel = -neighbors; rel <= neighbors; rel++) {
-          const page = active + rel;
-          if (page < 0 || page >= starts.length) continue;
+          const page = rail.active + rel;
+          if (page < 0 || page >= rail.count) continue;
+          const stop = rail.at(page);
           const y = markerY + rel * step;
           c.beginPath();
           c.arc(markerX, y, rel === 0 ? 4.5 : 3.3, 0, 2 * Math.PI);
@@ -1333,12 +1395,13 @@ function CanvasSurface({
                 (rel === 0 ? "Current group " : "Go to group ") +
                 (page + 1) +
                 " of " +
-                starts.length,
-              identity: "deck-page/" + page,
+                rail.count,
+              description: stop.description,
+              identity: "deck-page/" + stop.key,
               circle: true,
               currentPage: rel === 0,
               controlGroup,
-              invoke: () => jumpDeck(page),
+              invoke: stop.open,
             },
             markerX - width / 2,
             y - step / 2,
@@ -1773,6 +1836,10 @@ function CanvasSurface({
             );
           continue;
         }
+        if (row.collectionHeading) {
+          drawCollectionHeading(c, row.collectionHeading, margin + 4, y + 20, column - 32, { fg, muted });
+          continue;
+        }
         const section = row.kind === "section";
         text(
           row.title,
@@ -1863,6 +1930,11 @@ function CanvasSurface({
       c.clip();
       for (const [i, e] of entries.entries()) {
         yy += e.gapBefore ?? 0;
+        if (e.collectionHeading) {
+          drawCollectionHeading(c, e.collectionHeading, margin + 4, yy + 14, column - 14, { fg, muted });
+          yy += 35;
+          continue;
+        }
         if (e.controls) {
           yy += inlineControls(e, i, yy);
           continue;
@@ -2249,7 +2321,7 @@ function CanvasSurface({
         gesture.at = now;
         gesture.distance += delta;
         if (!gesture.turned && Math.abs(gesture.distance) >= 24) {
-          if (deck) jumpDeck(deck.active + Math.sign(delta));
+          if (deck) jumpDeck(deck.rail.active + Math.sign(delta));
           else scrollHive.current?.(delta);
           gesture.turned = true;
         }
@@ -2271,19 +2343,13 @@ function CanvasSurface({
           target.closest("input, textarea, select, .device-error, .hive-action-strip[data-fixed-hive], .hive-view-switch"))
       )
         return;
-      const nav = deckNavigation.current;
-      if (nav) {
-        const index = {
-          Home: 0,
-          End: nav.starts.length - 1,
-          ArrowUp: nav.active - 1,
-          PageUp: nav.active - 1,
-          ArrowDown: nav.active + 1,
-          PageDown: nav.active + 1,
-        }[e.key];
+      const rail = deckNavigation.current?.rail;
+      if (rail) {
+        const index = { Home:0, End:rail.count-1,
+          ArrowUp:rail.active-1, PageUp:rail.active-1, ArrowDown:rail.active+1, PageDown:rail.active+1 }[e.key];
         if (index !== undefined) {
           e.preventDefault();
-          jumpDeck(index);
+          jumpDeck(index, target instanceof HTMLElement && !!target.closest("[data-deck-marker],[data-deck-choice]"));
         }
         return;
       }
@@ -2319,6 +2385,8 @@ function CanvasSurface({
       className={a.firstCell ? "hit first-cell-hit" : "hit"}
       key={a.identity ?? a.label + i}
       data-work-content={a.inContent || undefined}
+      data-deck-marker={a.controlGroup?.key === "deck-pages" ? a.identity : undefined}
+      data-deck-choice={a.movingChoice || undefined}
       data-visual-action={a.controlGroup?.key === "visual-feedback" || undefined}
       data-feedback-disclosure={a.identity === "show-feedback" || undefined}
       tabIndex={a.identity === "show-feedback" ? -1 : undefined}
@@ -2328,7 +2396,7 @@ function CanvasSurface({
       aria-pressed={a.pressed}
       aria-expanded={a.expanded}
       aria-haspopup={a.expanded === undefined ? undefined : "menu"}
-      title={a.label}
+      title={a.controlGroup?.key === "deck-pages" && a.description ? a.label + " · " + a.description : a.label}
       style={{ ...rectStyle(a), ...(a.hiddenTarget || a.inertPointer ? { pointerEvents: "none" } : {}) }}
       disabled={a.disabled}
       onPointerEnter={(e) => {
@@ -2461,7 +2529,7 @@ function CanvasSurface({
           setTouchFeedback(true);
         if (drag.current && Math.abs(dy) > 25) {
           if (deckNavigation.current && insideDeck(start.x,start.y))
-            jumpDeck(deckNavigation.current.active+Math.sign(dy));
+            jumpDeck(deckNavigation.current.rail.active+Math.sign(dy));
           else scrollHive.current?.(dy);
         }
         swipe.current = null;

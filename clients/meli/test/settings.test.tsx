@@ -108,6 +108,7 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
   ]);
   const picker = (available: Map<string, string>, ids: string[]) => (
     <AppPicker
+      accessKey="test-account"
       apps={available}
       tools={[]}
       directory={{ ids, start: 0, sourceKey: "", selectStart: vi.fn() }}
@@ -196,4 +197,68 @@ it("searches current settings locally while preserving the staged appearance thr
   act(() => action("Save").invoke());
   expect(localStorage.getItem("contour.appearance")).toBe("dark");
   expect(dismiss).toHaveBeenCalledOnce();
+});
+
+it("only authorizes page turns across an unchanged live app/operation scope and keeps the search trail out of app data", () => {
+  const base = view(),
+    save = vi.fn();
+  const registry = new Map([
+    ["fleet", "Fleet"],
+    ["ask", "Ask"],
+  ]);
+  const trail = {
+    active: 1,
+    groups: [
+      { id: "all", label: "All apps", start: 0, open: vi.fn() },
+      { id: "match", label: "Search “Fleet”", start: 0, open: vi.fn() },
+    ],
+  };
+  const tool = {
+    app: "fleet",
+    kind: "query",
+    name: "machines",
+    input: {},
+    output: {},
+    description: "",
+  };
+  const ui = (
+    ids: string[],
+    apps = registry,
+    name = "machines",
+    accessKey = "actor-a",
+  ) => (
+    <AppPicker
+      apps={apps}
+      accessKey={accessKey}
+      tools={[{ ...tool, name }]}
+      directory={{
+        ids,
+        start: 0,
+        sourceKey: "match",
+        selectStart: vi.fn(),
+        trail,
+      }}
+      register={vi.fn()}
+      view={base}
+      request={request}
+      receiptId="work"
+      save={save}
+      cancel={vi.fn()}
+    />
+  );
+  const { rerender } = render(ui(["fleet"]));
+  const key = visual.pagination!.trail!.authorityKey;
+  act(() => option("fleet")!.open!());
+  rerender(ui(["ask"]));
+  expect(visual.pagination!.trail!.authorityKey).toBe(key);
+  expect(visual.view.subtitle).toContain("Fleet selected");
+  expect(visual.items.map((item) => item.id)).toEqual(["ask"]);
+  expect(JSON.stringify(visual.items)).not.toContain("Search “Fleet”");
+  rerender(ui(["ask"], registry, "newMachineQuery"));
+  expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
+  rerender(ui(["ask"], new Map([["ask", "Ask"]])));
+  expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
+  expect(action("Save").disabled).toBe(true);
+  rerender(ui(["ask"], registry, "machines", "actor-b"));
+  expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
 });

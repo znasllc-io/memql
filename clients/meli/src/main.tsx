@@ -286,9 +286,12 @@ function Workspace() {
       return 0;
     }
   });
-  const allApps = new Map(appManifests.map((a) => [a.id, a.name]));
-  for (const t of manual)
-    if (!allApps.has(t.app)) allApps.set(t.app, title(t.app));
+  const allApps = useMemo(() => {
+    const available = new Map(appManifests.map((a) => [a.id, a.name]));
+    for (const t of manual)
+      if (!available.has(t.app)) available.set(t.app, title(t.app));
+    return available;
+  }, [appManifests, manual]);
   const calendarAllowed = scope.readable.includes("app:calendar");
   const canSchedule =
     calendarAllowed &&
@@ -1122,6 +1125,7 @@ function Workspace() {
         apps={allApps}
         tools={manual}
         directory={catalog.directory}
+        accessKey={JSON.stringify([scope.userId, accessEpoch])}
         register={registerAppPager}
         request={request}
         receiptId={receiptId}

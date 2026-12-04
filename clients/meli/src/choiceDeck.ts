@@ -1,5 +1,6 @@
 import type { Action } from "./Canvas";
 import { maxUtilityPageSize, title } from "./scene";
+import { collectionHeading } from "./collectionHeading";
 import {
   layoutChoices,
   type WorkChoices,
@@ -8,13 +9,33 @@ import {
 import { layoutWorkControls } from "./workControls";
 import { feedbackHeight } from "./workFeedback";
 
+export interface ChoiceDeckTrail {
+  active: number;
+  groups: {
+    id: string;
+    label: string;
+    start: number;
+    open: (start?: number) => void;
+  }[];
+  authorityKey: string;
+  transition?: {
+    serial: number;
+    from: string;
+    to: string;
+    direction: "forward" | "backward";
+  };
+}
 export interface ChoiceDeck {
+  filtered?: boolean;
+  trail?: ChoiceDeckTrail;
   noun: string;
   choices: WorkChoices;
   start: number;
   origin?: number;
   limit?: number;
   sourceKey?: string;
+  /** Shared scene geometry across this deck's search groups. */
+  fitKey?: string;
   selectStart: (start: number) => void;
   controls: Action[];
   onPages?: (starts: number[], active: number) => void;
@@ -62,11 +83,28 @@ export function layoutChoiceDeck(
 ) {
   const footer = deckFooter(c, deck, box, feedbackCount);
   const rail = box.w < 410 ? 32 : 46;
+  const available = footer.controlsY - box.y;
+  const tight = available < 116;
+  const noticeBeside = !!deck.notice && tight;
+  const headerY = box.y + 12;
+  const headingWidth = noticeBeside
+    ? Math.min(340, Math.floor(box.w * 0.67))
+    : box.w;
+  const notice = deck.notice
+    ? {
+        x: noticeBeside ? box.x + headingWidth + 12 : box.x,
+        y: noticeBeside ? headerY : headerY + 20,
+        w: noticeBeside ? Math.max(1, box.w - headingWidth - 12) : box.w,
+        text: deck.notice,
+      }
+    : undefined;
+  const middleTop =
+    box.y + (tight ? 24 : 32) + (notice && !noticeBeside ? 20 : 0);
   const middle = {
     x: box.x,
-    y: box.y,
+    y: middleTop,
     w: Math.max(1, box.w - rail),
-    h: Math.max(0, footer.controlsY - box.y - (box.h < 200 ? 4 : 10)),
+    h: Math.max(0, footer.controlsY - middleTop - (tight ? 2 : 10)),
   };
   const markerY = middle.y + middle.h / 2;
   const markerX = box.x + box.w - rail / 2;
@@ -85,76 +123,30 @@ export function layoutChoiceDeck(
     1,
     Math.min(6, Math.floor((middle.w + 10) / (middle.w < 460 ? 130 : 205))),
   );
-  const name = title(deck.noun);
-  const caption = (from: number, to: number) =>
-    count ? name + " " + (from + 1) + "–" + to + " of " + count : "";
-
   function measure(
     from: number,
     to: number,
     concise = middle.h < 115,
   ): ChoicesLayout {
     const choices = { ...deck.choices, items: items.slice(from, to) };
-    const heading = caption(from, to);
-    const entry = { title: heading, detail: deck.notice, choices };
-    const layout = layoutChoices(c, entry, middle.w, wrap, {
+    return layoutChoices(c, { title: "", choices }, middle.w, wrap, {
       columns,
       concise,
     });
-    if (to === from || layout.height <= middle.h) return layout;
-    // With only one short row of vertical space, put its range beside it.
-    // Reserve this treatment for a view that cannot fit a normal caption.
-    if (
-      concise &&
-      middle.h >= 44 &&
-      middle.h < 75 &&
-      middle.w >= 300 &&
-      !deck.notice
-    ) {
-      c.save();
-      c.font = "580 13px Inter, system-ui, sans-serif";
-      const labelW = Math.min(
-        middle.w / 2,
-        Math.ceil(c.measureText(heading).width) + 18,
-      );
-      c.restore();
-      const body = layoutChoices(
-        c,
-        { title: "", choices },
-        middle.w - labelW,
-        wrap,
-        {
-          columns: Math.max(1, columns - 1),
-          concise: true,
-        },
-      );
-      for (const card of body.cards) card.x += labelW;
-      for (const line of body.separators) line.x += labelW;
-      if (!body.captions.length) {
-        body.captions.push({
-          lines: [heading],
-          y: (body.height - 13) / 2,
-          size: 13,
-        });
-        body.width = middle.w;
-        return body;
-      }
-    }
-    return layout;
   }
 
   // Measure outward from the requested boundary in both directions. For
   // “previous 5” this places the five preceding choices together, even when
   // their end is in the middle of a page from the previous layout.
   const starts: number[] = [];
-  for (let end = origin; end > 0; ) {
+  for (let end = origin; end > 0;) {
     let start = Math.max(0, end - limit);
     while (start < end - 1 && measure(start, end).height > middle.h) start++;
     starts.push(start);
     end = start;
   }
   starts.reverse();
-  for (let start = origin; start < count; ) {
+  for (let start = origin; start < count;) {
     starts.push(start);
     let end = Math.min(start + limit, count);
     if (measure(start, end).height > middle.h) {
@@ -200,6 +192,13 @@ export function layoutChoiceDeck(
       if (next) deck.selectStart(starts[active + 1]!);
     },
   };
+  const heading = collectionHeading(
+    title(deck.noun),
+    !!deck.filtered,
+    from,
+    to,
+    count,
+  );
   return {
     ...footer,
     middle,
@@ -208,7 +207,11 @@ export function layoutChoiceDeck(
     starts,
     active,
     layout,
-    pageTitle: caption(starts[active]!, starts[active + 1] ?? count),
+    heading,
+    headerY,
+    headingWidth,
+    notice,
+    pageTitle: heading.announcement,
     contentY: markerY - layout.height / 2,
   };
 }
