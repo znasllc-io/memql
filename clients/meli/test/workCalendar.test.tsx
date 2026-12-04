@@ -284,7 +284,7 @@ describe("Meli work calendar", () => {
         },
       ]),
     );
-    expect(surface.subtitle).toBe("1 work cell");
+    await waitFor(() => expect(surface.subtitle).toBe("1 work cell"));
     await act(async () => surface.hiveMap!.open(event.id));
     expect(push).toHaveBeenCalledWith({
       type: "event",
