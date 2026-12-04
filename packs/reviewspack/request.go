@@ -143,6 +143,32 @@ func (p *Provider) subscriberRequest(sys context.Context, storeID, customerGid, 
 	}
 }
 
+// subscriberNewestRequest is the subscriber's newest attempt for a product, or
+// the first when there is none: the one request whose link may still run. The
+// daily ask makes an attempt only once the one before it lapsed (its link ran
+// out with no review), so every older attempt's link is dead, and a link put
+// on one would be a second live link beside the newest. A hand-made link for
+// any of the subscriber's deliveries replaces this one's.
+//
+// KNOWN LIMIT: the walk and the write hold no lock shared with the daily ask, so
+// an operator issuing a link in the moment the daily ask makes the next
+// attempt for the same subscriber and product can still leave two live links.
+// Closing that needs one gate per subscriber and product around both.
+func (p *Provider) subscriberNewestRequest(sys context.Context, storeID, customerGid, handle string) (string, error) {
+	newest := subscriberRequestID(storeID, customerGid, handle, 0)
+	for attempt := 1; ; attempt++ {
+		id := subscriberRequestID(storeID, customerGid, handle, attempt)
+		row, _, err := p.currentRequest(sys, id)
+		if err != nil {
+			return "", err
+		}
+		if row == nil {
+			return newest, nil
+		}
+		newest = id
+	}
+}
+
 // reviewIDForRequest is the one review row a request's link writes, every
 // revision of it.
 func reviewIDForRequest(requestID string) string {
@@ -539,8 +565,9 @@ func (p *Provider) issueRequest(ctx context.Context, args map[string]any, _ int)
 		// A SUBSCRIBER'S LINK IS THEIR ONE REQUEST: the daily ask keys a
 		// subscription line on the buyer, so a link keyed on this delivery's
 		// order would be a second request, and a second verified review. It
-		// replaces the link of the subscriber's newest attempt.
-		if requestID, _, err = p.subscriberRequest(auth.ContextWithSystemActor(ctx, dueActor), storeID, customer, handle, orderGid); err != nil {
+		// replaces the link of the subscriber's newest attempt, whichever
+		// delivery it is issued for: an older delivery's own attempt has lapsed.
+		if requestID, err = p.subscriberNewestRequest(auth.ContextWithSystemActor(ctx, dueActor), storeID, customer, handle); err != nil {
 			return nil, err
 		}
 	}

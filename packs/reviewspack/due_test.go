@@ -388,6 +388,55 @@ func TestAnOperatorsLinkForASubscriberIsTheirOneRequest(t *testing.T) {
 	}
 }
 
+// AN OPERATOR'S LINK FOR AN OLDER DELIVERY TAKES THE SUBSCRIBER'S NEWEST
+// REQUEST. The first delivery's ask failed and lapsed, so the renewal was asked
+// with a second request, and that mail reached the buyer. A link issued by hand
+// for the first delivery used to land on the first request, its own, and give
+// it a fresh link beside the renewal's: two live links, two verified reviews.
+func TestAnOperatorsLinkForAnOlderDeliveryTakesTheSubscribersNewestRequest(t *testing.T) {
+	r, w, m, p := dueFixture(t)
+	r.orders[0]["customerGid"] = subscriberGid
+	first := r.orders[0]
+	renewal := delivery(r, "gid://shopify/Order/10", "#1010")
+	r.lines = map[string][]map[string]any{
+		"gid://shopify/Order/9":  {subscribed()},
+		"gid://shopify/Order/10": {subscribed()},
+	}
+	ask := func(at time.Time, answer string, order map[string]any) {
+		t.Helper()
+		p.now = func() time.Time { return at }
+		m.answer = answer
+		r.orders = []map[string]any{order}
+		if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask(dueNow, "failed", first)
+	ask(dueNow.Add(30*24*time.Hour), "sent", renewal)
+	if got := mailedOrders(m); got != "gid://shopify/Order/9 gid://shopify/Order/10" {
+		t.Fatalf("the asks went to %q, want the first delivery (failed) and the renewal", got)
+	}
+	renewalRequest := asString(m.calls[1]["requestId"])
+	firstRequest := requestIDFor("store-live", subscriberGid, "floss-picks")
+
+	p.now = func() time.Time { return dueNow.Add(31 * 24 * time.Hour) }
+	p.orders = func(context.Context, string, string) (map[string]any, []map[string]any, func(string) string, error) {
+		return first, []map[string]any{subscribed()}, handles, nil
+	}
+	w.calls = nil
+	args := map[string]any{"storeId": "store-live", "orderGid": "gid://shopify/Order/9", "productHandle": "floss-picks", "siteId": "site-1"}
+	if _, err := p.issueRequest(operatorCtxFor("staff-1"), args, 0); err != nil {
+		t.Fatal(err)
+	}
+	row := w.only(t, "putReviewRequest")
+	if got := asString(row["requestId"]); got != renewalRequest {
+		t.Errorf("the operator's link for the first delivery is request %q, want the subscriber's newest %q", got, renewalRequest)
+	}
+	if got := asString(r.requests[firstRequest]["sendState"]); got != "failed" {
+		t.Errorf("the lapsed first request now reads %q, want it left failed: a fresh link there is a second live link", got)
+	}
+}
+
 func TestSettledAndLegacyUnrecoverableRequestsAreNotMailed(t *testing.T) {
 	id := requestIDFor("store-live", "gid://shopify/Order/9", "floss-picks")
 	for state, wantMail := range map[string]bool{"sent": false, "skipped": false, "failed": false, "pending": false} {
