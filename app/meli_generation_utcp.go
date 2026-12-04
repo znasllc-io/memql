@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/auth"
@@ -44,6 +46,8 @@ type meliLayoutContext struct {
 type meliGenerationRequest struct {
 	Directory   *meliLayoutStop `json:"directory,omitempty"`
 	WorkGoalID  string          `json:"workGoalId,omitempty"`
+	Confirmed   bool            `json:"confirmed,omitempty"`
+	usage       []meliUsageCount
 	initial     bool
 	RequestID   string            `json:"requestId"`
 	Provider    string            `json:"provider"`
@@ -52,10 +56,38 @@ type meliGenerationRequest struct {
 	Context     meliLayoutContext `json:"context"`
 }
 
+const defaultMeliLayoutInstruction = "Give this view a fresh, different layout that fits the same content."
+
+func effectiveMeliInstruction(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return defaultMeliLayoutInstruction
+	}
+	return s
+}
+
+func validMeliInstruction(s string) bool {
+	return utf8.RuneCountInString(s) <= 1000 && !strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r'
+	})
+}
+
+// The approval click is a dispatch precondition. Keep the receipt identity
+// compatible with saved requests, including older clients' empty instruction.
+func (q meliGenerationRequest) digest() string {
+	q.Confirmed = false
+	if q.Instruction == defaultMeliLayoutInstruction && !q.initial {
+		q.Instruction = ""
+	}
+	data, _ := json.Marshal(q)
+	return contourDigest(data)
+}
+
 func (q meliGenerationRequest) valid() bool {
-	c := q.Context
-	if !meliDeliveryKey.MatchString(q.RequestID) || q.Provider != "codex" || utf8.RuneCountInString(q.Instruction) > 1000 ||
-		len(c.View) > 256 || len(c.Fields) == 0 || len(c.Fields) > 64 || !q.Scene.valid() {
+	return meliDeliveryKey.MatchString(q.RequestID) && q.Provider == "codex" && validMeliInstruction(q.Instruction) && q.Context.describes(q.Scene)
+}
+
+func (c meliLayoutContext) describes(scene contourScene) bool {
+	if len(c.View) > 256 || strings.ContainsFunc(c.View, unicode.IsControl) || len(c.Fields) == 0 || len(c.Fields) > 64 || !scene.valid() {
 		return false
 	}
 	if c.Segmented && (!c.Choices || !c.Many) {
@@ -71,7 +103,7 @@ func (q meliGenerationRequest) valid() bool {
 		}
 		seen[f.Name] = true
 	}
-	for _, name := range q.Scene.Fields {
+	for _, name := range scene.Fields {
 		if !seen[name] {
 			return false
 		}
@@ -123,6 +155,8 @@ func writeMeliGeneratedScene(w http.ResponseWriter, scene *contourScene) {
 
 func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error, reset time.Time) {
 	switch {
+	case errors.Is(err, errMeliStopConflict):
+		meliGenerationProblem(w, 409, "This layout stop belongs to a different request.")
 	case errors.Is(err, errContourDailyLimit):
 		meliGenerationWait(w, http.StatusTooManyRequests, "daily_layout_limit", "You’ve reached your daily layout generation limit. You can continue using your saved layouts.", reset, time.Now())
 	case errors.Is(err, errContourGenerationPending):
@@ -181,8 +215,19 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 		meliGenerationProblem(w, 400, "Invalid layout request.")
 		return
 	}
+	if !first && !q.Confirmed {
+		meliGenerationProblem(w, http.StatusBadRequest, "Confirm Generate layout to start this request.")
+		return
+	}
+	if !first {
+		q.Instruction = effectiveMeliInstruction(q.Instruction)
+		if eligible, reason := assessMeliLayoutRequest(q.Instruction, q.Context); !eligible {
+			meliGenerationProblem(w, http.StatusUnprocessableEntity, reason)
+			return
+		}
+	}
 	if stop := q.Directory; stop != nil {
-		if first || (stop.Surface != "settings" && stop.Surface != "apps") || !meliLayoutGroup.MatchString(stop.Group) || !meliLayoutStopID.MatchString(stop.ID) {
+		if first || !stop.valid() {
 			meliGenerationProblem(w, http.StatusBadRequest, "Invalid directory layout stop.")
 			return
 		}
@@ -192,7 +237,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 		}
 	}
 	q.initial = first
-	if (first && (q.WorkGoalID == "" || len(q.WorkGoalID) > 512 || !q.Context.Choices || !slices.Contains([]string{"Settings", "Apps", "Available apps"}, q.Context.View))) || (!first && q.WorkGoalID != "") {
+	if (first && (q.Instruction != "" || q.Confirmed || q.WorkGoalID == "" || len(q.WorkGoalID) > 512 || !q.Context.Choices || !slices.Contains([]string{"Settings", "Apps", "Available apps"}, q.Context.View))) || (!first && q.WorkGoalID != "") {
 		meliGenerationProblem(w, 400, "Invalid work layout request.")
 		return
 	}
@@ -206,8 +251,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 			return
 		}
 	}
-	data, _ := json.Marshal(q)
-	digest := contourDigest(data)
+	digest := q.digest()
 	store := a.BunDB()
 	if store == nil {
 		a.meliUnavailable(w, r, "The layout store is unavailable.", nil)
@@ -242,7 +286,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 	}
 	ctx = auth.ContextWithForwardedAuthority(ctx, authority.WithCallAccount(ctx))
 	if q.Directory != nil {
-		scene, err := lookupMeliLayoutStop(ctx, store.DB, owner, scope, shape, digest, *q.Directory)
+		scene, err := lookupMeliLayoutStop(ctx, store.DB, owner, scope, shape, digest, *q.Directory, q.Scene, q.Instruction)
 		if errors.Is(err, errMeliStopConflict) {
 			meliGenerationProblem(w, http.StatusConflict, "This layout stop belongs to a different request.")
 			return
@@ -275,6 +319,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 		a.meliUnavailable(w, r, "Meli couldn’t read your recent layouts.", err)
 		return
 	}
+	q.usage = meliUsageProfile(ctx, store.DB, owner, scope, shape)
 	messages, schema := meliLayoutPrompt(q, preferences, recent)
 	contextSize := airoute.EstimateMinContextTokens(messages[0].Content+messages[1].Content+string(schema.Schema), 1200)
 	provider, _, err := memql.ResolveAITyped[common.ChatStructuredProvider](ctx, a.engine, meliLayoutRoute(owner, contextSize))
@@ -282,7 +327,7 @@ func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bo
 		a.meliUnavailable(w, r, "Codex is unavailable on your Fleet.", err)
 		return
 	}
-	cached, reset, err := claimMeliLayout(ctx, store.DB, owner, scope, shape, q.RequestID, digest, first)
+	cached, reset, err := claimMeliLayout(ctx, store.DB, owner, scope, shape, q.RequestID, digest, first, q.Directory)
 	if err != nil {
 		a.meliClaimProblem(w, r, err, reset)
 		return

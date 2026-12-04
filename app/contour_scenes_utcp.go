@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity/verifier"
 )
 
@@ -98,6 +99,8 @@ func (a *App) registerMeliRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /meli/investigations", a.contourInvestigation)
 	mux.HandleFunc("POST /meli/scenes/{shape}/regenerate", a.regenerateMeliScene)
 	mux.HandleFunc("GET /meli/scenes/{shape}/session-layouts", a.meliSessionLayouts)
+	mux.HandleFunc("POST /meli/scenes/{shape}/usage", a.meliLayoutUsage)
+	mux.HandleFunc("POST /meli/scenes/{shape}/preview", a.previewMeliLayout)
 	mux.HandleFunc("POST /meli/scenes/{shape}/initialize", a.initializeMeliScene)
 	mux.HandleFunc("GET /meli/scenes/{shape}", a.contourSceneRequest)
 	mux.HandleFunc("PUT /meli/scenes/{shape}", a.contourSceneRequest)
@@ -109,6 +112,10 @@ func contourIdentity(w http.ResponseWriter, r *http.Request) (owner, scope, shap
 	w.Header().Add("Vary", "Authorization")
 	claims, verified := verifier.VerifiedFromContext(r.Context())
 	if !verified || claims == nil || claims.Source != verifier.SourceJWT || (claims.Class != "" && claims.Class != verifier.ClassUser) || claims.SessionId == "" || claims.UserId == "" {
+		http.Error(w, "Sign in to use saved views", http.StatusForbidden)
+		return
+	}
+	if ac, present := auth.AccessFromContext(r.Context()); present && ac.UserId != claims.UserId {
 		http.Error(w, "Sign in to use saved views", http.StatusForbidden)
 		return
 	}

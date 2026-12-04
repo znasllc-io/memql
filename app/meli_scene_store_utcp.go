@@ -121,7 +121,7 @@ func lookupContourGeneration(ctx context.Context, db contourQuery, owner, scope,
 }
 
 func claimContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string) (*contourScene, time.Time, error) {
-	return claimMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, false)
+	return claimMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, false, nil)
 }
 
 func availableMeliDefault(ctx context.Context, db contourQuery, owner, scope, shape string) (*contourScene, error) {
@@ -138,7 +138,7 @@ func availableMeliDefault(ctx context.Context, db contourQuery, owner, scope, sh
 	return &scene, err
 }
 
-func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, initial bool) (*contourScene, time.Time, error) {
+func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, initial bool, stop *meliLayoutStop) (*contourScene, time.Time, error) {
 	var reset time.Time
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -161,6 +161,29 @@ func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, reque
 	}
 	if replay, foundErr := lookupContourGeneration(ctx, tx, owner, scope, shape, requestID, inputHash); replay != nil || foundErr != nil {
 		return replay, reset, foundErr
+	}
+	// Tabs can explicitly confirm the same daily proposal concurrently.
+	// Serialize its reservation with the owner's budget, even if the tabs use
+	// different attempt UUIDs. A failed attempt can be retried explicitly.
+	if stop != nil {
+		var busy, completed bool
+		err := tx.QueryRowContext(ctx, `SELECT s.result_hash IS NOT NULL, EXISTS (
+			SELECT 1 FROM memql_meli_scene_generations g WHERE g.owner_id=s.owner_id
+			AND g.request_id=s.attempt_id AND g.state='pending' AND g.started_at>clock_timestamp()-interval '15 minutes')
+			FROM memql_meli_session_layouts s WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.schema_hash=$3
+			AND s.goal_id=$4 AND s.stop_id=$5 AND s.group_key=$6 AND s.eligible FOR UPDATE`, owner, scope, shape, stop.Goal, stop.ID, stop.Group).Scan(&completed, &busy)
+		if errors.Is(err, sql.ErrNoRows) || completed {
+			return nil, reset, errMeliStopConflict
+		}
+		if err != nil {
+			return nil, reset, err
+		}
+		if busy {
+			return nil, reset, errContourGenerationPending
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET attempt_id=$1 WHERE goal_id=$2 AND stop_id=$3`, requestID, stop.Goal, stop.ID); err != nil {
+			return nil, reset, err
+		}
 	}
 	if initial {
 		if scene, err := availableMeliDefault(ctx, tx, owner, scope, shape); scene != nil || err != nil {
@@ -274,10 +297,17 @@ func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requ
 	// Keep the stop and paid result atomic. Replaying the inference receipt
 	// then reopens the same stop even if the client lost the first response.
 	if stop != nil {
-		_, err = tx.ExecContext(ctx, `INSERT INTO memql_meli_session_layouts(goal_id,group_key,schema_hash,stop_id,owner_id,account_scope,previous_hash,result_hash,request_hash)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, stop.Goal, stop.Group, shape, stop.ID, owner, scope, contourDigest(original), contourDigest(raw), inputHash)
+		result, err = tx.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET result_hash=$1,request_hash=$2
+			WHERE owner_id=$3 AND account_scope=$4 AND schema_hash=$5 AND goal_id=$6 AND stop_id=$7 AND attempt_id=$8
+			AND group_key=$9 AND previous_hash=$10 AND result_hash IS NULL AND eligible`,
+			contourDigest(raw), inputHash, owner, scope, shape, stop.Goal, stop.ID, requestID, stop.Group, contourDigest(original))
 		if err != nil {
 			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n != 1 {
+			return errMeliStopConflict
 		}
 	}
 	return tx.Commit()

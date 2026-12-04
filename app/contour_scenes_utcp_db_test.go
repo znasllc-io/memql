@@ -66,6 +66,22 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 		return result
 	}
 	initial := req("PUT", key, "{"+scene+"}", claims, 200)
+	defer pool.Exec("DELETE FROM memql_meli_action_usage WHERE owner_id=$1", owner)
+	const event = `{"action":"open","presentation":"records","eventId":"99c4c13a-b95e-4cca-96ac-63d10c78e5a7"}`
+	req("POST", key+"/usage", event, claims, 204)
+	req("POST", key+"/usage", event, claims, 204)
+	req("POST", key+"/usage", strings.Replace(event, "open", "arbitrary", 1), claims, 400)
+	req("POST", key+"/usage", strings.Replace(event, "open", "ask.search", 1), claims, 204)
+	scoped := claims
+	scoped.Partitions = map[string]string{"account": "another"}
+	req("POST", key+"/usage", event, scoped, 204)
+	usage := meliUsageProfile(ctx, pool, owner, contourDigest([]byte("{}")), strings.Repeat("a", 64))
+	if len(usage) != 2 || usage[0].Uses != 1 || usage[1].Uses != 1 {
+		t.Fatalf("expected two independent, deduplicated actions: %#v", usage)
+	}
+	if got := meliUsageProfile(ctx, pool, owner, contourDigest([]byte(`{"account":"another"}`)), strings.Repeat("a", 64)); len(got) != 0 {
+		t.Fatalf("preferences crossed an account boundary: %#v", got)
+	}
 	if initial["default"] == nil || initial["starred"] == nil || len(initial["liked"].([]any)) != 0 {
 		t.Fatalf("first registration should return the neutral default: %v", initial)
 	}
@@ -411,7 +427,7 @@ func TestMeliInitialLayoutUsesOneClaimAndKeepsItsDefault(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		go func(i int) {
 			id := fmt.Sprintf("a3a89155-b35f-4403-875e-%012d", i)
-			_, _, err := claimMeliLayout(ctx, db, owner, scope, shape, id, digest, true)
+			_, _, err := claimMeliLayout(ctx, db, owner, scope, shape, id, digest, true, nil)
 			claims <- claimed{id, err}
 		}(i)
 	}
@@ -449,7 +465,7 @@ func TestMeliInitialLayoutUsesOneClaimAndKeepsItsDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	newID := "6731977d-7df7-4480-94ad-0094d6eb7135"
-	replayed, _, err := claimMeliLayout(ctx, db, owner, scope, shape, newID, digest, true)
+	replayed, _, err := claimMeliLayout(ctx, db, owner, scope, shape, newID, digest, true, nil)
 	if err != nil || replayed == nil || !equivalentMeliLayout(*replayed, design) {
 		t.Fatalf("returning default: %+v %v", replayed, err)
 	}

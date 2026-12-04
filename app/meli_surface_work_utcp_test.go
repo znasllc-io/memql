@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -200,6 +201,58 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	q.Context.Segmented = true
 	q.Directory = &meliLayoutStop{Goal: work.GoalID, Surface: "settings", Group: "search-0", ID: q.RequestID}
 	call(authorized, "POST", key+"/feedback", map[string]any{"action": "like", "scene": q.Scene, "reason": "Keep sections recognizable"}, 204)
+	preview := func(req meliGenerationRequest) map[string]any {
+		return map[string]any{"instruction": req.Instruction, "scene": req.Scene, "context": req.Context, "directory": req.Directory}
+	}
+	call(authorized, "POST", key+"/regenerate", q, 409)
+	call(actor(owner, "beta"), "POST", key+"/preview", preview(q), 403)
+	call(actor("another-owner", "alpha"), "POST", key+"/preview", preview(q), 403)
+	mismatch := auth.ContextWithAccess(authorized, &auth.AccessContext{UserId: "different-principal", Role: auth.RoleOwner})
+	call(mismatch, "POST", key+"/preview", preview(q), 403)
+	call(mismatch, "POST", key+"/regenerate", q, 403)
+	call(context.Background(), "POST", key+"/preview", preview(q), 403)
+	call(context.Background(), "POST", key+"/regenerate", q, 403)
+	malformed := preview(q)
+	malformed["records"] = []string{"Unexpected application data"}
+	call(authorized, "POST", key+"/preview", malformed, 400)
+	wrongShape := preview(q)
+	bad := q.Scene
+	bad.Fields = []string{"privateKey"}
+	wrongShape["scene"] = bad
+	call(authorized, "POST", key+"/preview", wrongShape, 400)
+	assessed := call(authorized, "POST", key+"/preview", preview(q), 200)
+	var draft meliLayoutRevision
+	require.NoError(t, json.Unmarshal(assessed, &draft))
+	require.Equal(t, q.Instruction, *draft.Instruction)
+	require.True(t, *draft.Eligible)
+	require.NotEmpty(t, *draft.Reply)
+	require.Empty(t, draft.Result)
+	require.JSONEq(t, `[`+string(assessed)+`]`, string(call(authorized, "GET", mine, nil, 200)))
+	require.JSONEq(t, string(assessed), string(call(authorized, "POST", key+"/preview", preview(q), 200)))
+	rewrite := q
+	rewrite.Instruction = "Please make this a grid"
+	call(authorized, "POST", key+"/preview", preview(rewrite), 409)
+	call(authorized, "POST", key+"/regenerate", rewrite, 409)
+	declined := q
+	declined.Instruction = "What is tomorrow's weather?"
+	newStop := *q.Directory
+	newStop.ID = "bc0f9998-bc92-4d1f-b3b5-c56b441989dd"
+	newStop.Group = "search-1"
+	declined.Directory = &newStop
+	var refusal meliLayoutRevision
+	refusedWire := call(authorized, "POST", key+"/preview", preview(declined), 200)
+	require.NoError(t, json.Unmarshal(refusedWire, &refusal))
+	require.False(t, *refusal.Eligible)
+	require.NotEmpty(t, *refusal.Reply)
+	call(authorized, "POST", key+"/regenerate", declined, 422)
+	require.JSONEq(t, `[`+string(refusedWire)+`]`, string(call(authorized, "GET", path(key, "settings", "search-1"), nil, 200)))
+	q.Confirmed = false
+	call(authorized, "POST", key+"/regenerate", q, 400)
+	q.Confirmed = true
+	require.Zero(t, provider.resolves)
+	var attempts int
+	require.NoError(t, db.DB.QueryRow("SELECT COUNT(*) FROM memql_meli_scene_generations WHERE owner_id=$1", owner).Scan(&attempts))
+	require.Zero(t, attempts)
 	raw := call(authorized, "POST", key+"/regenerate", q, 200)
 	var generated struct {
 		Scene contourScene `json:"scene"`
@@ -211,15 +264,19 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.Equal(t, 1, provider.calls)
 	history := call(authorized, "GET", mine, nil, 200)
 	var revisions []struct {
-		ID               string
-		Previous, Result contourScene
+		ID, Instruction, Reply string
+		Eligible               bool
+		Previous, Result       contourScene
 	}
 	require.NoError(t, json.Unmarshal(history, &revisions))
 	require.Len(t, revisions, 1)
 	require.Equal(t, q.Directory.ID, revisions[0].ID)
+	require.Equal(t, q.Instruction, revisions[0].Instruction)
+	require.True(t, revisions[0].Eligible)
+	require.Equal(t, *draft.Reply, revisions[0].Reply)
 	require.Equal(t, q.Scene, revisions[0].Previous)
 	require.Equal(t, generated.Scene, revisions[0].Result)
-	require.JSONEq(t, "[]", string(call(authorized, "GET", path(key, "settings", "search-1"), nil, 200)))
+	require.JSONEq(t, "[]", string(call(authorized, "GET", path(key, "settings", "search-2"), nil, 200)))
 	require.JSONEq(t, "[]", string(call(authorized, "GET", path("/meli/scenes/"+strings.Repeat("b", 64), "settings", "search-0"), nil, 200)))
 	call(actor(owner, "beta"), "GET", mine, nil, 403)
 	call(actor("another-owner", "alpha"), "GET", mine, nil, 403)
@@ -229,12 +286,57 @@ func TestMeliDailyWorkLayoutStop(t *testing.T) {
 	require.JSONEq(t, string(history), string(call(authorized, "GET", mine, nil, 200)))
 	resolves := provider.resolves
 	require.JSONEq(t, string(raw), string(call(authorized, "POST", key+"/regenerate", q, 200)))
-	q.Instruction = "An unrelated request on this same stop"
+	q.Instruction = "Please show these choices in a grid instead"
 	call(authorized, "POST", key+"/regenerate", q, 409)
 	require.Equal(t, resolves, provider.resolves)
 	require.Equal(t, 1, provider.calls)
 	var reservations int
 	require.NoError(t, db.DB.QueryRow(`SELECT count(*) FROM memql_meli_scene_generations WHERE owner_id=$1`, owner).Scan(&reservations))
 	require.Zero(t, reservations)
+	// A blank proposal and its explicit default are the same saved exchange.
+	q.Instruction = " "
+	raceStop := *q.Directory
+	raceStop.Group = "search-3"
+	raceStop.ID = "e25f34d7-5a4e-40a1-ba24-99e34110caee"
+	q.Directory = &raceStop
+	emptyDraft := call(authorized, "POST", key+"/preview", preview(q), 200)
+	require.Contains(t, string(emptyDraft), defaultMeliLayoutInstruction)
+	q.Instruction = defaultMeliLayoutInstruction
+	require.JSONEq(t, string(emptyDraft), string(call(authorized, "POST", key+"/preview", preview(q), 200)))
+	// Two tabs can use different request IDs for the same exchange; only one
+	// reservation may commit before Fleet dispatch.
+	var wg sync.WaitGroup
+	reserved := make(chan error, 2)
+	for _, attempt := range []string{"8275cde1-12b3-435c-83c1-aaea5e23ec18", "c3fb4d04-41d7-45b8-abdd-23fec192f02c"} {
+		wg.Add(1)
+		go func(requestID string) {
+			defer wg.Done()
+			_, _, err := claimMeliLayout(ctx, db.DB, owner, scope, strings.Repeat("a", 64), requestID, "digest", false, &raceStop)
+			reserved <- err
+		}(attempt)
+	}
+	wg.Wait()
+	close(reserved)
+	var admitted, alreadyPending int
+	for err := range reserved {
+		if err == nil {
+			admitted++
+		} else if errors.Is(err, errContourGenerationPending) {
+			alreadyPending++
+		} else {
+			t.Fatal(err)
+		}
+	}
+	require.Equal(t, 1, admitted)
+	require.Equal(t, 1, alreadyPending)
+	// Rows from before the proposal migration still reopen with their exact
+	// descriptor pair. There is no historical request text to display.
+	_, err = db.DB.ExecContext(ctx, `UPDATE memql_meli_session_layouts SET instruction=NULL,eligible=NULL,reply=NULL WHERE owner_id=$1 AND result_hash IS NOT NULL`, owner)
+	require.NoError(t, err)
+	legacy := call(authorized, "GET", mine, nil, 200)
+	require.NotContains(t, string(legacy), `"instruction"`)
+	require.NotContains(t, string(legacy), `"reply"`)
+	require.NotContains(t, string(legacy), `"eligible"`)
+	require.Contains(t, string(legacy), `"result"`)
 
 }

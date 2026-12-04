@@ -317,7 +317,7 @@ func (a *AppInference) ServeForwardedAppCall(ctx context.Context, registrationId
 	}
 	// Judged on THIS replica's live descriptor, never the sender's row: the
 	// machine may have reconnected with another Cockpit since.
-	if toolFreeOnly {
+	if toolFreeOnly || meliLayoutRequiresInferenceOnly(req) {
 		if d, ok := w.AppDescriptor(req.AppId); appToolFreeRefusal(d, ok, req.AppId) != "" {
 			return memqlengine.AppCallResult{}, true, &memqlengine.AppUnavailable{
 				AppId: req.AppId, Considered: map[string]string{registrationId: appToolFreeRefusal(d, ok, req.AppId)}, Total: 1,
@@ -663,7 +663,7 @@ func (a *AppInference) selectMachine(ctx context.Context, owner string, req memq
 				continue
 			}
 		}
-		if toolFreeOnly {
+		if toolFreeOnly || meliLayoutRequiresInferenceOnly(req) {
 			if d, ok := w.AppDescriptor(req.AppId); appToolFreeRefusal(d, ok, req.AppId) != "" {
 				considered[cand.RegistrationId] = appToolFreeRefusal(d, ok, req.AppId)
 				continue

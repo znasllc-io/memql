@@ -30,6 +30,10 @@ type ChatAIProvider interface {
 	CallChat(ctx context.Context, messages []ChatMessage) (string, error)
 }
 
+// MeliLayoutSchema identifies a text-only visual design request across the
+// Fleet hop. A worker must advertise inference-only execution to receive it.
+const MeliLayoutSchema = "meli_visual_layout"
+
 // StructuredSchema describes a JSON schema that the provider enforces on
 // the model's output. Used by ChatStructuredProvider for all "logic"
 // prompts (routing, classification, prediction, config suggestion) --

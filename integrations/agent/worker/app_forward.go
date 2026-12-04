@@ -699,6 +699,10 @@ func canForwardTo(c Candidate, forward *ForwardRouter, self string) bool {
 	return strings.TrimSpace(c.ConnectedNodeId) != strings.TrimSpace(self)
 }
 
+func meliLayoutRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
+	return req.Schema != nil && req.Schema.Name == common.MeliLayoutSchema
+}
+
 // appCandidateRefusal says why the PERSISTED row c cannot carry owner's call
 // to appId, or "". It is appMachineRefusal's question asked of the row, for a
 // machine this node has no live handle on; the holder asks the live
@@ -732,7 +736,7 @@ func appCandidateRefusal(c Candidate, owner string, req memqlengine.AppCallReque
 			return "its harness (" + d.Harness + ") cannot return a structured answer"
 		}
 	}
-	if toolFreeOnly {
+	if toolFreeOnly || meliLayoutRequiresInferenceOnly(req) {
 		d, ok := descriptorFor(c.AppDescriptors, req.AppId)
 		return appToolFreeRefusal(d, ok, req.AppId)
 	}

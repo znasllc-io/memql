@@ -31,7 +31,7 @@ import (
 
 func settingsGenerationRequest() meliGenerationRequest {
 	return meliGenerationRequest{
-		RequestID: "7e370bef-0f8a-45fa-8ea9-5020054fa56d", Provider: "codex",
+		Confirmed: true, RequestID: "7e370bef-0f8a-45fa-8ea9-5020054fa56d", Provider: "codex",
 		Instruction: "Give these settings a little more room to breathe, please.",
 		Scene:       contourScene{Version: 1, Kind: "collection", Accent: "fern", Fields: []string{"name", "section"}, Parts: []contourPart{{Type: "records", Fields: []string{"name", "section"}}}},
 		Context:     meliLayoutContext{View: "settings", Many: true, Choices: true, Deck: true, Pagination: true, Controls: true, Fields: []meliLayoutField{{Name: "name", Type: "string"}, {Name: "section", Type: "string", Groupable: true}}},
@@ -110,7 +110,7 @@ func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 	}
 	d.Status = "unsupported"
 	d.Explanation = "This view has no numeric fields for a chart."
-	if _, reason, err := parse(d, nil); err != nil || reason != d.Explanation {
+	if _, reason, err := parse(d, nil); err != nil || reason != "That request cannot be applied to this view’s layout." {
 		t.Fatalf("unsupported reason: %q %v", reason, err)
 	}
 }
@@ -317,6 +317,10 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 		t.Fatalf("a missing provider spent quota: count=%d err=%v", attempts, err)
 	}
 	p.offline = false
+	q.Confirmed = false
+	post("/regenerate", q, 400)
+	q.Confirmed = true
+	q.Instruction = "    "
 	first := post("/regenerate", q, 200)
 	var result struct {
 		Scene contourScene `json:"scene"`
@@ -324,6 +328,10 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	if err := json.Unmarshal(first, &result); err != nil || len(result.Scene.Parts) != 1 || result.Scene.Parts[0].Type != "summary" {
 		t.Fatalf("wrong result: %s", first)
 	}
+	if p.prompt.Instruction != defaultMeliLayoutInstruction {
+		t.Fatal("blank request did not send the effective default instruction to Fleet")
+	}
+	q.Instruction = defaultMeliLayoutInstruction
 	p.offline = true
 	if got := post("/regenerate", q, 200); !bytes.Equal(got, first) || p.calls != 1 || p.resolves != 2 {
 		t.Fatalf("replay issued an inference: calls=%d resolves=%d", p.calls, p.resolves)
@@ -353,7 +361,7 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	if p.calls != 3 || len(p.prompt.Recent) != 2 || len(p.prompt.Untried) != 0 {
 		t.Fatalf("explicit return to an earlier design: calls=%d, prompt=%+v", p.calls, p.prompt)
 	}
-	q.Instruction = "reuse id with a different instruction"
+	q.Instruction = "Group these settings in a grid"
 	post("/regenerate", q, 400)
 
 	// Fill the remaining slots using only this isolated test owner. A quota
@@ -430,6 +438,10 @@ func TestMeliInitialLayoutDailyWorkRoute(t *testing.T) {
 	}
 	q := settingsGenerationRequest()
 	q.Context.View = "Settings"
+	q.WorkGoalID = settings.GoalID
+	call("POST", key+"/initialize", q, 400)
+	q.Confirmed = false
+	q.Instruction = ""
 	q.WorkGoalID = apps.GoalID
 	call("POST", key+"/initialize", q, 403)
 	require.Zero(t, provider.resolves)
