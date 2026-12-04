@@ -86,7 +86,12 @@ func askPublicActivity(event WorkEvent, key string) WorkEvent {
 	if accessReferencePattern.MatchString(event.ErrorID) {
 		failure.ErrorID = event.ErrorID
 	}
-	return WorkEvent{ID: event.ID, Kind: event.Kind, Phase: event.Phase, At: event.At, Error: failure.Error(), ErrorID: failure.ErrorID}
+	public := WorkEvent{ID: event.ID, Kind: event.Kind, Phase: event.Phase, At: event.At, Error: failure.Error(), ErrorID: failure.ErrorID}
+	if event.Kind == "action" && event.Phase == "fallback" && event.Name == "Routing message" {
+		public.Name = "Routing message"
+		public.Error = "Routing was skipped. The message continued as a new request."
+	}
+	return public
 }
 
 func (turn *AskTurn) failureKey(conversationID string) string {
