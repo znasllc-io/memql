@@ -57,6 +57,8 @@ export interface UtilityControls {
   clearFilter?: Action;
 }
 interface Props {
+  workGoalId?: string;
+  directoryGoal?: string;
   scope: string;
   items: UtilityItem[];
   schema?: Data;
@@ -111,6 +113,8 @@ function initialChoices(
 }
 
 export function GeneratedUtility({
+  workGoalId,
+  directoryGoal,
   scope,
   items,
   schema = noSchema,
@@ -190,6 +194,8 @@ export function GeneratedUtility({
     model,
     {
       choices: true,
+      workGoalId,
+      directory: directoryGoal && (scope === "settings" || scope === "apps") ? { goal: directoryGoal, surface: scope } : undefined,
       enabled: live.size > 0,
       capabilities: {
         pagination: paged,

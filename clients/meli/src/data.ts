@@ -1,4 +1,5 @@
-import { LayoutRequestHint, readLayoutRecovery } from "./generationRecovery";
+import type { generationContext } from "./visualFeedback";
+import { LayoutRequestHint, readLayoutRecovery, remainingWait } from "./generationRecovery";
 import { MeliFailure, InputHint, supportId } from "./problems";
 import type { CredentialSource } from "./runtime/identity";
 import {
@@ -53,7 +54,7 @@ export function api(source: CredentialSource) {
         );
       // This route returns a short explanation for a model refusal, quota, or
       // Fleet availability. Keep it in the pending revision on the canvas.
-      if (/^\/meli\/scenes\/[a-f0-9]{64}\/regenerate$/.test(path)) {
+      if (/^\/meli\/scenes\/[a-f0-9]{64}\/(?:regenerate|initialize)$/.test(path)) {
         const text =
           record(data) && typeof data.message === "string"
             ? data.message.slice(0, 360)
@@ -91,6 +92,11 @@ export async function fetchScene(
   content: Content,
   signal: AbortSignal,
   previousDeckScope?: string,
+  firstOpen?: {
+    workGoalId: string;
+    context: ReturnType<typeof generationContext>;
+    generating: () => void;
+  },
 ): Promise<{
   key: string;
   spec: Scene | null;
@@ -98,10 +104,12 @@ export async function fetchScene(
   liked: Scene[];
   starred: Scene | null;
 }> {
+  const workQuery = firstOpen ? "?" + new URLSearchParams({ workGoalId: firstOpen.workGoalId,
+    workSurface: firstOpen.context.view === "Settings" ? "settings" : "apps" }) : "";
   async function read(sceneScope: string) {
     const key = await shapeHash(sceneScope, schema, content);
     signal.throwIfAborted();
-    const data = await request("/meli/scenes/" + key, "GET", undefined, signal);
+    const data = await request("/meli/scenes/" + key + (sceneScope === scope ? workQuery : ""), "GET", undefined, signal);
     signal.throwIfAborted();
     return { key, data: record(data) ? data : {} };
   }
@@ -132,7 +140,7 @@ export async function fetchScene(
     const rejected = Array.isArray(data.rejected)
       ? data.rejected.flatMap((s) => checked(s) ?? [])
       : [];
-    const starred = checked(data.starred);
+    const starred = checked(data.default ?? data.starred);
     const liked = Array.isArray(data.liked)
       ? data.liked.flatMap((s) => checked(s) ?? [])
       : [];
@@ -159,14 +167,40 @@ export async function fetchScene(
     : null;
   const spec = compose(content, state.rejected, prior ?? content.proposed);
   if (!spec) return state;
-  const saved = await request(path, "PUT", {
-    scene: spec,
-    ...(legacy ? { previousShape: legacy.key } : {}),
-  }, signal);
+  let saved: unknown;
+  if (firstOpen && !prior) {
+    firstOpen.generating();
+    const body = { requestId: crypto.randomUUID(), provider: "codex", scene: spec, instruction: "",
+      workGoalId: firstOpen.workGoalId, context: firstOpen.context };
+    for (;;) {
+      try {
+        saved = await request(path + "/initialize", "POST", body, signal);
+        break;
+      } catch (e) {
+        if (!(e instanceof LayoutRequestHint && e.status === 409 && e.recovery.kind === "retryAfter")) throw e;
+        // A different tab or device is already generating this view. Await its
+        // committed default instead of launching a second inference.
+        await new Promise<void>((resolve, reject) => {
+          signal.throwIfAborted();
+          const abort = () => { clearTimeout(timer); reject(signal.reason); };
+          const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); },
+            Math.max(150, Math.min(5000, remainingWait(e.recovery))));
+          signal.addEventListener("abort", abort, { once:true });
+        });
+      }
+    }
+    if (!record(saved) || !snapshot(saved).spec)
+      throw new MeliFailure("Meli couldn’t open the generated layout.");
+  } else {
+    saved = await request(path + workQuery, "PUT", {
+      scene: spec,
+      ...(legacy ? { previousShape: legacy.key } : {}),
+    }, signal);
+  }
   signal.throwIfAborted();
   if (!record(saved)) return { ...state, spec };
-  // Another client may have registered its own first layout, cleared its
-  // favorite, or disliked this proposal while our initial GET was in flight.
+  // Use the committed winner if another client registered a layout or changed
+  // its default or vote while the initial read was in flight.
   const registered = snapshot(saved);
   registered.spec ??= compose(content, registered.rejected, spec);
   return registered;

@@ -39,6 +39,7 @@ import { WorkSessions } from "./runtime/workSessions";
 import { useVoice } from "./runtime/voice";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import { api } from "./data";
+import { DailyDirectories, type DirectoryPlace } from "./dailyDirectory";
 import { NoticeInbox, type NoticeArea } from "./notifications";
 import { Collection, type ReadInput } from "./CollectionSession";
 import {
@@ -92,6 +93,8 @@ function Workspace() {
   const accessEpoch = scope.accessKey,
     connection = client.connection,
     request = useMemo(() => api(authSource), [authSource]);
+  const directories = useMemo(() => new DailyDirectories(request), [request]);
+  const directoryIntent = useRef(0);
   const sessions = useMemo(() => new WorkSessions(client), [client]);
   const historyAllowed = scope.readable.includes("app:ask"),
     workAllowed = historyAllowed || scope.readable.includes("app:nexus");
@@ -276,7 +279,8 @@ function Workspace() {
           (t.name === "calendarCreate" && t.kind === "tool")),
     );
   const openCell = (row: HiveGoal) => {
-    if (historyAllowed && (row.session || row.run))
+    if (row.surface) push({ type: row.surface, goalId: row.id });
+    else if (historyAllowed && (row.session || row.run))
       push({ type: "session", id: row.session, run: row.run, goalId: row.id });
     else push({ type: "goal", row });
   };
@@ -292,8 +296,17 @@ function Workspace() {
         activeSubmission.current === activeTurn.id)
       inbox.record(activeTurn.error, "work");
   }, [activeTurn?.id, activeTurn?.error, inbox]);
+  function changeDirectory(next: Place) {
+    if ((place.type !== "settings" && place.type !== "apps") || next.type !== place.type) return;
+    journey.replace(place, next, true);
+    if (next.searches && next.searches !== place.searches) {
+      void directories.save(next).catch(e => {
+        if (alive.current) setNote(problem(e, "Meli couldn’t save your place in this session."));
+      });
+    }
+  }
   const settingsSearch = place.type === "settings" ? directorySearch(
-    place, (next) => journey.replace(place, next, true),
+    place, changeDirectory,
     allApps.has("settings") ? workspaceDestinations : undefined,
   ) : undefined;
   const context =
@@ -306,10 +319,32 @@ function Workspace() {
       : place.type === "session"
         ? agentApp || place.context
         : undefined;
+  async function openDirectory(next: DirectoryPlace, intent: number) {
+    setReading(true);
+    try {
+      const { directory, refreshed } = await directories.open(next.type, next.goalId);
+      if (!alive.current || directoryIntent.current !== intent || current.current !== place) return;
+      historyCache.overviewUpdated = 0;
+      sessions.receipt(directory.receiptId!).conversationId = directory.receiptId;
+      journey.push(directory, undefined, refreshed);
+    } catch (e) {
+      if (alive.current && directoryIntent.current === intent && current.current === place)
+        setNote(problem(e, "Meli couldn’t open this daily session. Try opening it again."));
+    } finally {
+      if (alive.current && directoryIntent.current === intent) setReading(false);
+    }
+  }
   function push(next: Place) {
+    const intent = ++directoryIntent.current;
+    if (next.type === "settings" || next.type === "apps") {
+      // Appearance and app discovery remain available to an account without personal work access.
+      if (!historyAllowed && !next.goalId) journey.push(next);
+      else void openDirectory(next, intent);
+      return;
+    }
     if (
       !next.receiptId &&
-      ["context", "apps", "settings", "operation", "result"].includes(next.type)
+      ["context", "operation", "result"].includes(next.type)
     )
       journey.push({ ...next, receiptId });
     else journey.push(next);
@@ -485,7 +520,7 @@ function Workspace() {
           place, allApps, manual,
           (next) => {
             if (place.type === "apps" && next.type === "apps")
-              journey.replace(place, next, true);
+              changeDirectory(next);
             else push(next);
           },
           openOperation,
@@ -765,7 +800,7 @@ function Workspace() {
       (p) => p.finishedAt && Date.parse(p.finishedAt) > seenAt,
     ).length;
   const base: CanvasView = {
-    key: place.type + journey.index,
+    key: journey.viewKey,
     draftSeed: place.type === "session" ? place.draftSeed : undefined,
     focusComposer:
       place.type === "session" && place.focusComposer && !state.turns.length,
@@ -1109,6 +1144,7 @@ function Workspace() {
   if (place.type === "apps" && catalog?.directory)
     return (
       <AppPicker
+        workGoalId={place.goalId}
         key={base.key}
         view={{
           ...base,
@@ -1125,8 +1161,9 @@ function Workspace() {
         receiptId={receiptId}
         cancel={dismissUtility}
         save={(app) => {
-          if (allApps.has(app))
-            push({ type: "context", app, receiptId });
+          if (!allApps.has(app)) return;
+          if (app === "settings") push({ type: "settings" });
+          else push({ type: "context", app, receiptId });
         }}
       />
     );
@@ -1154,6 +1191,7 @@ function Workspace() {
   if (place.type === "settings" && settingsSearch)
     return (
       <Settings
+        workGoalId={place.goalId}
         key={base.key}
         view={{
           ...base,

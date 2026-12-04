@@ -21,7 +21,7 @@ export function singleStop(label: string): RailStops {
 type Stop = { key: string; description?: string };
 type Address = Extract<
   Place,
-  { type: "apps" | "settings" | "context" | "operation" | "time" | "calendar" }
+  { type: "apps" | "settings" | "context" | "operation" }
 >;
 
 function addressOf(place: Place): Address | undefined {
@@ -34,6 +34,7 @@ function addressOf(place: Place): Address | undefined {
       return {
         type: place.type,
         receiptId,
+        goalId: place.goalId,
         search: place.search,
         finding: place.finding,
         page: place.page,
@@ -54,31 +55,24 @@ function addressOf(place: Place): Address | undefined {
       };
     case "operation":
       return { type: place.type, receiptId, app: place.app, tool: place.tool };
-    case "time":
-      return {
-        type: place.type,
-        receiptId,
-        presentation: place.presentation,
-        path: [...place.path],
-        week: place.week,
-        byHour: place.byHour,
-        allCells: place.allCells,
-      };
-    case "calendar":
-      return {
-        type: place.type,
-        receiptId,
-        month: place.month,
-        day: place.day,
-      };
     default:
       // Other routes can carry record bodies or enter work creation/review.
       return undefined;
   }
 }
 
+const isHive = (type?: Place["type"]) => type === "time" || type === "calendar";
+const isDirectory = (type?: Place["type"]) => type === "settings" || type === "apps";
+function dailyKey(place: Place) {
+  return (place.type === "settings" || place.type === "apps") && place.goalId
+    ? JSON.stringify([place.type, place.goalId]) : undefined;
+}
 interface Visit {
   id: number;
+  snapshotVersion?: number;
+  kind?: Place["type"];
+  daily?: string;
+  saved?: { place: Place; position: CanvasPosition };
   parent?: Visit;
   origin?: {
     key: string;
@@ -95,7 +89,7 @@ export interface TurnSheet {
   image: HTMLCanvasElement;
   box: { x: number; y: number; w: number; h: number };
   night: boolean;
-  cursor: number;
+  cursor?: number;
 }
 export interface JourneyTurn {
   serial: number;
@@ -104,6 +98,7 @@ export interface JourneyTurn {
   take: () => TurnSheet | undefined;
 }
 export interface ViewRail {
+  showStops: boolean;
   turn?: JourneyTurn;
   capture: (read: () => TurnSheet | undefined) => void;
   focusOnArrival: (key: string) => void;
@@ -122,6 +117,8 @@ interface Range {
 // reopen from its address and resolve the current authorized catalog again.
 export class JourneyRail {
   private visits = new Map<number, Visit>();
+  private daily = new Map<string, Visit>();
+  private directoryRoots = new Map<string, Visit>();
   private byPosition = new WeakMap<CanvasPosition, Visit>();
   private mounted?: { visit: Visit; local: RailStops; label: string };
   private capture?: () => TurnSheet | undefined;
@@ -147,6 +144,24 @@ export class JourneyRail {
     return this.byPosition.get(position) ?? this.create(position);
   }
 
+  viewKey(position: CanvasPosition) {
+    const visit = this.visit(position);
+    return [visit.kind, visit.id, visit.snapshotVersion ?? 0].join("/");
+  }
+
+  savedPlace(position: CanvasPosition) {
+    return this.byPosition.get(position)?.saved?.place;
+  }
+
+  private remember(visit: Visit, place: Place, position: CanvasPosition) {
+    visit.kind = place.type;
+    const rootKey = dailyKey(place);
+    if (rootKey) this.directoryRoots.set(rootKey, visit);
+    visit.daily = rootKey ??
+      (["context", "operation", "result", "collection"].includes(place.type) ? visit.parent?.daily : undefined);
+    visit.saved = visit.daily ? { place, position } : undefined;
+  }
+
   ancestors(
     position: CanvasPosition,
     positions: CanvasPosition[],
@@ -154,7 +169,7 @@ export class JourneyRail {
     const available = new Map(positions.map((p) => [this.visit(p), p]));
     const parents: CanvasPosition[] = [];
     for (let visit = this.visit(position).parent; visit; visit = visit.parent) {
-      const existing = available.get(visit);
+      const existing = available.get(visit) ?? visit.saved?.position;
       if (existing) parents.push(existing);
     }
     return parents;
@@ -167,6 +182,7 @@ export class JourneyRail {
     next: CanvasPosition,
     place: Place,
     restored?: number,
+    refreshDirectory = false,
   ) {
     const parent = this.visit(prior);
     const active =
@@ -179,7 +195,9 @@ export class JourneyRail {
     };
     const address = addressOf(place);
     const addressKey = address && JSON.stringify(address);
-    let visit = restored === undefined ? undefined : this.visits.get(restored);
+    const key = dailyKey(place);
+    let visit = restored !== undefined ? this.visits.get(restored) : key
+      ? (refreshDirectory ? this.directoryRoots : this.daily).get(key) : undefined;
     if (!visit && addressKey) {
       visit = [...this.visits.values()].find(
         (entry) =>
@@ -189,8 +207,27 @@ export class JourneyRail {
       );
     }
     if (visit) {
+      if (visit.saved) {
+        next = visit.saved.position;
+        if (refreshDirectory && key) {
+          // Another device changed the directory. Fitted offsets, revision
+          // groups and descendant anchors belong to the previous snapshot.
+          delete next.visuals;
+          delete next.deckRail;
+          delete next.resultOffset;
+          visit.stops = [];
+          visit.snapshotVersion = (visit.snapshotVersion ?? 0) + 1;
+          for (const child of this.visits.values()) {
+            if (child.parent === visit) child.parent = undefined;
+            if (child !== visit && child.daily === key) {
+              child.daily = undefined;
+              child.saved = undefined;
+            }
+          }
+        } else place = { ...visit.saved.place };
+      }
       this.byPosition.set(next, visit);
-      if (restored === undefined) {
+      if (restored === undefined && !key) {
         visit.order = ++this.order;
         visit.origin = origin;
         visit.address = address;
@@ -202,11 +239,18 @@ export class JourneyRail {
       visit.address = address;
       visit.addressKey = addressKey;
     }
+    // Reopening the daily work requests its current default. Following a rail
+    // stop or browser history instead preserves the explicitly viewed layout.
+    if (key && restored === undefined) next.visualDefaultOpen = { pending: true };
+    this.remember(visit, place, next);
     this.leave(prior, next, 1);
+    return { place, position: next };
   }
 
   replace(prior: CanvasPosition, next: CanvasPosition, place: Place) {
     const visit = this.visit(prior);
+    this.remember(visit, place, next);
+    if (visit.daily && !this.daily.has(visit.daily)) this.daily.set(visit.daily, visit);
     visit.address = addressOf(place);
     if (prior === next) return;
     visit.addressKey = visit.address && JSON.stringify(visit.address);
@@ -223,7 +267,7 @@ export class JourneyRail {
   prune(positions: CanvasPosition[]) {
     const live = new Set(positions.map((position) => this.visit(position)));
     for (const visit of this.visits.values()) {
-      if (live.has(visit)) continue;
+      if (live.has(visit) || visit.saved) continue;
       if (!visit.address || !visit.parent || !this.visits.has(visit.parent.id))
         this.visits.delete(visit.id);
     }
@@ -235,6 +279,7 @@ export class JourneyRail {
   leave(prior: CanvasPosition, next: CanvasPosition, direction: 1 | -1) {
     const from = this.visit(prior);
     const to = this.visit(next);
+    if (to.daily) this.daily.set(to.daily, to);
     if (this.mounted?.visit === from) {
       const { local, label } = this.mounted;
       from.stops = Array.from({ length: local.count }, (_, i) => {
@@ -279,10 +324,12 @@ export class JourneyRail {
     positions: CanvasPosition[],
     step: number,
     go: (step: number) => void,
-    restore: (place: Address, visit: number) => void,
+    restore: (place: Place, visit: number) => void,
   ): ViewRail {
     const current = this.visit(positions[step]!);
+    const showStops = !isHive(current.kind);
     return {
+      showStops,
       turn: this.turn,
       capture: (read) => {
         this.capture = read;
@@ -296,6 +343,7 @@ export class JourneyRail {
         return true;
       },
       bind: (local, label) => {
+        if (!showStops) return { active: 0, count: 0, at: () => { throw new RangeError("Hive has no page rail"); } };
         this.mounted = { visit: current, local, label };
         if (this.pending?.visit === current) {
           for (let i = 0; i < local.count; i++) {
@@ -314,6 +362,7 @@ export class JourneyRail {
         const ranges: Range[] = [];
         const children = new Map<Visit | undefined, Visit[]>();
         for (const visit of this.visits.values()) {
+          if (isHive(visit.kind) || isDirectory(visit.kind)) continue;
           const siblings = children.get(visit.parent) ?? [];
           siblings.push(visit);
           children.set(visit.parent, siblings);
@@ -343,7 +392,9 @@ export class JourneyRail {
           }
           if (from < length) ranges.push({ visit, from, to: length });
         }
-        for (const root of children.get(undefined) ?? []) append(root);
+        let root = current;
+        while (!isDirectory(root.kind) && root.parent && !isHive(root.parent.kind)) root = root.parent;
+        append(root);
 
         let active = 0,
           count = 0;
@@ -388,6 +439,7 @@ export class JourneyRail {
                   };
                   const dest = stepOf.get(target);
                   if (dest !== undefined) go(dest);
+                  else if (target.saved) restore({ ...target.saved.place }, target.id);
                   else if (target.address)
                     restore(structuredClone(target.address), target.id);
                 },

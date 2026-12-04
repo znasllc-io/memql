@@ -137,47 +137,87 @@ describe("operation branches on the journey rail", () => {
     expect(restore).toHaveBeenCalledWith(2);
   });
 
-  it("reopens an archived app directory and context from addresses and drops work creation routes", () => {
+  it("starts each directory on its own first stop and keeps every time browser outside those rails", () => {
     const journey = new Journey({ type: "time", path: [] });
-    const bind = (local: RailStops) =>
-      journey.rail
-        .forVisit(
-          journey.positions,
-          journey.index,
-          (step) => journey.at(step),
-          (place, id) => journey.push(place, id),
-        )
-        .bind(local, "Your Hive");
-    bind(singleStop("Your Hive"));
+    const bind = (local: RailStops) => journey.rail.forVisit(journey.positions, journey.index,
+      (step) => journey.at(step), (place, id) => journey.push(place, id)).bind(local, "Current view");
+    expect(bind(singleStop("Hive")).count).toBe(0);
+    journey.push({ type: "time", path: ["2026"] });
+    expect(bind(singleStop("Year")).count).toBe(0);
+    journey.push({ type: "time", presentation: "calendar", path: ["2026", "12"] });
+    expect(bind(singleStop("Month")).count).toBe(0);
+    journey.push({ type: "calendar", month: "2026-12" });
+    expect(bind(singleStop("Calendar")).count).toBe(0);
     journey.push({ type: "apps" });
-    const apps = journey.entries[1]!;
-    const searched = { type: "apps" as const, search: "fleet", start: 3 };
-    journey.replace(apps, searched, true);
-    bind(singleStop("Apps"));
-    journey.push({ type: "context", app: "fleet", topic: "Explore records" });
-    bind(singleStop("Fleet"));
-    journey.push({ type: "session", draftSeed: "start a task" });
-    bind(singleStop("Draft work"));
-    journey.at(0);
-    bind(singleStop("Your Hive"));
+    expect(labels(bind(singleStop("Apps")))).toEqual(["Apps"]);
+    journey.push({ type: "context", app: "fleet" });
+    expect(labels(bind(singleStop("Fleet")))).toEqual(["Apps", "Fleet"]);
     journey.push({ type: "settings" });
-    const settings = bind(singleStop("Settings"));
-    expect(labels(settings)).toEqual([
-      "Your Hive",
-      "Settings",
-      "Apps",
-      "Fleet",
-    ]);
-    settings.at(3).open();
-    expect(journey.entries[journey.index]).toMatchObject({
-      type: "context",
-      app: "fleet",
-      topic: "Explore records",
-    });
-    const fleet = bind(singleStop("Fleet"));
-    fleet.at(2).open();
-    expect(journey.entries[journey.index]).toMatchObject(searched);
-    expect(journey.entries.some((page) => page.type === "session")).toBe(false);
+    const settings = bind(directory(0, ["Appearance", "Workspace"]));
+    expect(settings.active).toBe(0);
+    expect(labels(settings)).toEqual(["Appearance", "Workspace"]);
+    journey.at(5);
+    expect(labels(bind(singleStop("Fleet")))).toEqual(["Apps", "Fleet"]);
+  });
+
+  it("reopens the last daily detail and its original position after discarding that browser branch", () => {
+    const journey = new Journey({ type: "time", path: [] });
+    const bind = (label: string) => journey.rail.forVisit(journey.positions, journey.index,
+      (step) => journey.at(step), (place, id) => journey.push(place, id)).bind(singleStop(label), label);
+    const settings = { type: "settings", goalId: "daily-settings" } as const;
+    journey.push(settings);
+    const saved = journey.positions[1]!;
+    saved.appearanceDraft = "dark";
+    const workspace: Place = { ...settings, search: "services", start: 3 };
+    journey.replace(settings, workspace, true);
+    bind("Workspace");
+    journey.push(plan);
+    const detail = journey.positions[2]!;
+    detail.resultOffset = 4;
+    bind("Plan");
+    journey.at(0);
+    journey.push({ type: "apps", goalId: "daily-apps" });
+    expect(labels(bind("Apps"))).toEqual(["Apps"]);
+    journey.push(settings);
+    expect(journey.entries[journey.index]).toMatchObject(plan);
+    expect(journey.positions[journey.index]).toBe(detail);
+    expect(journey.settingsAppearanceOwner).toBe(saved);
+    const rail = bind("Plan");
+    expect(labels(rail)).toEqual(["Workspace", "Plan"]);
+    rail.at(0).open();
+    expect(journey.entries[journey.index]).toMatchObject(workspace);
+    expect(journey.positions[journey.index]).toBe(saved);
+    journey.push({ type: "settings", goalId: "tomorrow" });
+    expect(journey.positions[journey.index]).not.toBe(saved);
+    expect(labels(bind("Next day"))).toEqual(["Next day"]);
+    const afterReload = new Journey({ type: "time", path: [] });
+    afterReload.push(workspace);
+    expect(afterReload.entries[1]).toMatchObject({ goalId: "daily-settings", search: "services", start: 3 });
+    expect(afterReload.positions[1]?.appearanceDraft).toBeUndefined();
+  });
+
+  it("uses a newer authoritative directory snapshot while preserving local uncommitted choices", () => {
+    const journey = new Journey({ type: "time", path: [] });
+    const directory: Place = { type: "settings", goalId: "same-day" };
+    journey.push(directory);
+    const root = journey.positions[1]!;
+    const key = journey.rail.viewKey(root);
+    root.appearanceDraft = "dark";
+    root.deckRail = { signature: "stale layout", pages: new Map() };
+    root.resultOffset = 8;
+    journey.push(plan);
+    journey.push({ type: "time", path: ["2026"] });
+    journey.push({ ...directory, search: "Workspace", start: 3 }, undefined, true);
+    expect(journey.entries[journey.index]).toMatchObject({ type: "settings", search: "Workspace", start: 3 });
+    expect(journey.positions[journey.index]).toBe(root);
+    expect(journey.rail.viewKey(root)).not.toBe(key);
+    expect(root.appearanceDraft).toBe("dark");
+    expect(root.deckRail).toBeUndefined();
+    expect(root.resultOffset).toBeUndefined();
+    const bound = journey.rail.forVisit(journey.positions, journey.index, vi.fn(), vi.fn())
+      .bind(singleStop("Updated directory"), "Settings");
+    expect(labels(bound)).toEqual(["Updated directory"]);
+    expect(journey.at(1)).toMatchObject({ search: "Workspace", start: 3 });
   });
 
   it("maintains native Back and Forward after pushing from a rail return and restoring its old sibling", async () => {

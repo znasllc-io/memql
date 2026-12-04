@@ -59,6 +59,7 @@ const operationSchema = {
 };
 
 export function Settings({
+  workGoalId,
   view,
   request,
   receiptId,
@@ -69,6 +70,7 @@ export function Settings({
   register,
 }: {
   view: CanvasView;
+  workGoalId?: string;
   request: Request;
   receiptId: string;
   dismiss: () => void;
@@ -153,6 +155,8 @@ export function Settings({
   return (
     <GeneratedUtility
       scope="settings"
+      directoryGoal={workGoalId}
+      workGoalId={!inWorkspace && !search.clear ? workGoalId : undefined}
       sectionField="category"
       exclusiveGroup={inWorkspace ? undefined : "Appearance"}
       items={matches}

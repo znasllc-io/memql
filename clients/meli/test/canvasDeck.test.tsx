@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Canvas, type CanvasView } from "../src/Canvas";
 import type { ChoiceDeck } from "../src/choiceDeck";
 import { JourneyRail, singleStop } from "../src/journeyRail";
+import { Journey } from "../src/navigation";
 import type { Frame } from "../src/graphics.js";
 
 const gpu = vi.hoisted(() => ({
@@ -219,7 +220,7 @@ it("returns from a generated result through the same rail as its originating wor
   const journey = new JourneyRail();
   const work = {}, result = {}, go = vi.fn();
   journey.forVisit([work], 0, go, vi.fn()).bind(singleStop("New work"), "New work");
-  journey.push(work, result, { type: "settings" });
+  journey.push(work, result, { type: "result", app: "fleet", tool: "signals", label: "List signals", data: [], schema: {}, path: "root" });
   const ui = render(<Canvas view={{
     key: "result", heading: "List signals", trail: "Fleet", subtitle: "8 records",
     journeyRail: journey.forVisit([work, result], 1, go, vi.fn()),
@@ -240,6 +241,27 @@ it("returns from a generated result through the same rail as its originating wor
   expect(rect(current())).toEqual(center);
   fireEvent.click(card("Go to group 2 of 2"));
   expect(go).toHaveBeenCalledWith(1);
+});
+
+it("rolls Hive periods without exposing or claiming a route rail", () => {
+  const journey = new Journey({ type: "time", path: [] });
+  const go = vi.fn();
+  const view = (heading: string): CanvasView => ({
+    key: heading, heading, hive: true, emptyHive: {}, entries: [],
+    journeyRail: journey.rail.forVisit(journey.positions, journey.index, go, vi.fn()),
+  });
+  const ui = render(<Canvas view={view("Your Hive")} />);
+  for (const path of [["2026"], ["2026", "12"]]) {
+    journey.push({ type: "time", path });
+    ui.rerender(<Canvas view={view(path.join("/"))} />);
+    expect(frame().rail).toBeUndefined();
+    expect(frame().entry?.take()?.box.h).toBeGreaterThan(0);
+    expect(screen.queryByRole("group", { name: "Page navigation" })).toBeNull();
+    const surface = document.querySelector(".contour")!;
+    fireEvent.wheel(surface, { clientX: innerWidth - 20, clientY: innerHeight / 2, deltaY: -100 });
+    fireEvent.keyDown(surface, { key: "PageUp" });
+    expect(go).not.toHaveBeenCalled();
+  }
 });
 
 it("clips the body to the space between its header and composer when a software keyboard reduces height", () => {

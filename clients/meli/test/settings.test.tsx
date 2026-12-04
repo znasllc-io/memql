@@ -393,7 +393,7 @@ it("previews a staged theme throughout a Settings drill and returns the theme co
   expect(journey.settingsAppearanceOwner).toBe(owner);
 });
 
-it("recovers the originating preview when an archived Workspace operation is revisited from Apps", () => {
+it("recovers the originating preview when an archived Workspace operation is revisited from a sibling view", () => {
   const journey = new Journey({ type: "settings" });
   const owner = journey.positions[0]!;
   owner.appearanceDraft = "dark";
@@ -404,12 +404,12 @@ it("recovers the originating preview when an archived Workspace operation is rev
   bind("Your connections");
   journey.at(0);
   bind("Settings");
-  journey.push({ type: "apps" });
-  const rail = bind("Apps");
+  journey.push({ type: "notifications" });
+  const rail = bind("Notices");
   expect(journey.settingsAppearanceOwner).toBeUndefined();
   const connection = Array.from({ length: rail.count }, (_, i) => rail.at(i))
     .find((stop) => stop.description === "Your connections")!;
   connection.open();
-  expect(journey.entries[journey.index - 1]?.type).toBe("apps");
+  expect(journey.entries[journey.index - 1]?.type).toBe("notifications");
   expect(journey.settingsAppearanceOwner).toBe(owner);
 });

@@ -26,6 +26,7 @@ import {
   compose,
   record,
   sceneSignature,
+  checkedScene,
   type Content,
   type Data,
   type Scene,
@@ -57,6 +58,8 @@ export function useGeneratedScene(
     position,
     historyPosition,
     historyOwner = "original",
+    workGoalId,
+    directory,
     rememberSearch = false,
     searchTurn = 0,
     reportNotice,
@@ -67,6 +70,8 @@ export function useGeneratedScene(
     reportNotice?: (failure: MeliFailure) => void;
     rememberSearch?: boolean;
     historyOwner?: string;
+    workGoalId?: string;
+    directory?: { goal: string; surface: "settings" | "apps" };
     authorityKey?: string;
     start?: number;
     choices?: boolean;
@@ -109,7 +114,7 @@ export function useGeneratedScene(
   const ready = saved?.signature === signature;
   const spec = history.scene(historyOwner, ready ? cached : initial);
   const activeRevision = history.selected(historyOwner);
-  const isStarred = !!(
+  const isDefault = !!(
     spec &&
     saved?.starred &&
     sceneEquals(spec, saved.starred)
@@ -138,8 +143,14 @@ export function useGeneratedScene(
     revision: VisualRevision;
     stored?: Scene;
   } | null>(null);
+  const [loadAttempt, reload] = useReducer(n => n + 1, 0);
+  const [opening, setOpening] = useState<ChoiceDeck["progress"]>();
+  const [openRecovery, setOpenRecovery] = useState<ReturnType<typeof failureRecovery>>();
+  const defaultOpen = historyPosition?.visualDefaultOpen;
   useEffect(() => {
     const ctrl = new AbortController();
+    setOpening(undefined);
+    setOpenRecovery(undefined);
     show(initial);
     save(null);
     setPage(position?.resultOffset ?? 0);
@@ -150,9 +161,17 @@ export function useGeneratedScene(
     let retryable = false;
     function load() {
       retryable = false;
-      fetchScene(request, scope, schema, model, ctrl.signal, previousDeckScope)
+      fetchScene(request, scope, schema, model, ctrl.signal, previousDeckScope, workGoalId ? {
+        workGoalId, context: generationContext(model, choices, capabilities),
+        generating: () => setOpening({ id: "initial", state:"loading", message:"Codex is designing your layout…" }),
+      } : undefined)
         .then((result) => {
           if (!ctrl.signal.aborted) {
+            setOpening(undefined);
+            if (defaultOpen?.pending && result.spec) {
+              history.openDefault(historyOwner, signature, result.spec);
+              defaultOpen.pending = false;
+            }
             show(result.spec);
             save({ ...result, signature });
             notify("");
@@ -160,8 +179,16 @@ export function useGeneratedScene(
         })
         .catch((e) => {
           if (!ctrl.signal.aborted) {
-            retryable = temporaryFailure(e);
-            notify(problem(e, "Meli couldn’t load your visual preferences."));
+            const issue = problem(e, "Meli couldn’t load your visual preferences.");
+            if (workGoalId) {
+              if (e instanceof LayoutRequestHint && e.dailyLimit && e.recovery.kind === "retryAfter")
+                knownDailyLimit.set(request, e);
+              setOpening({ id: "initial", state: "error", message: messageText(issue) });
+              setOpenRecovery(failureRecovery(e));
+            } else {
+              retryable = temporaryFailure(e);
+              notify(issue);
+            }
           }
         });
     }
@@ -186,10 +213,34 @@ export function useGeneratedScene(
     enabled,
     resetOn,
     previousDeckScope,
+    workGoalId,
+    loadAttempt,
+    defaultOpen,
     position,
     setPage,
     history,
   ]);
+  const groupKey = directory && ready ? saved.key : undefined;
+  const goal = directory?.goal;
+  const surface = directory?.surface;
+  useEffect(() => {
+    if (!goal || !surface || !groupKey || !cached) return;
+    const ctrl = new AbortController();
+    const params = new URLSearchParams({ goal, surface, group: historyOwner });
+    void request("/meli/scenes/" + groupKey + "/session-layouts?" + params, "GET", undefined, ctrl.signal).then(raw => {
+      if (ctrl.signal.aborted || !Array.isArray(raw)) return;
+      const stops = raw.flatMap(row => {
+        if (!record(row) || typeof row.id !== "string") return [];
+        const previous = checkedScene(row.previous, model.fields, model.segmented);
+        const result = checkedScene(row.result, model.fields, model.segmented);
+        return previous && result ? [{ id: row.id, previous, result }] : [];
+      });
+      if (history.restore(historyOwner, signature, cached, stops)) repaint();
+    }).catch(error => {
+      if (!ctrl.signal.aborted) notify(problem(error, "Meli couldn’t load the earlier layouts for this session."));
+    });
+    return () => ctrl.abort();
+  }, [request, groupKey, goal, surface, historyOwner, history, signature, cached]);
   // An in-flight revision belongs to its authorized history. Following a
   // directory action can select a different preference shape on the same rail.
   useEffect(() => () => {
@@ -278,6 +329,7 @@ export function useGeneratedScene(
         "POST",
         {
           requestId: revision.requestId,
+          ...(directory && { directory: { ...directory, group: historyOwner, id: revision.id.slice((historyOwner + "/layout-").length) } }),
           provider: "codex",
           scene: spec,
           instruction: noteText,
@@ -344,7 +396,7 @@ export function useGeneratedScene(
   }
 
   async function vote(
-    action: "like" | "dislike" | "star" | "unstar",
+    action: "like" | "dislike" | "default",
     reason = "",
   ) {
     if (!spec || !saved || !ready || pending.current) return;
@@ -366,23 +418,12 @@ export function useGeneratedScene(
       if (ctrl.signal.aborted) return;
       if (currentSignature.current !== signature) return;
       const other = (s: Scene) => !sceneEquals(s, spec);
-      const liked =
-        action === "dislike"
-          ? saved.liked.filter(other)
-          : action === "unstar"
-            ? saved.liked
-            : [spec, ...saved.liked.filter(other)];
-      const rejected =
-        action === "dislike"
-          ? [spec, ...saved.rejected.filter(other)]
-          : saved.rejected.filter(other);
-      const starred =
-        action === "star"
-          ? spec
-          : action === "unstar" || (action === "dislike" && isStarred)
-            ? null
-            : saved.starred;
-      save({ ...saved, liked, rejected, starred });
+      const liked = action === "like" ? [spec, ...saved.liked.filter(other)] :
+        action === "dislike" ? saved.liked.filter(other) : saved.liked;
+      const rejected = action === "dislike" ? [spec, ...saved.rejected.filter(other)] :
+        action === "like" ? saved.rejected.filter(other) : saved.rejected;
+      save({ ...saved, liked, rejected, starred: action === "default" ? spec : saved.starred });
+      if (action === "default") show(spec);
       if (command) closeCommand();
     } catch (e) {
       if (!ctrl.signal.aborted)
@@ -401,6 +442,7 @@ export function useGeneratedScene(
   }
   const recovery = activeRevision?.progress?.state === "error" ? activeRevision.recovery : undefined;
   const duration = useRecoveryCountdown(recovery);
+  const openingWait = useRecoveryCountdown(openRecovery);
   const recoveryActions: Action[] = [];
   if (recovery?.kind === "revise") {
     recoveryActions.push({ label: "Revise request", invoke: () => begin("regenerate") });
@@ -427,24 +469,25 @@ export function useGeneratedScene(
     }),
   );
   actions.unshift({
-    label: "Favorite",
-    glyph: "star",
-    pressed: isStarred,
+    label: isDefault ? "Default layout" : "Set as default",
+    glyph: "bookmark",
+    pressed: isDefault,
     disabled,
-    description: isStarred
-      ? "Remove from favorites and keep your like"
-      : "Like this layout and use it by default for this view",
-    invoke: () => {
-      void vote(isStarred ? "unstar" : "star");
-    },
+    description: "Use this layout when opening this view",
+    invoke: () => { if (!isDefault) void vote("default"); },
   });
   return {
     spec,
     cached,
-    progress: activeRevision?.progress,
+    progress: opening ?? activeRevision?.progress,
     hasRevisions: history.hasRevisions(historyOwner),
-    withHistory: (deck: ChoiceDeck) =>
-      history.deck(
+    withHistory: (deck: ChoiceDeck): ChoiceDeck => opening ? {
+      ...deck, sections: undefined, choices: {layout: "stack", items: []}, progress: opening, start: 0,
+      controls: opening.state === "error" && openRecovery?.kind !== "none" ? [{
+        label: "Try again", detailLabel: openingWait, description: openingWait ? "Available in " + openingWait : undefined,
+        disabled: !!openingWait, invoke: reload,
+      }] : [], onPages: undefined,
+    } : history.deck(
         deck,
         historyOwner,
         authorityKey ?? signature,

@@ -1,5 +1,5 @@
 import type { ChoiceDeck, ChoiceDeckTrail } from "./choiceDeck";
-import type { Scene } from "./scene";
+import { sceneKey, type Scene } from "./scene";
 import type { LayoutRecovery } from "./generationRecovery";
 
 export interface VisualRevision {
@@ -45,6 +45,58 @@ export class VisualHistory {
         revisions: [],
       });
   }
+  openDefault(owner: string, shape: string, scene: Scene) {
+    const group = this.groups.get(owner);
+    if (!group || group.shape !== shape) return;
+    this.turn = undefined;
+    const key = sceneKey(scene);
+    if (key === sceneKey(group.original)) {
+      group.selected = owner;
+      return;
+    }
+    const matching = group.revisions.find(r => !r.progress && key === sceneKey(r.scene));
+    if (matching) {
+      group.selected = matching.id;
+      return;
+    }
+    // The default may have changed on another device. Keep the previous
+    // baseline and all existing revision addresses available in this work.
+    const previous = sceneKey(group.original);
+    if (!group.revisions.some(r => !r.progress && previous === sceneKey(r.scene))) {
+      const requestId = crypto.randomUUID();
+      group.revisions.unshift({
+        id: owner + "/layout-" + requestId, requestId, label: "Earlier layout",
+        scene: group.original, start: group.start, note: "",
+      });
+    }
+    group.original = scene;
+    group.selected = owner;
+  }
+  restore(owner: string, shape: string, current: Scene, stops: { id: string; previous: Scene; result: Scene }[]) {
+    if (!stops.length) return false;
+    this.remember(owner, shape, current, 0);
+    const group = this.groups.get(owner)!;
+    if (group.shape !== shape) return false;
+    const known = new Set(group.revisions.map(r => r.id));
+    const scenes = new Set([sceneKey(group.original), ...group.revisions.map(r => sceneKey(r.scene))]);
+    let changed = false;
+    for (const stop of stops) {
+      const id = owner + "/layout-" + stop.id;
+      if (known.has(id)) continue;
+      // A subsequently chosen default can differ from the layout that was on
+      // screen during generation. Keep both available for historical review.
+      const previous = sceneKey(stop.previous);
+      if (!scenes.has(previous)) {
+        group.revisions.push({ id: id + "-source", requestId: stop.id, label: "Earlier layout", scene: stop.previous, start: 0, note: "" });
+        scenes.add(previous);
+      }
+      group.revisions.push({ id, requestId: stop.id, label: "Layout " + (group.revisions.length + 2), scene: stop.result, start: 0, note: "" });
+      scenes.add(sceneKey(stop.result));
+      known.add(id);
+      changed = true;
+    }
+    return changed;
+  }
   hasRevisions(owner: string) {
     return !!this.groups.get(owner)?.revisions.length;
   }
@@ -76,9 +128,10 @@ export class VisualHistory {
     const last = this.selected(owner);
     if (last) last.start = start;
     else group.start = start;
-    const id = owner + "/layout-" + ++this.serial;
+    const requestId = crypto.randomUUID();
+    const id = owner + "/layout-" + requestId;
     const revision: VisualRevision = {
-      requestId: crypto.randomUUID(),
+      requestId,
       id,
       label:
         "Layout " +

@@ -62,8 +62,8 @@ export type Place = { receiptId?: string } & (
     }
   | { type: "suggestions"; selection?: string }
   | { type: "notifications"; notice?: string }
-  | ({ type: "settings" } & DirectorySearchState)
-  | ({ type: "apps" } & DirectorySearchState)
+  | ({ type: "settings"; goalId?: string } & DirectorySearchState)
+  | ({ type: "apps"; goalId?: string } & DirectorySearchState)
   | {
       type: "context";
       app: string;
@@ -97,6 +97,7 @@ export type Place = { receiptId?: string } & (
 
 export interface CanvasPosition {
   deckRail?: import("./deckRail").RailMemory;
+  visualDefaultOpen?: { pending: boolean };
   visuals?: {
     request: import("./data").Request;
     scope: string;
@@ -128,6 +129,7 @@ export class Journey {
   index = 0;
   constructor(start: Place) {
     this.entries = [start];
+    this.rail.replace(this.positions[0]!, this.positions[0]!, start);
   }
   get settingsAppearanceOwner(): CanvasPosition | undefined {
     const isWorkspaceDetail = (place: Place) =>
@@ -137,12 +139,12 @@ export class Journey {
     if (place.type === "settings") return current;
     if (!isWorkspaceDetail(place)) return;
     for (const parent of this.rail.ancestors(current, this.positions)) {
-      const entry = this.entries[this.positions.indexOf(parent)]!;
+      const entry = this.rail.savedPlace(parent) ?? this.entries[this.positions.indexOf(parent)]!;
       if (entry.type === "settings") return parent;
       if (!isWorkspaceDetail(entry)) return;
     }
   }
-  push(next: Place, restored?: number) {
+  push(next: Place, restored?: number, refreshDirectory = false) {
     const current = this.entries[this.index];
     if (restored === undefined && current?.type === "operation" && next.type === "operation" &&
         current.app === next.app && current.tool === next.tool && current.receiptId === next.receiptId)
@@ -166,14 +168,14 @@ export class Journey {
         position.calendarRow = prior.calendarRow;
       }
     }
-    this.rail.push(prior, position, next, restored);
-    this.entries.splice(this.index + 1, Infinity, next);
-    this.positions.splice(this.index + 1, Infinity, position);
+    const visit = this.rail.push(prior, position, next, restored, refreshDirectory);
+    this.entries.splice(this.index + 1, Infinity, visit.place);
+    this.positions.splice(this.index + 1, Infinity, visit.position);
     this.rail.prune(this.positions);
     return ++this.index;
   }
   replace(from: Place, next: Place, preservePosition = false) {
-    const at = this.entries.indexOf(from);
+    const at = this.entries[this.index] === from ? this.index : this.entries.indexOf(from);
     if (at < 0) return false;
     this.entries[at] = next;
     const prior = this.positions[at]!;
@@ -186,6 +188,8 @@ export class Journey {
     if (!Number.isInteger(i) || i < 0 || i >= this.entries.length) return null;
     if (i !== this.index) this.rail.leave(this.positions[this.index]!, this.positions[i]!, i > this.index ? 1 : -1);
     this.index = i;
+    const saved = this.rail.savedPlace(this.positions[i]!);
+    if (saved) this.entries[i] = { ...saved };
     return this.entries[i]!;
   }
 }
@@ -204,15 +208,16 @@ export function useJourney(start: Place) {
     window.addEventListener("popstate", handle);
     return () => window.removeEventListener("popstate", handle);
   }, [journey]);
-  function push(next: Place, restored?: number) {
+  function push(next: Place, restored?: number, refreshDirectory = false) {
     const previous = journey.index;
-    const step = journey.push(next, restored);
+    const step = journey.push(next, restored, refreshDirectory);
     if (step === previous) return;
     history.pushState({ canvas: id.current, step }, "");
-    set(next);
+    set(journey.entries[step]!);
   }
   return {
     place,
+    viewKey: journey.rail.viewKey(journey.positions[journey.index]!),
     settingsAppearanceOwner: journey.settingsAppearanceOwner,
     canGoBack: journey.index > 0,
     rail: journey.rail.forVisit(journey.positions, journey.index, (step) => {

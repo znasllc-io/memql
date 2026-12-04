@@ -45,6 +45,7 @@ import {
 } from "./hiveDrill";
 export interface HiveGoal extends Work {
   kind: "goal";
+  surface?: "settings" | "apps";
 }
 interface Bucket {
   key: string;
@@ -102,6 +103,8 @@ export function readHistory(v: unknown): Page {
       state: row.state,
       status: row.status,
       kind: "goal" as const,
+      ...(row.surface === "settings" || row.surface === "apps"
+        ? { surface: row.surface as "settings" | "apps" } : {}),
       run: typeof row.run === "string" ? row.run : undefined,
       session: typeof row.session === "string" ? row.session : undefined,
     };

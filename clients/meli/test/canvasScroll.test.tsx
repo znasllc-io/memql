@@ -707,15 +707,15 @@ describe("Meli canvas scrolling", () => {
     const vote = vi.fn();
     const view: CanvasView = {
       key: "results", heading: "Work", entries: [{ title: "Release", action: vi.fn() }],
-      feedbackActions: ["star", "like", "dislike", "regenerate"].map((glyph, i) => ({
-        label: ["Favorite", "Like visual", "Dislike visual", "Regenerate visual"][i]!,
+      feedbackActions: ["bookmark", "like", "dislike", "regenerate"].map((glyph, i) => ({
+        label: ["Set as default", "Like visual", "Dislike visual", "Regenerate visual"][i]!,
         glyph, invoke: vote,
       })),
     };
     render(<Canvas view={view} />);
     const surface = document.querySelector(".contour")!;
     const options = screen.getByRole("button", { name: "Layout feedback options" });
-    const favorite = () => screen.queryByRole("button", { name: "Favorite" });
+    const favorite = () => screen.queryByRole("button", { name: "Set as default" });
     fireEvent.pointerMove(options, { pointerType: "mouse" });
     act(() => options.focus());
     expect(favorite()).toBeNull();
@@ -724,7 +724,7 @@ describe("Meli canvas scrolling", () => {
     const group = screen.getByRole("group", { name: "View feedback" });
     expect(surface.querySelector("[title], svg title, [role=tooltip]")).toBeNull();
     const actions = within(group).getAllByRole("button");
-    expect(actions.map(a => a.textContent)).toEqual(["Favorite", "Like visual", "Dislike visual", "Regenerate visual"]);
+    expect(actions.map(a => a.textContent)).toEqual(["Set as default", "Like visual", "Dislike visual", "Regenerate visual"]);
     for (const [i, button] of actions.entries()) {
       expect(parseFloat(button.style.width)).toBeGreaterThanOrEqual(44);
       expect(parseFloat(button.style.height)).toBeGreaterThanOrEqual(44);

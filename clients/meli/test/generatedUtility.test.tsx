@@ -6,6 +6,7 @@ import type { CanvasView } from "../src/Canvas";
 import { InputHint } from "../src/problems";
 import { api } from "../src/data";
 import { Result } from "../src/Result";
+import { Journey } from "../src/navigation";
 import { contentOf, sceneKey, shapeHash, type Scene } from "../src/scene";
 
 let surface: CanvasView;
@@ -63,40 +64,40 @@ function scenes() {
     async (path: string, method = "GET", body?: unknown) => {
       const pref = body as { scene: Scene; action?: string; reason?: string };
       const key = path.replace(/\/(feedback|regenerate)$/, "");
-      if (method === "GET")
-        return {
+      const state = () => ({
           scene:
             starred.get(key) ?? liked.get(key)?.[0] ?? current.get(key) ?? null,
           rejected: rejected.get(key) ?? [],
           liked: liked.get(key) ?? [],
-          starred: starred.get(key) ?? null,
-        };
+          default: starred.get(key) ?? null,
+        });
+      if (method === "GET") return state();
       if (path.endsWith("/regenerate")) {
         const next = await design(pref.scene);
         current.set(key, next);
         return { scene: next };
       }
-      if (method === "PUT") current.set(key, pref.scene);
+      if (method === "PUT") {
+        current.set(key, pref.scene);
+        if (!starred.has(key)) starred.set(key, pref.scene);
+      }
       if (method === "POST") {
         const others = (s: Scene) => sceneKey(s) !== sceneKey(pref.scene);
-        if (pref.action === "like" || pref.action === "star")
+        if (pref.action === "like")
           liked.set(key, [
             pref.scene,
             ...(liked.get(key) ?? []).filter(others),
           ]);
-        if (pref.action === "star") starred.set(key, pref.scene);
-        if (pref.action === "unstar") starred.delete(key);
+        if (pref.action === "default") starred.set(key, pref.scene);
         if (pref.action === "dislike") {
           liked.set(key, (liked.get(key) ?? []).filter(others));
-          if (starred.has(key) && !others(starred.get(key)!))
-            starred.delete(key);
           rejected.set(key, [
             pref.scene,
             ...(rejected.get(key) ?? []).filter(others),
           ]);
         }
       }
-      return null;
+      return state();
     },
   );
   return { request, current, rejected, liked, starred, design };
@@ -129,40 +130,30 @@ describe("generated utility views", () => {
     await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
     expect(choices().map((c) => c.id)).toEqual(["read", "add", "change"]);
   });
-  it("shows the first registration winner immediately and honors un-favorite on reopen", async () => {
+  it("honors a concurrent first registration and keeps its default independent of Likes on reopen", async () => {
     let winner: Scene | null = null;
-    let favorite = true;
     const request = vi.fn(async (_path: string, method = "GET", raw?: unknown) => {
-      const body = raw as { scene: Scene; action?: string };
       if (method === "PUT") {
-        // Another device registered its list before this device proposed cards.
-        expect(body.scene.parts?.[0]?.type).toBe("summary");
-        winner = { ...body.scene, parts: [{ type: "records", fields: body.scene.fields }] };
+        const { scene } = raw as { scene: Scene };
+        winner = { ...scene, parts: [{ type: "records", fields: scene.fields }] };
       }
-      if (method === "POST") {
-        expect(body.action).toBe("unstar");
-        favorite = false;
-        return null;
-      }
-      return { scene: winner, liked: winner ? [winner] : [], rejected: [], starred: favorite ? winner : null };
+      return { scene: winner, default: winner, liked: [], rejected: [] };
     });
     const ui = <GeneratedUtility scope="apps" items={items()} schema={schema} view={view} request={request} />;
-    const star = () => surface.feedbackActions!.find((a) => a.glyph === "star")!;
-    const like = () => surface.feedbackActions!.find((a) => a.glyph === "like")!;
+    const bookmark = () => surface.feedbackActions!.find(a => a.glyph === "bookmark")!;
+    const like = () => surface.feedbackActions!.find(a => a.glyph === "like")!;
     const first = render(ui);
-    await waitFor(() => expect(star().pressed).toBe(true));
-    expect(like().pressed).toBe(true);
-    expect(layout()).toBe("stack");
-    act(() => star().invoke());
-    await waitFor(() => expect(star().pressed).toBe(false));
-    expect(like().pressed).toBe(true);
+    await waitFor(() => expect(bookmark().pressed).toBe(true));
+    expect(like().pressed).toBe(false);
+    act(() => bookmark().invoke());
+    expect(bookmark().pressed).toBe(true);
     first.unmount();
     render(ui);
-    await waitFor(() => expect(star().disabled).toBe(false));
-    expect(star().pressed).toBe(false);
-    expect(like().pressed).toBe(true);
+    await waitFor(() => expect(bookmark().pressed).toBe(true));
+    expect(like().pressed).toBe(false);
     expect(layout()).toBe("stack");
-    expect(request.mock.calls.filter(([,method]) => method === "PUT")).toHaveLength(1);
+    expect(request.mock.calls.filter(([, method]) => method === "PUT")).toHaveLength(1);
+    expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(false);
   });
 
   it("loads and persists only a layout descriptor; stable item IDs stay bound to live authorized actions", async () => {
@@ -544,51 +535,34 @@ describe("generated utility views", () => {
     });
   });
 
-  it("stars a layout with one click, saves a like reason verbatim and reuses the default after further generation", async () => {
+  it("switches defaults without casting a vote and preserves explicit feedback", async () => {
     const { request, design } = scenes();
     const props = { scope: "settings", items: items(), request, schema, view };
     const first = render(<GeneratedUtility {...props} />);
-    const button = (label: string) =>
-      surface.feedbackActions!.find((action) => action.label === label)!;
-    await waitFor(() => expect(button("Favorite").disabled).toBe(false));
+    const button = (glyph: string) => surface.feedbackActions!.find(a => a.glyph === glyph)!;
+    await waitFor(() => expect(button("bookmark").pressed).toBe(true));
+    expect(button("like").pressed).toBe(false);
     const original = layout();
-    act(() => button("Favorite").invoke());
-    await waitFor(() => expect(button("Favorite").pressed).toBe(true));
-    expect(button("Like visual").pressed).toBe(true);
-    expect(surface.command).toBeUndefined();
-    act(() => button("Like visual").invoke());
+    act(() => button("like").invoke());
     const reason = "I like seeing my theme choices side by side";
     await act(async () => surface.command!.submit(reason));
-    expect(request.mock.calls.at(-1)?.[2]).toMatchObject({
-      action: "like",
-      reason,
-    });
-    expect(design).not.toHaveBeenCalled();
-    act(() => button("Regenerate visual").invoke());
-    await act(async () =>
-      surface.command!.submit("just come up with something different"),
-    );
+    expect(request.mock.calls.at(-1)?.[2]).toMatchObject({ action: "like", reason });
+    act(() => button("regenerate").invoke());
+    await act(async () => surface.command!.submit("just come up with something different"));
     expect(layout()).not.toBe(original);
-    expect(button("Favorite").pressed).toBe(false);
-    expect(design).toHaveBeenCalledOnce();
+    expect(button("bookmark").pressed).toBe(false);
+    await act(async () => button("bookmark").invoke());
+    expect(button("bookmark").pressed).toBe(true);
+    expect(button("like").pressed).toBe(false);
+    act(() => button("dislike").invoke());
+    await act(async () => surface.command!.submit("the grouping feels cramped to me"));
+    expect(button("bookmark").pressed).toBe(true);
     first.unmount();
     render(<GeneratedUtility {...props} />);
-    await waitFor(() => expect(button("Favorite").pressed).toBe(true));
-    expect(layout()).toBe(original);
-    expect(design).toHaveBeenCalledOnce();
-    act(() => button("Favorite").invoke());
-    await waitFor(() => expect(button("Favorite").pressed).toBe(false));
-    expect(button("Like visual").pressed).toBe(true);
-    act(() => button("Dislike visual").invoke());
-    await act(async () =>
-      surface.command!.submit("the grouping feels cramped to me"),
-    );
-    expect(request.mock.calls.at(-1)?.[2]).toMatchObject({
-      action: "dislike",
-      reason: "the grouping feels cramped to me",
-    });
-    expect(button("Like visual").pressed).toBe(false);
-    expect(button("Dislike visual").pressed).toBe(true);
+    await waitFor(() => expect(button("bookmark").pressed).toBe(true));
+    expect(button("dislike").pressed).toBe(true);
+    expect(button("like").pressed).toBe(false);
+    expect(layout()).not.toBe(original);
     expect(design).toHaveBeenCalledOnce();
   });
   it("keeps declared section labels when only one category is authorized or matched", async () => {
@@ -679,7 +653,7 @@ describe("generated utility views", () => {
     );
     const { rerender } = render(ui([]));
     expect(surface.feedbackActions?.map((a) => [a.label, a.disabled])).toEqual([
-      ["Favorite", true],
+      ["Set as default", true],
       ["Like visual", true],
       ["Dislike visual", true],
       ["Regenerate visual", true],
@@ -857,6 +831,7 @@ describe("generated utility views", () => {
     const revised = surface.deck!.fitKey;
     expect(revised).toBeTruthy();
     expect(revised).not.toBe(original);
+    await act(async () => surface.feedbackActions!.find(a => a.glyph === "bookmark")!.invoke());
     rerender(ui([], "no matches"));
     expect(surface.deck!.fitKey).toBe(revised);
     expect(surface.deck!.choices.items).toEqual([]);
@@ -965,6 +940,7 @@ describe("generated utility views", () => {
     await act(async () => surface.command!.submit("show 6 per page"));
     expect(surface.deck?.limit).toBe(6);
     expect(current.get(oldKey)).toEqual(old);
+    await act(async () => surface.feedbackActions!.find(a => a.glyph === "bookmark")!.invoke());
     unmount();
     render(ui);
     await waitFor(() =>
@@ -974,7 +950,7 @@ describe("generated utility views", () => {
     expect(surface.deck?.choices.dividers).toBe("line");
   });
   it("keeps legacy exclusions after registering and reopening a deck, while honoring a newer selected layout", async () => {
-    const { request, current, rejected } = scenes(),
+    const { request, current, rejected, starred } = scenes(),
       options = items();
     const shape = contentOf(
       options.map((item) => item.data),
@@ -1024,7 +1000,7 @@ describe("generated utility views", () => {
     );
     second.unmount();
     // A genuine later selection in the new scope takes precedence.
-    current.set(active, { ...declined, layout: {} });
+    starred.set(active, { ...declined, layout: {} });
     render(ui);
     await waitFor(() =>
       expect(surface.feedbackActions![0]!.disabled).toBe(false),
@@ -1133,4 +1109,60 @@ it("shares a quota receipt across Settings, Apps and results, then retries the o
   } finally {
     clock.mockRestore();
   }
+});
+
+it("reopens a daily directory on its default with previously generated versions available from the rail", async () => {
+  const fields = ["name", "category"];
+  const original: Scene = { version: 1, kind: "collection", accent: "fern", fields, parts: [{ type: "summary", fields }] };
+  const chosen: Scene = { ...original, parts: [{ type: "records", fields }] };
+  let currentDefault = chosen;
+  const request = vi.fn(async (url: string, method = "GET") => url.includes("/session-layouts?")
+    ? [{ id: "5188a88b-057f-48e9-85e6-49284ab672aa", previous: original, result: chosen }]
+    : { default: currentDefault, scene: currentDefault });
+  const journey = new Journey({ type: "time", path: [] });
+  const settings = { type: "settings", goalId: "goal", start: 1 } as const;
+  journey.push(settings);
+  const open = () => <GeneratedUtility scope="settings" directoryGoal="goal" items={items()} request={request} schema={schema}
+    view={{ ...view, position: journey.positions[journey.index] }} pagination={{ start: 1, noun: "Settings", selectStart: vi.fn(),
+      trail: { active: 0, groups: [{ id: "search-0", label: "All settings", start: 0, open: vi.fn() }], authorityKey: "scope" },
+    }} />;
+  const app = render(open());
+  await waitFor(() => expect(surface.deck?.trail?.groups).toHaveLength(3));
+  expect(surface.deck!.choices.layout).toBe("stack");
+  const old = surface.deck!.trail!.groups.find(g => g.label === "Earlier layout")!;
+  act(() => old.open());
+  expect(surface.deck!.choices.layout).toBe("grid");
+  journey.at(0);
+  app.rerender(<></>);
+  journey.at(1);
+  app.rerender(open());
+  const bookmark = () => surface.feedbackActions!.find(a => a.glyph === "bookmark")!;
+  await waitFor(() => expect(bookmark().disabled).toBe(false));
+  expect(bookmark().pressed).toBe(false);
+  expect(surface.deck!.choices.layout).toBe("grid");
+
+  function reenter() {
+    journey.at(0);
+    app.rerender(<></>);
+    journey.push(settings);
+    expect(journey.entries[journey.index]).toMatchObject({ start: 1 });
+    app.rerender(open());
+  }
+  reenter();
+  await waitFor(() => expect(bookmark().pressed).toBe(true));
+  expect(surface.deck!.choices.layout).toBe("stack");
+  expect(surface.deck!.trail!.groups.some(g => g.id === old.id)).toBe(true);
+
+  currentDefault = original;
+  reenter();
+  await waitFor(() => expect(bookmark().pressed).toBe(true));
+  const rail = surface.deck!.trail!;
+  expect(rail.groups[rail.active]!.id).toBe(old.id);
+  expect(surface.deck!.choices.layout).toBe("grid");
+  currentDefault = { ...chosen, accent: "blue" };
+  reenter();
+  await waitFor(() => expect(bookmark().pressed).toBe(true));
+  expect(surface.deck!.choices.layout).toBe("stack");
+  expect(surface.deck!.trail!.groups.map(g => g.id)).toEqual(rail.groups.map(g => g.id));
+  expect(request.mock.calls.every(([, method = "GET"]) => method === "GET")).toBe(true);
 });

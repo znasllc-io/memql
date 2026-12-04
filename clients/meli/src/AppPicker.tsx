@@ -17,6 +17,7 @@ const schema = {
 };
 
 export function AppPicker({
+  workGoalId,
   view,
   apps,
   directory,
@@ -29,6 +30,7 @@ export function AppPicker({
   cancel,
 }: {
   view: CanvasView;
+  workGoalId?: string;
   apps: Map<string, string>;
   directory: AppDirectory;
   accessKey: string;
@@ -87,6 +89,8 @@ export function AppPicker({
   return (
     <GeneratedUtility
       scope="apps"
+      directoryGoal={workGoalId}
+      workGoalId={!directory.clearFilter ? workGoalId : undefined}
       items={items}
       pagination={{
         filtered: !!directory.clearFilter,

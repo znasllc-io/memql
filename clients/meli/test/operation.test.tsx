@@ -153,7 +153,7 @@ it("uses the authored field title and rechecks required read arguments at submis
 });
 
 
-it("keeps field values local and all form actions available after favoriting and regenerating a layout", async () => {
+it("keeps field values local and all form actions available after regenerating and choosing a default", async () => {
   const tool = { ...disconnect, input: {
     required: ["connectionId"], properties: { connectionId: { type: "string" }, reason: { type: "string" } },
   } };
@@ -170,17 +170,16 @@ it("keeps field values local and all form actions available after favoriting and
   const ui = render(<Operation {...input} />);
   const field = (id: string) => canvas.deck!.choices.items.find((item) => item.id === id)!;
   const feedback = (glyph: string) => canvas.feedbackActions!.find((action) => action.glyph === glyph)!;
-  await waitFor(() => expect(feedback("star").pressed).toBe(true));
+  await waitFor(() => expect(feedback("bookmark").pressed).toBe(true));
   expect(canvas.deck!.choices.layout).toBe("grid");
   act(() => field("connectionId").action!());
   fireEvent.change(ui.getByRole("textbox"), { target: { value: "private-connection-id" } });
   fireEvent.click(ui.getByText("Done"));
-  await act(async () => feedback("star").invoke());
-  await waitFor(() => expect(feedback("star").pressed).toBe(false));
-  await act(async () => feedback("star").invoke());
-  await waitFor(() => expect(feedback("star").pressed).toBe(true));
   act(() => feedback("regenerate").invoke());
   await act(async () => canvas.command!.submit("Give me a different view"));
+  await act(async () => feedback("bookmark").invoke());
+  await waitFor(() => expect(feedback("bookmark").pressed).toBe(true));
+  expect(feedback("like").pressed).toBe(false);
   expect(canvas.deck!.choices.layout).toBe("stack");
   expect(canvas.deck!.choices.items.map((item) => item.id)).toEqual(["connectionId", "reason"]);
   expect(field("connectionId").detail).toBe("private-connection-id");
