@@ -92,9 +92,11 @@ func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 		})
 	}
 	raw, _ := json.Marshal(settingsLayoutAnswer())
-	withCSS := strings.Replace(string(raw), `"status":"apply"`, `"status":"apply","background":"red"`, 1)
-	if _, _, err := meliLayoutFromAnswer(q, withCSS, nil); err == nil {
-		t.Fatal("theme override accepted")
+	for _, override := range []string{`"background":"red"`, `"heading":"Settings"`, `"optionsPlacement":"footer"`} {
+		answer := strings.Replace(string(raw), `"status":"apply"`, `"status":"apply",`+override, 1)
+		if _, _, err := meliLayoutFromAnswer(q, answer, nil); err == nil {
+			t.Errorf("renderer-owned property accepted: %s", override)
+		}
 	}
 	if _, reason, err := parse(settingsLayoutAnswer(), []contourPreference{{Scene: scene, Preference: -1}}); err != nil || reason == "" {
 		t.Fatal("regeneration repeated a disliked design")
@@ -238,7 +240,17 @@ func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, message
 	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(string(schema.Schema), `"segmented"`) || (!p.initial && !strings.Contains(messages[1].Content, "Keep sections recognizable")) || strings.Contains(messages[1].Content, p.owner) {
 		p.t.Fatal("request lost structured schema, original instruction, saved feedback, or included identity")
 	}
-	for _, rule := range []string{"Put context, counts, required state and action hints in subtitles", "Field edits use Meli’s existing composer", "the exact confirmation supplied by the authorized catalog"} {
+	for _, rule := range []string{
+		"collection title and count share one line, for example “Settings · 4 total”",
+		"A middle dot separates any additional header metadata",
+		"Long header text ends in an ellipsis",
+		"layout options button stays at the trailing edge of the header in every arrangement",
+		"actionPlacement applies only to content actions",
+		"Use only the field or record name for its title",
+		"“Set value · Required”",
+		"Field edits use Meli’s existing composer",
+		"the exact confirmation supplied by the authorized catalog",
+	} {
 		if !strings.Contains(messages[0].Content, rule) {
 			p.t.Errorf("Fleet prompt is missing %q", rule)
 		}
