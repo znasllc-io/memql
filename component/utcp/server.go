@@ -153,12 +153,16 @@ func (s *Server) Manual(ctx context.Context, base string) (map[string]any, error
 			tags = append(tags, "collection:"+collection)
 		}
 		label, description := toolPresentation(d, name)
+		metadata := map[string]any{"app": app, "kind": kind, "qualified": qualified, "label": label}
+		if action, ok := d["directAction"].(string); ok && action != "" && kind == "mutation" && d["target"] == qualified && s.cfg.AppSessionId == "" {
+			metadata["directAction"] = action
+		}
 		tools = append(tools, map[string]any{
 			"name": name, "description": description,
 			"inputs":             map[string]any{"type": "object", "properties": map[string]any{"request": schema}, "required": []string{"request"}, "additionalProperties": false},
 			"outputs":            outputs,
 			"tags":               tags,
-			"x_memql":            map[string]any{"app": app, "kind": kind, "qualified": qualified, "label": label},
+			"x_memql":            metadata,
 			"tool_call_template": map[string]any{"call_template_type": "http", "url": base + UTCPPath + "/tools/" + url.PathEscape(name), "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${MEMQL_TOKEN}", "var_name": "Authorization", "location": "header"}},
 		})
 	}

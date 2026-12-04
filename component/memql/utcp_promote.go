@@ -13,12 +13,35 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/core/dslfs"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 
 	languageParser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql/baseloader"
 )
+
+// A declaration can opt a named mutation into an explicitly submitted form
+// with a final "Direct action: ..." paragraph. Its existing capability and row
+// checks still decide discovery and execution. Ordinary prose has no effect.
+var directActionLabel = regexp.MustCompile(`^[\p{L}][\p{L}\p{M} -]{0,31}$`)
+
+func utcpFunctionPresentation(fn *Function) (description, directAction string) {
+	description = strings.TrimSpace(fn.Description)
+	const marker = "\nDirect action: "
+	before, after, found := strings.Cut(description, marker)
+	if !found || !strings.HasPrefix(before, "# ") || !directActionLabel.MatchString(after) {
+		return description, ""
+	}
+	// Only a declared, capability-gated mutation with a concrete write template
+	// can expose the control. Descriptions on generic tools and generated scenes
+	// cannot opt an operation in.
+	if fn.FunctionKind != "mutation" || fn.MutationTemplate == nil || fn.ServerOnly ||
+		!fn.RequiresCapability.complete() || strings.TrimSpace(fn.DocComment) != description {
+		return strings.TrimSpace(before), ""
+	}
+	return strings.TrimSpace(before), strings.TrimSpace(after)
+}
 
 // UTCPVisibleFunctionTools discovers public named constructs at the person's
 // current rank and capability grants. App capabilities are declared by the
@@ -67,11 +90,15 @@ func (e *MemQLEngine) UTCPVisibleFunctionTools(ctx context.Context, selected ...
 		if app == "" {
 			app = dslfs.RootDomainFromFilePath(fn.Origin)
 		}
-		desc := strings.TrimSpace(fn.Description)
+		desc, directAction := utcpFunctionPresentation(fn)
 		if desc == "" {
 			desc = "Run " + fn.Name + "."
 		}
-		tools = append(tools, map[string]any{"name": name, "description": desc, "inputSchema": FunctionInputJSONSchema(fn), "qualified": qualified, "app": app, "kind": fn.FunctionKind, "target": qualified})
+		tool := map[string]any{"name": name, "description": desc, "inputSchema": FunctionInputJSONSchema(fn), "qualified": qualified, "app": app, "kind": fn.FunctionKind, "target": qualified}
+		if directAction != "" {
+			tool["directAction"] = directAction
+		}
+		tools = append(tools, tool)
 	}
 	sort.Slice(tools, func(i, j int) bool { return tools[i]["name"].(string) < tools[j]["name"].(string) })
 	return tools
@@ -99,8 +126,8 @@ func (e *MemQLEngine) UTCPPromotedFunctionTools() []map[string]any {
 	fns := e.utcpPromotedFunctions()
 	out := make([]map[string]any, 0, len(fns))
 	for _, fn := range fns {
-		desc := fn.Description
-		if strings.TrimSpace(desc) == "" {
+		desc, _ := utcpFunctionPresentation(fn)
+		if desc == "" {
 			desc = "Run the " + fn.FunctionKind + " " + fn.Name + "."
 		}
 		out = append(out, map[string]any{

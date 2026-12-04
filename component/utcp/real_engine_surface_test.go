@@ -49,7 +49,7 @@ func TestManualUsesAuthoredSettingsOperationLabels(t *testing.T) {
 	available := newFakeEngine()
 	expected := map[string]struct{ label, purpose string }{
 		"externalConnectionsMine":      {"Your external connections", "See the services connected to your account."},
-		"disconnectExternalConnection": {"Disconnect an external connection", "In Meli, review a plan to disconnect a service from your account."},
+		"disconnectExternalConnection": {"Disconnect an external connection", "Remove this saved connection while keeping provider access and deployed sites active."},
 	}
 	for name := range expected {
 		fn, ok := registry.Lookup(name)

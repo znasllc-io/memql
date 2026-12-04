@@ -165,3 +165,37 @@ func toolNames(tools []map[string]any) []string {
 	}
 	return out
 }
+
+func TestUTCPDirectActionRequiresADeclaredMutation(t *testing.T) {
+	body := "# Archive a label\nArchive a label on your account."
+	fn := Function{FunctionKind: "mutation", MutationTemplate: &FunctionMutationTemplate{}, RequiresCapability: CapabilityRequirement{Verb: "execute", Resource: "app:test/labels"}}
+	fn.DocComment = body + "\nDirect action: Archive"
+	fn.Description = fn.DocComment
+	if desc, action := utcpFunctionPresentation(&fn); desc != body || action != "Archive" {
+		t.Fatalf("declared button: %q, %q", desc, action)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Function)
+	}{
+		{"query", func(f *Function) { f.FunctionKind = "query" }},
+		{"internal", func(f *Function) { f.ServerOnly = true }},
+		{"no capability", func(f *Function) { f.RequiresCapability = CapabilityRequirement{} }},
+		{"no template", func(f *Function) { f.MutationTemplate = nil }},
+		{"external description", func(f *Function) { f.DocComment = "" }},
+		{"prose", func(f *Function) {
+			f.DocComment = body + " Use the direct action: Archive."
+			f.Description = f.DocComment
+		}},
+		{"another paragraph", func(f *Function) { f.DocComment += "\nMore context"; f.Description = f.DocComment }},
+		{"control character", func(f *Function) { f.DocComment += "\t"; f.DocComment += "now"; f.Description = f.DocComment }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := fn
+			tc.change(&copy)
+			if _, action := utcpFunctionPresentation(&copy); action != "" {
+				t.Fatalf("unexpected direct action %q", action)
+			}
+		})
+	}
+}

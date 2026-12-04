@@ -111,6 +111,11 @@ func workCapabilityApp(fn *Function) string {
 	case "campaigns":
 		return "email"
 	case "platform":
+		// Personal connections are managed from Settings. Their platform
+		// implementation shares no discovery prerequisite with Deployables.
+		if fn.RequiresCapability.Resource == "app:settings/connections" {
+			return "settings"
+		}
 		return "deployables"
 	case "agents", "node", "cluster", "automations":
 		return "cluster"

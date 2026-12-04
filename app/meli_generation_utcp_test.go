@@ -238,6 +238,11 @@ func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, message
 	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(string(schema.Schema), `"segmented"`) || (!p.initial && !strings.Contains(messages[1].Content, "Keep sections recognizable")) || strings.Contains(messages[1].Content, p.owner) {
 		p.t.Fatal("request lost structured schema, original instruction, saved feedback, or included identity")
 	}
+	for _, rule := range []string{"Put context, counts, required state and action hints in subtitles", "Field edits use Meli’s existing composer", "the exact confirmation supplied by the authorized catalog"} {
+		if !strings.Contains(messages[0].Content, rule) {
+			p.t.Errorf("Fleet prompt is missing %q", rule)
+		}
+	}
 	p.prompt.Recent = nil
 	p.prompt.Untried = nil
 	if err := json.Unmarshal([]byte(messages[1].Content), &p.prompt); err != nil {
