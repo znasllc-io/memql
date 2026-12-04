@@ -72,3 +72,24 @@ export function deckRail(
     },
   };
 }
+
+export interface RailGeometry {
+  x: number;
+  y: number;
+  step: number;
+  neighbors: number;
+  active: number;
+  count: number;
+}
+
+export function railGeometry(
+  x: number, y: number, top: number, bottom: number,
+  active: number, count: number,
+): RailGeometry {
+  const room = Math.max(0, Math.min(y - top, bottom - y));
+  // Each visible stop owns a complete touch target. A short viewport can
+  // show fewer neighbors while the gutter extends beside the footer.
+  const neighbors = Math.min(2, Math.max(0, Math.floor((room - 22) / 44)));
+  const step = room >= 22 ? 44 : 0;
+  return { x, y, step, neighbors, active, count };
+}

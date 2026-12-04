@@ -109,26 +109,27 @@ export async function fetchScene(
   ]);
   const { key, data } = current;
   const path = "/meli/scenes/" + key;
+  const checked = (raw: unknown) =>
+    checkedScene(raw, content.fields, content.segmented);
   const rejected = Array.isArray(data.rejected)
-    ? data.rejected.flatMap((s) => checkedScene(s, content.fields) ?? [])
+    ? data.rejected.flatMap((s) => checked(s) ?? [])
     : [];
-  const starred = checkedScene(data.starred, content.fields);
+  const starred = checked(data.starred);
   const liked = Array.isArray(data.liked)
-    ? data.liked.flatMap((s) => checkedScene(s, content.fields) ?? [])
+    ? data.liked.flatMap((s) => checked(s) ?? [])
     : [];
-  const cached =
-    starred ?? checkedScene(data.scene, content.fields) ?? liked[0];
+  const cached = starred ?? checked(data.scene) ?? liked[0];
   let proposal = content.proposed;
   if (legacy) {
     // Old receipts automatically saved 4 for long rows or 6 for short cards.
     // Only that historical default is ambiguous; keep custom counts.
-    const initial = checkedScene(content.proposed, content.fields);
+    const initial = checked(content.proposed);
     const first = initial?.parts?.find(
       (part) => part.type === "records" || part.type === "summary",
     );
     const automatic = first?.type === "records" ? 4 : 6;
     const migrate = (raw: unknown) => {
-      const scene = checkedScene(raw, content.fields);
+      const scene = checked(raw);
       if (!scene?.layout || scene.layout.pageSize !== automatic) return scene;
       const layout = { ...scene.layout };
       delete layout.pageSize;
@@ -157,7 +158,7 @@ export async function fetchScene(
   const saved = await request(path, "PUT", { scene: spec }, signal);
   return {
     key,
-    spec: (record(saved) && checkedScene(saved.scene, content.fields)) || spec,
+    spec: (record(saved) && checked(saved.scene)) || spec,
     rejected,
     liked,
     starred,

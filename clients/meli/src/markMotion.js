@@ -79,4 +79,5 @@ void main() {
   if (deckPhase >= 0. && all(greaterThanEqual(point,deckBox.xy)) &&
       all(lessThan(point,deckBox.xy + deckBox.zw))) c = turnPage(point);
   else c = texture(tex, sampleUV);
+  c = pageIndicator(point, c);
 }`;

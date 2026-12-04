@@ -77,7 +77,8 @@ describe("fitted directory", () => {
         if (filtered && box === compact) {
           expect(cancel.y).toBeGreaterThan(buttons[2]!.y);
           expect(frame.middle.h).toBeGreaterThan(44);
-          expect(frame.feedbackY + 2).toBeLessThan(frame.controlsY + save.y + save.h);
+          // The narrow gutter leaves room for feedback below the commit pair.
+          expect(frame.feedbackY).toBeGreaterThanOrEqual(frame.controlsY + save.y + save.h);
         }
       }
     },
@@ -318,7 +319,7 @@ describe("optional generated pager", () => {
     },
   );
   it("first fits a small directory in the space saved by omitting the arrows", () => {
-    const box = { x: 0, y: 0, w: 282, h: 247 };
+    const box = { x: 0, y: 0, w: 338, h: 247 }; // 282px for controls beside the gutter
     const deck = directory(3);
     const choices = {
       layout: "stack" as const,
@@ -372,4 +373,47 @@ describe("optional generated pager", () => {
       "Save",
     ]);
   });
+});
+
+it("keeps a fitting segmented setting together at page boundaries", () => {
+  const options = ["device", "sun", "moon"].map((id, i) => ({
+    id, title: i ? id : "A long device preference label ".repeat(20),
+    detail: "One short description.", group: "Appearance", exclusiveGroup: "Appearance",
+    selected: i === 0, icon: "device" as const,
+  }));
+  const action = { id: "action", title: "A separate action", detail: "Open configuration.", group: "Other" };
+  const deck: ChoiceDeck = {
+    ...directory(0), choices: { layout: "segmented", items: [action, ...options, { ...action, id: "after" }] },
+  };
+  const box = { ...desktop, w: 425, h: 300 };
+  const page = layoutChoiceDeck(c, deck, box, wrap, 0);
+  expect(page.starts).toEqual([0, 4]);
+  expect(page.layout.cards.filter((card) => card.segment)).toHaveLength(3);
+  const previous = layoutChoiceDeck(c, { ...deck, origin: 5, start: 4 }, box, wrap, 0);
+  expect(previous.starts).toEqual([0, 1]);
+  expect(previous.layout.cards.filter((card) => card.segment)).toHaveLength(3);
+  const sectioned = layoutChoiceDeck(c, { ...deck, sections: [
+    { noun: "Settings", choices: deck.choices }, { noun: "Notes", text: "Later" },
+  ] }, box, wrap, 0);
+  expect(sectioned.starts).toEqual([0, 4, 5]);
+  const explicit = layoutChoiceDeck(c, { ...deck, limit: 2, start: 2 }, desktop, wrap, 0);
+  expect(explicit.layout.cards.some((card) => card.segment)).toBe(false);
+});
+
+it.each([desktop, phone, compact, short])("reserves the rail before fitting every group and footer", (box) => {
+  const all = directory(60);
+  const paged = layoutChoiceDeck(c, all, box, wrap, 4);
+  for (const deck of [
+    { ...all, start: paged.starts.at(-1)! },
+    { ...directory(1), notice: "Filtered to one match." },
+    { ...directory(0), controls: [] },
+  ]) {
+    const frame = layoutChoiceDeck(c, deck, box, wrap, deck.choices.items.length ? 4 : 0);
+    expect([frame.markerX, frame.markerY]).toEqual([paged.markerX, paged.markerY]);
+    const railLeft = frame.markerX - 22;
+    expect(frame.middle.x + frame.middle.w).toBeLessThanOrEqual(railLeft - 12);
+    expect(box.x + frame.right).toBeLessThanOrEqual(railLeft - 12);
+    for (const card of frame.layout.cards)
+      expect(frame.middle.x + card.x + card.w).toBeLessThanOrEqual(railLeft - 12);
+  }
 });

@@ -59,7 +59,7 @@ ink+=(noise(floor(s*1.7))-.5)*mix(.014,.018,night);
 color=vec4(ink,1.);}`,
   );
   const blit = program(quadVS, markCompositor);
-  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "oldBox", "deckPhase", "deckDirection"]);
+  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "oldBox", "deckPhase", "deckDirection", "railGeometry", "railPages", "railInk"]);
   function atlas() {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -69,11 +69,12 @@ color=vec4(ink,1.);}`,
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return texture;
   }
-  let tex = atlas(), oldTex = null, oldBox, paintedDeck, turnAt = 0, direction = 0;
+  let tex = atlas(), oldTex = null, oldBox, railFrom, paintedCursor, paintedDeck, turnAt = 0, direction = 0;
   function finishTurn() {
     if (oldTex) gl.deleteTexture(oldTex);
     oldTex = null;
     oldBox = undefined;
+    railFrom = undefined;
   }
   function uniforms(p, names) {
     return Object.fromEntries(
@@ -252,6 +253,7 @@ void main(){
         tex = nextTex;
         turnAt = now;
         oldBox = paintedDeck.box;
+        railFrom = paintedCursor;
         direction = turn || 0;
       } else if (!sameDeck(paintedDeck, deck) || deck?.suspended) finishTurn();
       paintedDeck = deck;
@@ -287,6 +289,22 @@ void main(){
       gl.uniform4f(compositor.oldBox, oldBox.x, oldBox.y, oldBox.w, oldBox.h);
       transition = true;
     } else finishTurn();
+    const rail = state.deck?.rail;
+    if (rail) {
+      // The same eased clock carries the previous group out of the center
+      // and brings the requested one into it. Rendering a still needs no RAF.
+      const t = phase >= 0 && direction && railFrom !== undefined ? phase * phase * (3 - 2 * phase) : 1;
+      const from = railFrom ?? rail.active;
+      const cursor = from + (rail.active - from) * t;
+      paintedCursor = cursor;
+      const rgb = parseInt(rail.ink.slice(1), 16);
+      gl.uniform3f(compositor.railInk, (rgb >> 16) / 255, ((rgb >> 8) & 255) / 255, (rgb & 255) / 255);
+      gl.uniform4f(compositor.railGeometry, rail.x, rail.y, rail.step, rail.neighbors);
+      gl.uniform2f(compositor.railPages, cursor, rail.count);
+    } else {
+      paintedCursor = undefined;
+      gl.uniform4f(compositor.railGeometry, 0, 0, 0, 0);
+    }
     gl.uniform1f(compositor.deckPhase, phase);
     gl.uniform1f(compositor.deckDirection, direction);
     gl.activeTexture(gl.TEXTURE1);

@@ -84,6 +84,7 @@ const partTypes = [
   "diagram",
   "summary",
   "records",
+  "segmented",
   "metrics",
   "relations",
   "status",
@@ -117,7 +118,11 @@ export type Scene = {
 function oneOf<T extends string>(v: unknown, options: readonly T[]): v is T {
   return typeof v === "string" && options.includes(v as T);
 }
-export function checkedScene(value: unknown, keys: string[]): Scene | null {
+export function checkedScene(
+  value: unknown,
+  keys: string[],
+  segmented = false,
+): Scene | null {
   const fields = (v: unknown): v is string[] =>
     Array.isArray(v) &&
     v.length <= 16 &&
@@ -181,6 +186,16 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
       (layout.pageSize !== undefined && !validPageSize(layout.pageSize)))
   )
     return null;
+  if (
+    Array.isArray(value.parts) &&
+    value.parts.some((p) => p.type === "segmented") &&
+    (!segmented ||
+      value.parts.length !== 1 ||
+      !value.parts[0].fields.length ||
+      (record(layout) &&
+        (layout.pageSize !== undefined || layout.rowDividers === "line")))
+  )
+    return null;
   return {
     version: 1,
     kind: value.kind,
@@ -193,6 +208,8 @@ export function checkedScene(value: unknown, keys: string[]): Scene | null {
   };
 }
 export interface Content {
+  /** This view can bind a small, mutually exclusive group to live actions. */
+  segmented?: boolean;
   categories?: string[];
   relation?: { field: string; label: string; parent: Data };
   rows: Data[];
@@ -304,7 +321,7 @@ export function compose(
 ): Scene | null {
   const { fields, types, many } = content;
   const denied = new Set(rejected.map(sceneKey));
-  const preferred = checkedScene(proposal, fields);
+  const preferred = checkedScene(proposal, fields, content.segmented);
   if (preferred && !denied.has(sceneKey(preferred))) return preferred;
   const rank = (k: string) =>
     /^(title|name|label|displayName|subject|statement)$/i.test(k)

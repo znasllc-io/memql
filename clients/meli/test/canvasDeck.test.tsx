@@ -150,6 +150,17 @@ it.each([
     expect(document.activeElement).toBe(next);
     fireEvent.keyDown(current(), { key: "End" });
     expect(frame().page).toBe(pageCount - 1);
+    expect(rect(current())).toEqual(mark);
+    const stops = within(group("Page navigation")).getAllByRole("button").map(rect);
+    expect(stops.length).toBeGreaterThan(1);
+    for (const stop of stops) {
+      expect(stop.w).toBe(44);
+      expect(stop.h).toBe(44);
+      expect(stop.y).toBeGreaterThanOrEqual(rect(shelf).y + rect(shelf).h);
+      expect(stop.x).toBeGreaterThanOrEqual(before.box.x + before.box.w + 12);
+    }
+    for (let i = 1; i < stops.length; i++)
+      expect(stops[i]!.y).toBeGreaterThanOrEqual(stops[i - 1]!.y + 44);
     expect(card("App 29")).toBeTruthy();
     gpu.isDeckTurning.mockReturnValue(true);
     select.mockClear();
@@ -388,4 +399,47 @@ it("hands keyboard focus from a submitted command to its new progress group", ()
     },
   }} />);
   expect(document.activeElement).toBe(card("Current group 2 of 2"));
+});
+
+it("uses one tab stop and keyboard selection within a segmented setting, leaving its workspace action independent", () => {
+  vi.stubGlobal("innerWidth", 320);
+  vi.stubGlobal("innerHeight", 700);
+  const workspace = vi.fn();
+  function Options() {
+    const [choice, choose] = useState(0);
+    return <Canvas view={{
+      key: "settings", heading: "Settings", headingLayout: "overview",
+      deck: {
+        noun: "Settings", start: 0, selectStart: vi.fn(), controls: [],
+        choices: { layout: "segmented", items: [
+          ...(["device", "sun", "moon"] as const).map((icon, index) => ({
+            id: icon, title: ["Follow device", "Light", "Dark"][index]!,
+            exclusiveGroup: "Appearance", group: "Appearance", icon,
+            detail: icon + " detail", selected: index === choice, action: () => choose(index),
+          })),
+          { id: "workspace", title: "Workspace settings", group: "Workspace", action: workspace },
+        ] },
+      },
+    }} />;
+  }
+  render(<Options />);
+  const radios = within(screen.getByRole("radiogroup", { name: "Appearance" }));
+  const checked = () => radios.getByRole("radio", { checked: true });
+  expect(checked().getAttribute("aria-label")).toBe("Follow device");
+  expect(radios.getAllByRole("radio").map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+  act(() => checked().focus());
+  fireEvent.keyDown(checked(), { key: "ArrowLeft" });
+  expect(checked().getAttribute("aria-label")).toBe("Dark");
+  expect(document.activeElement).toBe(checked());
+  fireEvent.keyDown(checked(), { key: "Home" });
+  fireEvent.keyDown(checked(), { key: "ArrowRight" });
+  expect(checked().getAttribute("aria-label")).toBe("Light");
+  expect(radios.getAllByRole("radio").map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+  for (const radio of radios.getAllByRole("radio")) {
+    expect(rect(radio).w).toBeGreaterThanOrEqual(44);
+    expect(rect(radio).h).toBeGreaterThanOrEqual(44);
+  }
+  fireEvent.click(card("Workspace settings"));
+  expect(workspace).toHaveBeenCalledOnce();
+  expect(checked().getAttribute("aria-label")).toBe("Light");
 });

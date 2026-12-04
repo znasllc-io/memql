@@ -8,12 +8,13 @@ import {
 import { diagramGeometry, type Diagram } from "./diagram";
 import { maxUtilityPageSize, title } from "./scene";
 import { collectionHeading } from "./collectionHeading";
+import { exclusiveGroupEnd } from "./segmentedChoices";
 import {
   layoutChoices,
   type WorkChoices,
   type ChoicesLayout,
 } from "./workChoices";
-import { layoutWorkControls } from "./workControls";
+import { layoutWorkControls, workControlRowHeight } from "./workControls";
 import { feedbackHeight } from "./workFeedback";
 
 export interface ChoiceDeckTrail {
@@ -58,7 +59,7 @@ export interface ChoiceDeck {
   onPages?: (starts: number[], active: number) => void;
   notice?: string;
 }
-type Rect = { x: number; y: number; w: number; h: number };
+type Rect = { x: number; y: number; w: number; h: number; railRight?: number };
 type Wrap = Parameters<typeof layoutChoices>[3];
 
 // Reserve both arrow targets before fitting any cards so page turns keep the
@@ -112,20 +113,22 @@ function layoutChoicePage(
   paging: boolean,
   cache?: DeckMeasureCache,
 ) {
-  const footer = deckFooter(c, deck, box, feedbackCount, paging);
-  const rail = box.w < 410 ? 32 : 46;
+  const railRight = box.railRight ?? box.x + box.w;
+  const markerX = railRight - 22;
+  const contentWidth = Math.max(1, Math.min(box.w, railRight - 44 - 12 - box.x));
+  const footer = deckFooter(c, deck, { ...box, w: contentWidth }, feedbackCount, paging);
   const available = footer.controlsY - box.y;
   const tight = available < 116;
   const noticeBeside = !!deck.notice && tight;
   const headerY = box.y + 12;
   const headingWidth = noticeBeside
-    ? Math.min(340, Math.floor(box.w * 0.67))
-    : box.w;
+    ? Math.min(340, Math.floor(contentWidth * 0.67))
+    : contentWidth;
   const notice = deck.notice
     ? {
         x: noticeBeside ? box.x + headingWidth + 12 : box.x,
         y: noticeBeside ? headerY : headerY + 20,
-        w: noticeBeside ? Math.max(1, box.w - headingWidth - 12) : box.w,
+        w: noticeBeside ? Math.max(1, contentWidth - headingWidth - 12) : contentWidth,
         text: deck.notice,
       }
     : undefined;
@@ -134,12 +137,20 @@ function layoutChoicePage(
   const middle = {
     x: box.x,
     y: middleTop,
-    w: Math.max(1, box.w - rail),
+    w: contentWidth,
     h: Math.max(0, footer.controlsY - middleTop - (tight ? 2 : 10)),
   };
-  const markerY = middle.y + middle.h / 2;
-  const markerX = box.x + box.w - rail / 2;
-  const items = deck.choices.items;
+  // The rail belongs to the fixed shell. Its center must survive a wrapped
+  // footer, a new contextual action, and the temporary generation footer.
+  // On a phone, the complete pager/commit row and the feedback row stack.
+  // Use their shared footprint even while one of the rows is hidden.
+  const railFooter = workControlRowHeight + (box.w < 400 ? feedbackHeight : 0);
+  const railHeight = Math.max(0, box.h - railFooter);
+  const railTight = railHeight < 116;
+  const railTop = Math.min(box.h, railTight ? 24 : 32);
+  const railBottom = Math.max(railTop, railHeight - (railTight ? 2 : 10));
+  const markerY = box.y + (railTop + railBottom) / 2;
+  let items = deck.choices.items;
   const count = items.length;
   const limit = Math.max(
     1,
@@ -158,14 +169,41 @@ function layoutChoicePage(
     from: number,
     to: number,
     concise = middle.h < 115,
+    availableHeight?: number,
   ): ChoicesLayout {
     const choices = { ...deck.choices, items: items.slice(from, to) };
     return layoutChoices(c, { title: "", choices }, middle.w, wrap, {
       columns,
+      availableHeight,
       concise,
       inlineGroups: concise && middle.h < 70,
     });
   }
+
+  // Test a segmented control as one widget. A single alternative in isolation
+  // is a list row and can be taller than the complete icon control.
+  const interiors = new Map<number, { start: number; end: number }>();
+  if (deck.choices.layout === "segmented") {
+    for (let start = 0; start < count;) {
+      const end = exclusiveGroupEnd(items, start);
+      if (end > start + 1) {
+        const group = end - start <= limit && !(start < origin && origin < end)
+          ? measure(start, end) : undefined;
+        if (group?.cards[0]?.segment && group.height <= middle.h) {
+          for (let i = start + 1; i < end; i++) interiors.set(i, { start, end });
+        } else {
+          // When the requested window or viewport cannot hold the group,
+          // use ordinary choices throughout. A partial radio group would
+          // give its keyboard users a different set of alternatives.
+          if (items === deck.choices.items) items = items.slice();
+          for (let i = start; i < end; i++) items[i] = { ...items[i]!, exclusiveGroup: undefined };
+        }
+      }
+      start = end;
+    }
+  }
+  const before = (i: number) => interiors.get(i)?.start ?? i;
+  const after = (i: number) => interiors.get(i)?.end ?? i;
 
   // Measure outward from the requested boundary in both directions. For
   // “previous 5” this places the five preceding choices together, even when
@@ -175,27 +213,28 @@ function layoutChoicePage(
   if (fitted?.key !== geometry) {
     const starts: number[] = [];
     for (let end = origin; end > 0;) {
-      let start = Math.max(0, end - limit);
-      while (start < end - 1 && measure(start, end).height > middle.h) start++;
+      let start = after(Math.max(0, end - limit));
+      while (start < before(end - 1) && measure(start, end).height > middle.h)
+        start = after(start + 1);
       starts.push(start);
       end = start;
     }
     starts.reverse();
     for (let start = origin; start < count;) {
       starts.push(start);
-      let end = Math.min(start + limit, count);
+      let end = before(Math.min(start + limit, count));
       if (measure(start, end).height > middle.h) {
-        // With a fixed first item and column widths, adding cards can only
-        // increase the number or height of rows.
-        let low = start + 1,
-          high = end - 1;
+        // Search only complete row/control boundaries. At these boundaries,
+        // extending a page cannot decrease its measured height.
+        let low = after(start + 1),
+          high = before(end - 1);
         end = low;
         while (low <= high) {
-          const test = Math.floor((low + high) / 2);
+          const test = after(Math.floor((low + high) / 2));
           if (measure(start, test).height <= middle.h) {
             end = test;
-            low = test + 1;
-          } else high = test - 1;
+            low = after(test + 1);
+          } else high = before(test - 1);
         }
       }
       start = end;
@@ -209,8 +248,8 @@ function layoutChoicePage(
   const active = (nextBoundary === -1 ? starts.length : nextBoundary) - 1;
   const from = starts[active]!,
     to = starts[active + 1] ?? count;
-  let layout = measure(from, to);
-  if (layout.height > middle.h) layout = measure(from, to, true);
+  let layout = measure(from, to, undefined, middle.h);
+  if (layout.height > middle.h) layout = measure(from, to, true, middle.h);
   const pageSize = (index: number) =>
     (starts[index + 1] ?? count) - starts[index]!;
   const previous = active > 0;
@@ -253,8 +292,14 @@ function layoutChoicePage(
     headingWidth,
     notice,
     pageTitle: heading.announcement,
-    contentY: markerY - layout.height / 2,
+    contentY: centeredContent(middle, markerY, layout.height),
   };
+}
+
+// Use all the space on a short page. When a footer wraps or a notice takes
+// another line, pin a full page inside the actual header/footer boundaries.
+function centeredContent(box: Rect, center: number, height: number) {
+  return Math.max(box.y, Math.min(center - height / 2, box.y + box.h - height));
 }
 
 type ChoiceFrame = ReturnType<typeof layoutChoicePage>;
@@ -360,7 +405,7 @@ function layoutDeckWithFooter(
         graph: { diagram, compact },
         heading,
         pageTitle: heading.announcement,
-        contentY: shell.markerY - height / 2,
+        contentY: centeredContent(middle, shell.markerY, height),
       };
       ranges = pages.map(
         (start) =>
@@ -404,7 +449,7 @@ function layoutDeckWithFooter(
         paragraph,
         heading,
         pageTitle: heading.announcement,
-        contentY: shell.markerY - (paragraph.length * paragraphLeading) / 2,
+        contentY: centeredContent(middle, shell.markerY, paragraph.length * paragraphLeading),
       };
       ranges = pages.map(
         (_, i) =>

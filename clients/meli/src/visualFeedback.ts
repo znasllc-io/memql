@@ -13,12 +13,21 @@ export interface UtilityCapabilities {
   deck?: boolean;
   pagination?: boolean;
   controls?: boolean;
+  segmented?: boolean;
+}
+
+export function choicePart(scene: Scene | null) {
+  return scene?.parts?.find(
+    (part) =>
+      part.type === "records" ||
+      part.type === "summary" ||
+      part.type === "segmented",
+  );
 }
 
 export function choiceLayout(scene: Scene | null) {
-  const choices = scene?.parts?.find(
-    (part) => part.type === "records" || part.type === "summary",
-  );
+  const choices = choicePart(scene);
+  if (choices?.type === "segmented") return "segmented";
   return choices?.type === "summary" ? "grid" : "stack";
 }
 
@@ -49,6 +58,7 @@ export function generationContext(
     deck: !!caps.deck,
     pagination: !!caps.pagination,
     controls: !!caps.controls,
+    ...(choices && model.many && caps.segmented ? { segmented: true } : {}),
     fields: model.fields.map((name) => ({
       name,
       type: types.includes(model.types[name] ?? "")
@@ -70,7 +80,11 @@ export function generatedScene(
   caps: UtilityCapabilities = {},
   rejected: Scene[] = [],
 ): Scene | null {
-  const next = checkedScene(raw, model.fields);
+  const next = checkedScene(
+    raw,
+    model.fields,
+    choices && model.many && !!caps.segmented,
+  );
   if (
     !next ||
     next.kind !== current.kind ||
@@ -93,7 +107,10 @@ export function generatedScene(
     return null;
   if (
     choices &&
-    Number(parts.has("records")) + Number(parts.has("summary")) !== 1
+    Number(parts.has("records")) +
+      Number(parts.has("summary")) +
+      Number(parts.has("segmented")) !==
+      1
   )
     return null;
   if (
@@ -104,7 +121,10 @@ export function generatedScene(
   )
     return null;
   for (const part of next.parts) {
-    if (choices && !["summary", "records", "diagram"].includes(part.type))
+    if (
+      choices &&
+      !["summary", "records", "segmented", "diagram"].includes(part.type)
+    )
       return null;
     if (part.type === "records" && !model.many) return null;
     if (

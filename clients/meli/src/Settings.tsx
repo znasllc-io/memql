@@ -5,14 +5,30 @@ import type { DirectoryPageStep, DirectorySearch } from "./catalog";
 import type { Request } from "./data";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 
-const modes: { value: Appearance; name: string; description: string }[] = [
+const modes: {
+  value: Appearance;
+  name: string;
+  description: string;
+  icon: UtilityItem["icon"];
+}[] = [
   {
     value: "system",
+    icon: "device",
     name: "Follow device",
     description: "Match your device’s appearance.",
   },
-  { value: "light", name: "Light", description: "Dark ink on warm paper." },
-  { value: "dark", name: "Dark", description: "Light ink on a dark canvas." },
+  {
+    value: "light",
+    icon: "sun",
+    name: "Light",
+    description: "Dark ink on warm paper.",
+  },
+  {
+    value: "dark",
+    icon: "moon",
+    name: "Dark",
+    description: "Light ink on a dark canvas.",
+  },
 ];
 const schema = {
   type: "array",
@@ -60,12 +76,15 @@ export function Settings({
     choose(undefined);
     dismiss();
   }
-  const items: UtilityItem[] = modes.map(({ value, name, description }) => ({
-    id: value,
-    data: { name, description, category: "Appearance" },
-    selected: preview.preference === value,
-    open: () => choose(value),
-  }));
+  const items: UtilityItem[] = modes.map(
+    ({ value, name, description, icon }) => ({
+      id: value,
+      icon,
+      data: { name, description, category: "Appearance" },
+      selected: preview.preference === value,
+      open: () => choose(value),
+    }),
+  );
   if (workspaceSettings)
     items.push({
       id: "workspace",
@@ -98,6 +117,7 @@ export function Settings({
     <GeneratedUtility
       scope="settings"
       sectionField="category"
+      exclusiveGroup="Appearance"
       items={matches}
       pagination={
         pagination && {

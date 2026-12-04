@@ -21,9 +21,10 @@ import {
   type Scene,
 } from "./scene";
 import { useGeneratedScene } from "./useGeneratedScene";
-import { choiceLayout } from "./visualFeedback";
+import { choiceLayout, choicePart } from "./visualFeedback";
 import type { DirectoryPageStep, PageRequest } from "./catalog";
-import type { WorkChoices } from "./workChoices";
+import type { WorkChoice, WorkChoices } from "./workChoices";
+import { maxSegments } from "./segmentedChoices";
 import type { ChoiceDeck } from "./choiceDeck";
 
 export interface UtilityItem {
@@ -31,6 +32,7 @@ export interface UtilityItem {
   data: Data;
   open?: () => void;
   selected?: boolean;
+  icon?: WorkChoice["icon"];
 }
 export interface UtilityBatch {
   title: string;
@@ -61,6 +63,8 @@ interface Props {
   batches?: UtilityBatch[];
   pagination?: UtilityPagination;
   sectionField?: string;
+  /** The selected items in this utility represent one exclusive setting. */
+  exclusiveGroup?: string;
   controls?: UtilityControls;
 }
 const noSchema: Data = {};
@@ -69,6 +73,7 @@ function initialChoices(
   model: Content,
   paged: boolean,
   hasControls: boolean,
+  segmented: boolean,
 ): Scene | null {
   const scene = compose(model);
   if (!scene) return null;
@@ -85,7 +90,12 @@ function initialChoices(
   const group = membershipKey(model, model.fields);
   return {
     ...scene,
-    parts: [{ type: stack ? "records" : "summary", fields: scene.fields }],
+    parts: [
+      {
+        type: segmented ? "segmented" : stack ? "records" : "summary",
+        fields: scene.fields,
+      },
+    ],
     layout: {
       ...scene.layout,
       rowDividers: "none",
@@ -107,6 +117,7 @@ export function GeneratedUtility({
   batches,
   pagination: directory,
   sectionField,
+  exclusiveGroup,
   controls,
 }: Props) {
   // Standalone generated choices always use the fitted canvas. A directory
@@ -147,6 +158,11 @@ export function GeneratedUtility({
   latest.current = live;
   const paged = !!pagination;
   const hasControls = !!controls;
+  const optionCount = items.filter(
+    (item) => item.selected !== undefined,
+  ).length;
+  const supportsSegments = !!exclusiveGroup && optionCount <= maxSegments;
+  const segmented = supportsSegments && optionCount >= 2;
   const { model, ids, rows } = useMemo(() => {
     const ids = new Map<Data, string>();
     const rows = new Map<string, Data>();
@@ -158,9 +174,10 @@ export function GeneratedUtility({
       ids.set(row, item.id);
     }
     const model = contentOf([...rows.values()], schema);
-    model.proposed = initialChoices(model, paged, hasControls);
+    model.segmented = supportsSegments;
+    model.proposed = initialChoices(model, paged, hasControls, segmented);
     return { model, ids, rows };
-  }, [live, schema, paged, hasControls]);
+  }, [live, schema, paged, hasControls, supportsSegments, segmented]);
   const viewScope = "utility/" + scope;
   const authorityKey = pagination?.trail?.authorityKey;
   const visual = useGeneratedScene(
@@ -175,6 +192,7 @@ export function GeneratedUtility({
         pagination: paged,
         deck: paged,
         controls: hasControls,
+        segmented,
         viewLabel: scope,
       },
       historyOwner:
@@ -224,9 +242,7 @@ export function GeneratedUtility({
     () => (paged && scene ? sceneKey(scene) : undefined),
     [paged, scene],
   );
-  const part = scene?.parts?.find(
-    (p) => p.type === "records" || p.type === "summary",
-  );
+  const part = choicePart(scene);
   const fields = part?.fields ?? scene?.fields ?? model.fields;
   const categoricalFields = fields.filter((key) =>
     categoricalField(model, key),
@@ -413,7 +429,10 @@ export function GeneratedUtility({
         )
       : records.map((row) => ({ row, label: "" }));
     return {
-      layout: choiceLayout(scene),
+      layout:
+        part?.type === "segmented" && !segmented
+          ? "stack"
+          : choiceLayout(scene),
       dividers: scene?.layout?.rowDividers ?? "none",
       spacing: scene?.layout?.sectionGap ?? "normal",
       density:
@@ -446,7 +465,13 @@ export function GeneratedUtility({
         return {
           id,
           title: name,
-          detail: detail || undefined,
+          detail:
+            part?.type === "segmented" && typeof row.description === "string"
+              ? row.description
+              : detail || undefined,
+          ...(part?.type === "segmented" && item.selected !== undefined
+            ? { exclusiveGroup, icon: item.icon }
+            : {}),
           group: label || undefined,
           ...(item.selected !== undefined ? { selected: item.selected } : {}),
           ...(item.open

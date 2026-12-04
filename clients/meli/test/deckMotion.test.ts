@@ -27,7 +27,8 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
   };
   vi.stubGlobal("matchMedia", () => media);
   const phases: number[] = [],
-    directions: number[] = [];
+    directions: number[] = [],
+    cursors: number[] = [];
   const uploads = vi.fn(),
     dispose = vi.fn();
   const target: Record<string, unknown> = {
@@ -42,6 +43,9 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
     createTexture: () => ({}),
     deleteTexture: dispose,
     texImage2D: uploads,
+    uniform2f: (key: string, value: number) => {
+      if (key === "railPages") cursors.push(value);
+    },
     uniform1f: (key: string, v: number) => {
       if (key === "deckPhase") phases.push(v);
       if (key === "deckDirection") directions.push(v);
@@ -67,7 +71,8 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
     terrain: [],
     angle: 0,
     orbit: false,
-    deck: { revision, page, box: { x: 40, y: 190, w: 820, h: 360 } },
+    deck: { revision, page, box: { x: 40, y: 190, w: 820, h: 360 },
+      rail: { x: 918, y: 370, step: 44, neighbors: 2, active: page, count: 5, ink: "#272322" } },
   });
   function tick(time: number) {
     now = time;
@@ -84,9 +89,13 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
   tick(105);
   expect(phases.at(-1)).toBeCloseTo(100 / 320);
   expect(directions.at(-1)).toBe(1);
+  const t = 100 / 320;
+  const interrupted = t * t * (3 - 2 * t);
+  expect(cursors.at(-1)).toBeCloseTo(interrupted);
   expect(uploads).toHaveBeenCalledTimes(2);
   engine.draw(frame(0), source);
   tick(120);
+  expect(cursors.at(-1)).toBeCloseTo(interrupted);
   expect(directions.at(-1)).toBe(-1);
   engine.draw(frame(0, 2), source);
   tick(125);
@@ -96,6 +105,7 @@ it("retains an outgoing atlas for a discrete page turn and releases it on reduce
   media.matches = true;
   engine.draw(frame(1, 2), source);
   tick(135);
+  expect(cursors.at(-1)).toBe(1);
   expect(phases.at(-1)).toBe(-1);
   expect(callbacks.size).toBe(0);
   media.matches = false;

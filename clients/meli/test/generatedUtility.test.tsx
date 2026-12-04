@@ -165,6 +165,89 @@ describe("generated utility views", () => {
       /Same label|Operators|Developers|test-receipt|Unavailable/,
     );
   });
+  it("rebinds a saved segmented scene to current options, descriptions and separate authorized actions", async () => {
+    const { request, current, design } = scenes();
+    const options: UtilityItem[] = [
+      {
+        id: "system",
+        data: {
+          name: "Device",
+          description: "Use this device.",
+          category: "Appearance",
+        },
+        icon: "device",
+        selected: true,
+        open: vi.fn(),
+      },
+      {
+        id: "light",
+        data: {
+          name: "Light",
+          description: "Use light ink.",
+          category: "Appearance",
+        },
+        icon: "sun",
+        selected: false,
+        open: vi.fn(),
+      },
+      {
+        id: "open",
+        data: {
+          name: "Workspace",
+          description: "Open workspace settings.",
+          category: "Workspace",
+        },
+        open: vi.fn(),
+      },
+    ];
+    const shape = contentOf(
+      options.map((o) => o.data),
+      schema,
+    );
+    const key =
+      "/meli/scenes/" +
+      (await shapeHash("utility/settings/deck", schema, shape));
+    current.set(key, {
+      version: 1,
+      kind: "collection",
+      accent: "fern",
+      fields: ["name"],
+      parts: [{ type: "segmented", fields: ["name"] }],
+    });
+    const settings = (items: UtilityItem[]) => (
+      <GeneratedUtility
+        scope="settings"
+        items={items}
+        exclusiveGroup="Appearance"
+        sectionField="category"
+        view={view}
+        request={request}
+        schema={schema}
+      />
+    );
+    const mounted = render(settings(options));
+    await waitFor(() =>
+      expect(surface.feedbackActions![0]!.disabled).toBe(false),
+    );
+    expect(layout()).toBe("segmented");
+    expect(choices()[0]).toMatchObject({
+      icon: "device",
+      exclusiveGroup: "Appearance",
+      detail: "Use this device.",
+    });
+    expect(choices()[2]!.exclusiveGroup).toBeUndefined();
+    const former = choices()[2]!.action!;
+    mounted.rerender(settings([options[1]!]));
+    expect(layout()).toBe("stack");
+    act(() => former());
+    expect(options[2]!.open).not.toHaveBeenCalled();
+    mounted.rerender(settings(options));
+    expect(layout()).toBe("segmented");
+    expect(request.mock.calls.every(([, method]) => method === "GET")).toBe(
+      true,
+    );
+    expect(design).not.toHaveBeenCalled();
+  });
   it("keeps the original layout reachable while its replacement saves and finishes in the background", async () => {
     const saved = scenes();
     let release!: () => void;

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { contentOf, type Scene } from "../src/scene";
+import { checkedScene, compose, contentOf, type Scene } from "../src/scene";
 import { generatedScene, generationContext } from "../src/visualFeedback";
 
 const settings = contentOf([
@@ -58,4 +58,30 @@ it("accepts structured output and rejects unavailable fields, theme overrides an
   expect(
     generatedScene(list, current, settings, true, caps, [list]),
   ).toBeNull();
+});
+
+it("admits a segmented scene only for a declared set of mutually exclusive choices", () => {
+  const part = { type: "segmented" as const, fields: ["name"] };
+  const options = { ...current, parts: [part] };
+  const canSegment = { ...caps, segmented: true };
+  expect(generatedScene(options, current, settings, true, canSegment)).toEqual(
+    options,
+  );
+  expect(generationContext(settings, true, canSegment).segmented).toBe(true);
+  expect(
+    generatedScene(options, current, settings, false, canSegment),
+  ).toBeNull();
+  expect(generatedScene(options, current, settings, true, caps)).toBeNull();
+  expect(checkedScene(current, settings.fields)).toEqual(current);
+  expect(checkedScene(list, settings.fields)).toEqual(list);
+  expect(compose(settings, [], options)?.parts).not.toEqual(options.parts);
+  expect(compose({ ...settings, segmented: true }, [], options)).toEqual(
+    options,
+  );
+  for (const invalid of [
+    { ...options, parts: [part, { type: "records", fields: ["name"] }] },
+    { ...options, layout: { pageSize: 2 } },
+    { ...options, layout: { rowDividers: "line" } },
+  ])
+    expect(checkedScene(invalid, settings.fields, true)).toBeNull();
 });

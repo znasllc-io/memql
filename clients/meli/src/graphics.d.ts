@@ -14,6 +14,7 @@ export interface Terrain {
   status: number;
 }
 export interface DeckFrame {
+  rail?: import("./deckRail").RailGeometry & { ink: string };
   progress?: import("./swarmProgress").VisualProgress;
   revision: number;
   suspended?: boolean;

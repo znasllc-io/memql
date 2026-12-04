@@ -6,6 +6,26 @@ uniform vec4 deckBox;
 uniform vec4 oldBox;
 uniform float deckPhase;
 uniform float deckDirection;
+uniform vec4 railGeometry; // x, y, step, visible stops on each side
+uniform vec2 railPages; // continuous cursor, number of pages
+uniform vec3 railInk;
+
+vec4 pageIndicator(vec2 point, vec4 beneath) {
+  if (railGeometry.z <= 0. || abs(point.x - railGeometry.x) > 6.) return beneath;
+  float page = floor(railPages.x + (point.y - railGeometry.y) / railGeometry.z + .5);
+  float offset = page - railPages.x;
+  float away = abs(offset);
+  if (page < 0. || page >= railPages.y || away >= railGeometry.w + 1.) return beneath;
+  vec2 center = railGeometry.xy + vec2(0., offset * railGeometry.z);
+  float radius = mix(4.5, 3., min(away, 1.)) - .65 * clamp(away - 1., 0., 1.);
+  float opacity = mix(1., .50, min(away, 1.)) * exp(-.65 * max(0., away - 1.));
+  opacity *= clamp(railGeometry.w + 1. - away, 0., 1.);
+  float distanceToInk = length(point - center) - radius;
+  float aa = max(fwidth(distanceToInk), .25);
+  float alpha = opacity * (1. - smoothstep(-.5 * aa, .5 * aa, distanceToInk));
+  float combined = alpha + beneath.a * (1. - alpha);
+  return vec4((railInk * alpha + beneath.rgb * beneath.a * (1. - alpha)) / max(combined, .0001), combined);
+}
 vec4 sheet(sampler2D atlas, vec2 point, float offset, vec4 sourceBox) {
   vec2 halfSize = deckBox.zw * .5;
   vec2 local = (point - deckBox.xy - halfSize -

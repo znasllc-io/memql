@@ -7,6 +7,8 @@ export interface WorkControls {
 
 const font = "560 13px Inter, system-ui, sans-serif";
 const targetHeight = 44;
+const topInset = 3, bottomInset = 6;
+export const workControlRowHeight = topInset + targetHeight + bottomInset;
 export const isPagingGlyph = (
   glyph: Action["glyph"],
 ): glyph is "previous" | "next" => glyph === "previous" || glyph === "next";
@@ -42,7 +44,7 @@ export function layoutWorkControls(
   const buttons = [];
   let divider: { x: number; y: number } | undefined;
   let x = 0,
-    y = 3;
+    y = topInset;
   for (let i = 0; i < widths.length; i++) {
     const action = controls.actions[i]!,
       w = widths[i]!;
@@ -65,7 +67,7 @@ export function layoutWorkControls(
   return {
     buttons,
     divider,
-    height: buttons.length ? y + targetHeight + 6 : 0,
+    height: buttons.length ? y + targetHeight + bottomInset : 0,
   };
 }
 

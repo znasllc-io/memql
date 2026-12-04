@@ -1,3 +1,4 @@
+import { drawSegment, exclusiveGroupEnd, measureSegments, type ChoiceIcon, type Segment } from "./segmentedChoices";
 import type { Entry } from "./Canvas";
 
 export interface WorkChoice {
@@ -7,16 +8,19 @@ export interface WorkChoice {
   action?: () => void;
   selected?: boolean;
   group?: string;
+  exclusiveGroup?: string;
+  icon?: ChoiceIcon;
 }
 export interface WorkChoices {
-  layout: "stack" | "grid";
+  layout: "stack" | "grid" | "segmented";
   density?: "comfortable" | "compact";
   spacing?: "normal" | "wide";
   dividers?: "none" | "line";
   items: WorkChoice[];
 }
 type Box = { x: number; y: number; w: number; h: number };
-type PlacedChoice = Box & {
+export type PlacedChoice = Box & {
+  segment?: Segment;
   item: WorkChoice;
   title: string[];
   detail: string[];
@@ -43,7 +47,7 @@ export function layoutChoices(
   entry: Entry,
   width: number,
   wrap: (c: CanvasRenderingContext2D, text: string, width: number) => string[],
-  frame?: { columns: number; concise?: boolean; inlineGroups?: boolean },
+  frame?: { columns: number; concise?: boolean; inlineGroups?: boolean; availableHeight?: number },
 ): ChoicesLayout {
   const choices = entry.choices!;
   const compact = choices.density === "compact";
@@ -76,7 +80,7 @@ export function layoutChoices(
           Math.max(1, Math.floor((outer + 16) / 244)),
         )
       : 1;
-  const cardW = (outer - (columns - 1) * gap) / columns;
+  const cardW = choices.layout === "segmented" ? Math.min(outer, 420) : (outer - (columns - 1) * gap) / columns;
   const inset = frame
     ? cardW < 160
       ? 8
@@ -88,6 +92,7 @@ export function layoutChoices(
       : 12;
   const cards: PlacedChoice[] = [],
     captions: Caption[] = [];
+  const sectionStarts: number[] = [];
   let y = 2;
   function linesFor(value: string, available: number, maxLines: number) {
     const lines = wrap(c, value, available);
@@ -102,7 +107,7 @@ export function layoutChoices(
   }
   function caption(value: string, size: number, subtitle = false) {
     c.font = subtitle ? detailFont : captionFont(size);
-    const lines = linesFor(value, Math.max(1, outer - 10), 1);
+    const lines = linesFor(value, Math.max(1, outer - 10), frame?.concise ? 1 : Infinity);
     captions.push({ lines, y, size, subtitle });
     y += lines.length * (size + 6) + (frame ? 1 : 6);
   }
@@ -122,14 +127,33 @@ export function layoutChoices(
     run = [];
   }
   let previousGroup: string | undefined;
-  for (const item of choices.items) {
+  let segmentEnd = 0;
+  for (let index = 0; index < choices.items.length; index++) {
+    const item = choices.items[index]!;
     if (item.group !== previousGroup) {
       finishRow();
       if (item.group && !frame?.inlineGroups) {
-        if (cards.length) y += wide ? 25 : 12;
+        if (cards.length) {
+          y += wide ? 28 : 16;
+          sectionStarts.push(y);
+        }
         caption(item.group, 13);
       }
       previousGroup = item.group;
+    }
+    const previous = choices.items[index - 1];
+    if (choices.layout === "segmented" && item.exclusiveGroup &&
+      (previous?.exclusiveGroup !== item.exclusiveGroup || previous.group !== item.group)) {
+      const end = exclusiveGroupEnd(choices.items, index);
+      const block = measureSegments(c, choices.items.slice(index, end), outer, y, wrap, !!frame?.concise);
+      if (block) {
+        cards.push(...block.cards);
+        if (block.description.length)
+          captions.push({ lines: block.description, y: block.captionY, size: 13, subtitle: true });
+        y = segmentEnd = block.end;
+        index = end - 1;
+        continue;
+      }
     }
     const available = Math.max(
       1,
@@ -138,10 +162,10 @@ export function layoutChoices(
         (item.action || item.selected !== undefined ? (frame ? 26 : 36) : 0),
     );
     c.font = titleFont;
-    const title = linesFor(item.title, available, frame?.concise ? 1 : 3);
+    const title = linesFor(item.title, available, frame?.concise ? 1 : Infinity);
     c.font = detailFont;
     const detail = item.detail
-      ? linesFor(item.detail, available, frame?.concise ? 0 : 2)
+      ? linesFor(item.detail, available, frame?.concise ? 0 : Infinity)
       : [];
     const vpad = frame ? (compact ? 5 : 8) : compact ? 10 : 14;
     const height = Math.max(
@@ -163,6 +187,25 @@ export function layoutChoices(
   }
   finishRow();
   c.restore();
+  const lastCard = cards.at(-1);
+  const lastCaption = captions.at(-1);
+  const captionEnd = lastCaption
+    ? lastCaption.y + lastCaption.lines.length * (lastCaption.size + 6)
+    : 0;
+  let height = frame
+    ? Math.max(lastCard ? lastCard.y + lastCard.h : 0, captionEnd, segmentEnd) + 2
+    : y + 5;
+  if (frame?.availableHeight && sectionStarts.length) {
+    // Keep the two outside margins as well as a share of the spare height at
+    // each section break. Fitting uses natural heights before this expansion.
+    const slack = Math.max(0, frame.availableHeight - height);
+    const extra = Math.min(wide ? 88 : 64, slack / (sectionStarts.length + 1));
+    for (const element of [...cards, ...captions]) {
+      const preceding = sectionStarts.filter((start) => start <= element.y).length;
+      element.y += extra * preceding;
+    }
+    height += extra * sectionStarts.length;
+  }
   const separators = [];
   if (!grid && choices.dividers === "line") {
     for (let i = 1; i < cards.length; i++) {
@@ -181,18 +224,14 @@ export function layoutChoices(
     captions,
     separators,
     width: outer,
-    height: frame
-      ? cards.length
-        ? cards[cards.length - 1]!.y + cards[cards.length - 1]!.h + 2
-        : y
-      : y + 5,
+    height,
     grid,
     inlineGroups: frame?.inlineGroups,
     inset,
   };
 }
 
-type Ink = {
+export type ChoiceInk = {
   fg: string;
   muted: string;
   line: string;
@@ -207,7 +246,7 @@ export function drawChoices(
   y: number,
   top: number,
   bottom: number,
-  ink: Ink,
+  ink: ChoiceInk,
 ) {
   c.save();
   c.textAlign = "left";
@@ -233,6 +272,10 @@ export function drawChoices(
     if (at + card.h <= top || at >= bottom) continue;
     const { item } = card,
       selected = item.selected === true;
+    if (card.segment) {
+      drawSegment(c, card, left, at, ink);
+      continue;
+    }
     if (layout.grid || selected) {
       c.beginPath();
       c.roundRect(left + 1, at + 1, card.w - 2, card.h - 2, 12);

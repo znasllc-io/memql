@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import {
@@ -35,7 +36,7 @@ import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from 
 import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
-import { deckRail, type RailMemory } from "./deckRail";
+import { deckRail, railGeometry, type RailMemory } from "./deckRail";
 import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading } from "./paragraphPages";
 import { DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
@@ -148,13 +149,32 @@ type HitAction = Action & {
   hiddenTarget?: boolean;
   inertPointer?: boolean;
   inContent?: boolean;
-  controlGroup?: {key:string; label:string};
+  controlGroup?: {key:string; label:string; radio?: boolean};
 };
 type Hit = HitAction &
   Rect & {
     hiveGroup?: number;
     firstCell?: { clipPath: string; caption: Rect };
   };
+function segmentKeys(event: ReactKeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const radios = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]'));
+  const index = radios.indexOf(event.target as HTMLButtonElement);
+  if (index < 0) return;
+  const last = radios.length - 1;
+  const next = {
+    ArrowRight: (index + 1) % radios.length,
+    ArrowDown: (index + 1) % radios.length,
+    ArrowLeft: (index + last) % radios.length,
+    ArrowUp: (index + last) % radios.length,
+    Home: 0,
+    End: last,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  radios[next]!.focus({ preventScroll: true });
+  radios[next]!.click();
+}
 const firstWorkLabel = "Start your first work item";
 const rectStyle = (r: Rect): CSSProperties => ({
   left: r.x,
@@ -615,7 +635,7 @@ function CanvasSurface({
       deck.origin,
       sectionRevision.current.id,
       layout,
-      items.map((i) => [i.id, i.title, i.detail, i.group, i.selected]),
+      items.map((i) => [i.id, i.title, i.detail, i.group, i.selected, i.exclusiveGroup, i.icon]),
     ]);
   }, [view.deck, view.key]);
   const deckRevision = useRef({
@@ -1257,6 +1277,8 @@ function CanvasSurface({
         documentHit({
           label: card.item.title, invoke: card.item.action, pressed: card.item.selected,
           identity: "choice/" + (entry.anchor ?? index) + "/" + card.item.id,
+          controlGroup: card.segment ? { key: "options/" + index + "/" + card.item.exclusiveGroup,
+            label: card.item.exclusiveGroup!, radio: true } : undefined,
           description: [card.item.group, card.item.detail].filter(Boolean).join(". ") || undefined,
         }, margin + card.x, at, card.w, card.h);
       }
@@ -1289,6 +1311,7 @@ function CanvasSurface({
         y: top,
         w: w - 2 * margin,
         h: Math.max(0, bottom - top),
+        railRight: w - (small ? 6 : 12),
       };
       const count = view.feedbackActions?.length ?? 0;
       const signature = [box.x, box.y, box.w, box.h, count].join("/");
@@ -1334,6 +1357,10 @@ function CanvasSurface({
         railMemory.current,
         railSignature,
       );
+      const railTop = inlineDeckShelf && strip ? bodyEdge + strip.clip.h : box.y;
+      const indicator = (deck.choices.items.length || deck.sections?.length || rail.count > 1 || deck.filtered) && middle.h > 0
+        ? railGeometry(markerX, markerY, railTop, box.y + box.h, rail.active, rail.count)
+        : undefined;
       const pagesKey = JSON.stringify([
         view.key,
         deck.sourceKey,
@@ -1360,12 +1387,13 @@ function CanvasSurface({
       introLimit.current = maxScroll.current = 0;
       if (introScroll || scroll) moveDocument(0);
       if (!menu && !actionsOpen) {
-        deckNavigation.current = { middle: { ...middle, w: box.w }, rail };
+        deckNavigation.current = { middle: { ...middle, w: box.railRight - box.x }, rail };
         if (middle.h > 0)
           deckFrame = {
             revision: deckRevision.current.revision,
             page: active,
             box: middle,
+            rail: indicator ? { ...indicator, ink: fg } : undefined,
             suspended: !!view.command,
             progress: deck.progress,
             trail:
@@ -1445,6 +1473,8 @@ function CanvasSurface({
                 [item.group, item.detail].filter(Boolean).join(". ") ||
                 undefined,
               identity: "deck-choice/" + item.id,
+              controlGroup: card.segment ? { key: "options/" + item.exclusiveGroup,
+                label: item.exclusiveGroup!, radio: true } : undefined,
             },
             middle.x + card.x,
             start,
@@ -1465,22 +1495,15 @@ function CanvasSurface({
       c.restore();
       top = box.y;
       if (view.feedbackActions?.length) feedbackArea.current = box;
-      if ((deck.choices.items.length > 0 || deck.sections?.length || rail.count > 1 || deck.filtered) && middle.h > 0) {
-        const neighbors = middle.h >= 190 ? 2 : 1;
-        const step = Math.min(44, middle.h / (2 * neighbors + 1));
-        const width = Math.min(44, 2 * (margin + right - markerX));
+      c.restore();
+      if (indicator && indicator.step > 0 && !menu && !actionsOpen) {
+        const { neighbors, step } = indicator;
         const controlGroup = { key: "deck-pages", label: "Page navigation" };
         for (let rel = -neighbors; rel <= neighbors; rel++) {
           const page = rail.active + rel;
           if (page < 0 || page >= rail.count) continue;
           const stop = rail.at(page);
           const y = markerY + rel * step;
-          c.beginPath();
-          c.arc(markerX, y, rel === 0 ? 4.5 : 3.3, 0, 2 * Math.PI);
-          c.strokeStyle = muted;
-          c.fillStyle = fg;
-          c.lineWidth = 1.2;
-          rel === 0 ? c.fill() : c.stroke();
           hit(
             {
               label:
@@ -1495,14 +1518,13 @@ function CanvasSurface({
               controlGroup,
               invoke: stop.open,
             },
-            markerX - width / 2,
+            markerX - 22,
             y - step / 2,
-            width,
+            44,
             step,
           );
         }
       }
-      c.restore();
     } else if (hasHive) {
       const count = view.hiveList?.count ?? entries.length;
       const { list: listPane, model } = hivePanes(
@@ -2482,7 +2504,7 @@ function CanvasSurface({
       last.hits.push(action);
     else hitSections.push({ group: action.controlGroup, hits: [action] });
   }
-  const renderHit = (a: Hit, i: number) => (
+  const renderHit = (a: Hit, i: number, radioTabIndex?: number) => (
     <button
       className={a.firstCell ? "hit first-cell-hit" : "hit"}
       key={a.identity ?? a.label + i}
@@ -2491,11 +2513,13 @@ function CanvasSurface({
       data-deck-choice={a.movingChoice || undefined}
       data-visual-action={a.controlGroup?.key === "visual-feedback" || undefined}
       data-feedback-disclosure={a.identity === "show-feedback" || undefined}
-      tabIndex={a.identity === "show-feedback" ? -1 : undefined}
+      role={a.controlGroup?.radio ? "radio" : undefined}
+      tabIndex={a.identity === "show-feedback" ? -1 : radioTabIndex}
       aria-label={a.label}
       aria-current={a.currentPage ? "page" : a.currentStep ? "step" : undefined}
       aria-description={a.description}
-      aria-pressed={a.pressed}
+      aria-checked={a.controlGroup?.radio ? !!a.pressed : undefined}
+      aria-pressed={a.controlGroup?.radio ? undefined : a.pressed}
       aria-expanded={a.expanded}
       aria-haspopup={a.expanded === undefined ? undefined : "menu"}
       title={a.description && (a.controlGroup?.key === "deck-pages" || a.controlGroup?.key === "visual-feedback") ? a.label + " · " + a.description : a.label}
@@ -2788,8 +2812,11 @@ function CanvasSurface({
             </div>
           )}
           {hitSections.map((section, i) => section.group ? (
-            <div key={section.group.key} role="group" aria-label={section.group.label}>
-              {section.hits.map(renderHit)}
+            <div key={section.group.key} role={section.group.radio ? "radiogroup" : "group"}
+              aria-label={section.group.label} onKeyDown={section.group.radio ? segmentKeys : undefined}>
+              {section.hits.map((a, index) => renderHit(a, index, section.group?.radio
+                ? (index === Math.max(0, section.hits.findIndex((option) => option.pressed)) ? 0 : -1)
+                : undefined))}
             </div>
           ) : renderHit(section.hits[0]!, i))}
           {hasComposer && (
