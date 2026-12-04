@@ -19,6 +19,7 @@ export type Place = { receiptId?: string } & (
     }
   | {
       type: "time";
+      presentation?: "hive" | "calendar";
       path: string[];
       week?: string;
       byHour?: boolean;
@@ -37,6 +38,7 @@ export type Place = { receiptId?: string } & (
     }
   | { type: "suggestions"; selection?: string }
   | { type: "notifications"; notice?: string }
+  | { type: "settings" }
   | { type: "apps"; page?: number; search?: string; finding?: boolean }
   | {
       type: "context";
@@ -75,6 +77,7 @@ export interface CanvasPosition {
   draftSeeded?: boolean;
   hiveCamera?: import("./hiveCamera").HivePose;
   hiveRow?: number;
+  calendarRow?: number;
   receipt?: { key: string; intro: number; offset: number };
 }
 export class Journey {
@@ -85,14 +88,25 @@ export class Journey {
     this.entries = [start];
   }
   push(next: Place) {
-    const pose = this.positions[this.index]?.hiveCamera;
+    const current = this.entries[this.index];
+    const prior = this.positions[this.index]!;
     const position: CanvasPosition = {};
-    if (
-      pose &&
-      this.entries[this.index]?.type === "time" &&
-      next.type === "time"
-    ) {
-      position.hiveCamera = { ...pose, zoom: 1, panX: 0, panY: 0 };
+    if (current?.type === "time" && next.type === "time") {
+      const samePeriod =
+        current.path.length === next.path.length &&
+        current.path.every((part, i) => part === next.path[i]) &&
+        current.week === next.week &&
+        !!current.byHour === !!next.byHour &&
+        !!current.allCells === !!next.allCells;
+      if (prior.hiveCamera) {
+        position.hiveCamera = samePeriod
+          ? { ...prior.hiveCamera }
+          : { ...prior.hiveCamera, zoom: 1, panX: 0, panY: 0 };
+      }
+      if (samePeriod) {
+        position.hiveRow = prior.hiveRow;
+        position.calendarRow = prior.calendarRow;
+      }
     }
     this.entries.splice(this.index + 1, Infinity, next);
     this.positions.splice(this.index + 1, Infinity, position);

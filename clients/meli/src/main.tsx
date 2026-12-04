@@ -12,8 +12,8 @@ import {
   useWorkSuggestions,
 } from "./Suggestions";
 import { History, type HiveGoal } from "./runtime/history";
-import { WorkCalendar, CalendarItem, ScheduleWork } from "./WorkCalendar";
-import { dayKey } from "./calendar";
+import { CalendarItem, ScheduleWork } from "./WorkCalendar";
+import { Settings } from "./Settings";
 import { createRoot } from "react-dom/client";
 import {
   useCallback,
@@ -819,8 +819,10 @@ function Workspace() {
               label: "Work calendar",
               invoke: () =>
                 push({
-                  type: "calendar",
-                  month: dayKey(new Date()).slice(0, 7),
+                  type: "time",
+                  path: place.type === "time" ? place.path : today().slice(0, 2),
+                  week: place.type === "time" ? place.week : undefined,
+                  presentation: "calendar",
                 }),
             },
           ]
@@ -1105,33 +1107,18 @@ function Workspace() {
       />
     );
   }
-  if (
-    place.type === "calendar" ||
-    place.type === "event" ||
-    place.type === "schedule"
-  ) {
+  if (place.type === "settings")
+    return <Settings view={base} workspaceSettings={
+      allApps.has("settings") ? () => push({ type: "context", app: "settings" }) : undefined
+    } />;
+  if (place.type === "event" || place.type === "schedule") {
     if (!calendarAllowed || (place.type === "schedule" && !canSchedule))
       return (
-        <Canvas
-          view={{
-            ...base,
-            heading: "Calendar unavailable",
-            subtitle: "You do not have access to this calendar action.",
-          }}
-        />
-      );
-    if (place.type === "calendar")
-      return (
-        <WorkCalendar
-          key={place.day || place.month}
-          place={place}
-          view={base}
-          request={request}
-          push={push}
-          canSchedule={canSchedule}
-          hasWork={workAllowed}
-          open={openCell}
-        />
+        <Canvas view={{
+          ...base,
+          heading: "Calendar unavailable",
+          subtitle: "You do not have access to this calendar action.",
+        }} />
       );
     if (place.type === "event")
       return (
@@ -1157,21 +1144,23 @@ function Workspace() {
         onScheduled={suggestions.used}
         saved={(day) =>
           journey.replace(place, {
-            type: "calendar",
-            month: day.slice(0, 7),
-            day,
+            type: "time",
+            path: day.split("-"),
+            presentation: "calendar",
           })
         }
       />
     );
   }
-  if (place.type === "time")
+  if (place.type === "time" || place.type === "calendar")
     return (
       <History
         request={request}
         cache={historyCache}
         hasWorkAccess={workAllowed}
-        place={place}
+        place={place.type === "time" ? place : {
+          type: "time", path: (place.day || place.month).split("-"), presentation: "calendar",
+        }}
         view={base}
         push={push}
         startGoal={

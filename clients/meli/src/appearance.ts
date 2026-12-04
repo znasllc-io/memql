@@ -1,0 +1,54 @@
+import { useSyncExternalStore } from "react";
+
+type Appearance = "system" | "light" | "dark";
+const storageKey = "contour.appearance";
+const changed = "meli-appearance-change";
+let transient: Appearance | undefined;
+
+function snapshot() {
+  let stored: string | null | undefined = transient;
+  try {
+    stored ??= localStorage.getItem(storageKey);
+  } catch {}
+  if (stored === "light" || stored === "dark") return stored;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    ? "system-dark"
+    : "system-light";
+}
+
+function subscribe(notify: () => void) {
+  const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const sync = (event: StorageEvent) => {
+    if (event.key === storageKey || event.key === null) {
+      transient = undefined;
+      notify();
+    }
+  };
+  window.addEventListener("storage", sync);
+  window.addEventListener(changed, notify);
+  media?.addEventListener?.("change", notify);
+  return () => {
+    window.removeEventListener("storage", sync);
+    window.removeEventListener(changed, notify);
+    media?.removeEventListener?.("change", notify);
+  };
+}
+
+export function setAppearance(value: Appearance) {
+  try {
+    if (value === "system") localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, value);
+    transient = undefined;
+  } catch {
+    transient = value;
+  }
+  window.dispatchEvent(new Event(changed));
+}
+
+export function useAppearance() {
+  const value = useSyncExternalStore(subscribe, snapshot);
+  return {
+    preference: value === "light" || value === "dark" ? value : "system",
+    night: value === "dark" || value === "system-dark",
+  };
+}

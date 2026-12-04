@@ -60,6 +60,13 @@ describe("goal-level Hive", () => {
       const filtered = rows
         .map((r) => ({ r, time: datePath(new Date(r.date)) }))
         .filter(({ time }) => path.every((p, i) => p === time[i]));
+      if (q.has("goal"))
+        return {
+          ...empty,
+          rows: filtered
+            .filter(({ r }) => r.id === q.get("goal"))
+            .map(({ r }) => r),
+        };
       if (q.get("view") === "cells")
         return {
           unit: "goal",
@@ -138,6 +145,21 @@ describe("goal-level Hive", () => {
         expect(surface.heading).toMatch(/Week of/);
         expect(surface.entries).toHaveLength(2);
         expect(surface.subtitle).toBe("2026 · 3 work cells · Daily combs");
+        await act(async () =>
+          surface
+            .actions!.find((a) => a.label === "Review flagged work")!
+            .invoke(),
+        );
+        expect(open).toHaveBeenLastCalledWith(
+          expect.objectContaining({ id: rows[1]!.id }),
+        );
+        const reads = queryHistory.mock.calls.filter(([url]) =>
+          url.includes("goal="),
+        );
+        expect(reads).toHaveLength(1);
+        expect(
+          new URL(reads[0]![0], "https://meli.test").searchParams.get("path"),
+        ).toBe("2026/12");
       }
       if (place === month) {
         expect(surface.subtitle).toBe("4 work cells · Weekly combs");
@@ -647,8 +669,13 @@ describe("goal-level Hive", () => {
       ),
     ).toHaveLength(2);
     expect(surface.subtitle).toBe(total.toLocaleString() + " work cells");
-    surface.actions!.find((a) => a.label === "Calendar combs")!.invoke();
-    expect(push).toHaveBeenCalledWith({ ...place, allCells: false });
+    expect(surface.actions!.map((a) => a.label)).not.toContain(
+      "Calendar combs",
+    );
+    await act(async () =>
+      surface.actions!.find((a) => a.label === "Review flagged work")!.invoke(),
+    );
+    expect(open).toHaveBeenLastCalledWith(goal(0));
   });
 
   it.each(["page", "map"])(

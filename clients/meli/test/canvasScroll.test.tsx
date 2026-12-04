@@ -289,19 +289,102 @@ describe("Meli canvas scrolling", () => {
   });
 
   it("opens a historical failure in Notifications only on request", () => {
-    const internal = Object.assign(new Error("private.example"), { errorId: "ERR-0ab12c" });
-    const failure = problem(internal, "Meli couldn’t finish this work.") as MeliFailure;
-    const inspect = vi.fn(), reportNotice = vi.fn();
-    render(<Canvas view={{
-      key: "work", heading: "Work", viewNotifications: inspect, reportNotice,
-      entries: [{ title: failure.message, failure }],
-    }} />);
+    const internal = Object.assign(new Error("private.example"), {
+      errorId: "ERR-0ab12c",
+    });
+    const failure = problem(
+      internal,
+      "Meli couldn’t finish this work.",
+    ) as MeliFailure;
+    const inspect = vi.fn(),
+      reportNotice = vi.fn();
+    render(
+      <Canvas
+        view={{
+          key: "work",
+          heading: "Work",
+          viewNotifications: inspect,
+          reportNotice,
+          entries: [{ title: failure.message, failure }],
+        }}
+      />,
+    );
     expect(reportNotice).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toMatch(/private.example|ERR-0ab12c/);
-    fireEvent.click(screen.getByRole("button", {name: /View error in Notifications/}));
+    fireEvent.click(
+      screen.getByRole("button", { name: /View error in Notifications/ }),
+    );
     expect(inspect).toHaveBeenCalledWith(failure);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it.each([320, 390, 1440])(
+    "keeps the shared view switch beneath the right-aligned time rail at %ipx",
+    (width) => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("matchMedia", () => ({ matches: false }));
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.createLinearGradient = () => ({ addColorStop() {} });
+      const view: CanvasView = {
+        key: "shared",
+        heading: "December",
+        subtitle: "Work in December",
+        hive: true,
+        hiveDepth: {
+          active: 1,
+          stops: ["Hive", "Year", "Month", "Week", "Day", "Hour"].map(
+            (label) => ({ label, value: label }),
+          ),
+          select: vi.fn(),
+        },
+        hiveToolbar: {
+          mode: "hive",
+          setMode: vi.fn(),
+          utilities: [{ label: "Settings", invoke: vi.fn() }],
+        },
+        actions: [{ label: "Today", invoke: vi.fn() }],
+        hiveMap: {
+          items: [{ key: "w", hiveKind: "cell", status: 1 }],
+          open: vi.fn(),
+        },
+      };
+      const { rerender } = render(<Canvas view={view} />);
+      const rail = screen.getByRole("slider", { name: "Hive depth" });
+      const calendar = screen.getByRole("button", { name: "Calendar view" });
+      const region = screen.getByRole("toolbar", { name: "Work actions" });
+      const before = [calendar, region, rail].map((e) =>
+        e.getAttribute("style"),
+      );
+      expect(parseFloat(calendar.style.top)).toBeGreaterThanOrEqual(
+        parseFloat(rail.style.top) + parseFloat(rail.style.height),
+      );
+      expect(
+        parseFloat(calendar.style.left) + parseFloat(calendar.style.width),
+      ).toBeCloseTo(parseFloat(rail.style.left) + parseFloat(rail.style.width));
+      rerender(
+        <Canvas
+          view={{
+            ...view,
+            hive: false,
+            hiveMap: undefined,
+            subtitle: undefined,
+            entries: [{ title: "Work scheduled this month" }],
+            hiveToolbar: { ...view.hiveToolbar!, mode: "calendar" },
+          }}
+        />,
+      );
+      expect(
+        [calendar, region, rail].map((e) => e.getAttribute("style")),
+      ).toEqual(before);
+      expect(calendar.getAttribute("aria-pressed")).toBe("true");
+      expect(
+        screen.queryByRole("list", { name: "Work status legend" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("group", { name: "3D Hive camera" }),
+      ).toBeNull();
+      expect(screen.getByText(/Work scheduled this month/)).toBeTruthy();
+    },
+  );
   it("routes workspace incidents to the bell without a banner, geometry change or global detail action", () => {
     const reportNotice = vi.fn();
     const view: CanvasView = {

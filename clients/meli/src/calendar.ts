@@ -41,9 +41,52 @@ export function eventTouchesDay(row: CalendarWork, day: string) {
   const start = localDay(day),
     end = localDay(day);
   end.setDate(end.getDate() + 1);
-  const from = Date.parse(row.date),
-    to = Date.parse(row.endsAt) || from;
-  return from < +end && (to > from ? to > +start : from >= +start);
+  return touches(row, +start, +end);
+}
+
+function touches(row: CalendarWork, start: number, end: number) {
+  const from = Date.parse(row.date);
+  const until = row.endsAt ? Date.parse(row.endsAt) : from;
+  return from < end && (until > from ? until > start : from >= start);
+}
+
+// A meeting that spans the selected period is also reachable from its shortcut.
+export function calendarShortcut(
+  rows: readonly CalendarWork[],
+  path: string[],
+  week: string | undefined,
+  now: number,
+) {
+  let start = -Infinity,
+    end = Infinity;
+  const [year, month = 1, day = 1, hour = 0] = path.map(Number);
+  if (year !== undefined) {
+    const first = new Date(year, month - 1, week ? Number(week) : day, hour);
+    const next = new Date(first);
+    if (week) {
+      next.setDate(
+        Math.min(
+          new Date(year, month, 0).getDate() + 1,
+          first.getDate() + 1 + ((7 - first.getDay()) % 7),
+        ),
+      );
+    } else if (path.length === 1) next.setFullYear(year + 1);
+    else if (path.length === 2) next.setMonth(month);
+    else if (path.length === 3) next.setDate(day + 1);
+    else next.setHours(hour + 1);
+    start = +first;
+    end = +next;
+  }
+  // The schedule is newest first. Favor the earliest unfinished appointment.
+  let upcoming: CalendarWork | undefined, past: CalendarWork | undefined;
+  for (const row of rows) {
+    if (row.status !== 3 || !touches(row, start, end)) continue;
+    if (row.state === "scheduled" && Date.parse(row.endsAt || row.date) >= now)
+      upcoming = row;
+    else if (row.state === "past" || row.state === "scheduled") past ??= row;
+  }
+  if (upcoming) return { label: "Open next event", row: upcoming };
+  if (past) return { label: "View scheduled work", row: past };
 }
 export function eventTime(row: CalendarWork) {
   if (row.allDay) return "All day";

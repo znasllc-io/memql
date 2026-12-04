@@ -14,6 +14,7 @@ import {
   weekLabels,
   type MonthGrid,
 } from "./calendar";
+import { useAppearance, setAppearance } from "./appearance";
 import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
 import { createHiveLayoutCache, pickHiveAt } from "./hiveGeometry.js";
@@ -29,6 +30,8 @@ import { HivePlot } from "./HivePlot";
 import { drawCameraToolbar } from "./hiveCameraTools";
 import { drawHiveDepth, HiveDepthControl, type HiveDepth } from "./HiveDepth";
 import { CanvasRange } from "./CanvasRange";
+import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from "./HiveActionStrip";
+import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import {
   drawWorkPosition,
   workRailInset,
@@ -63,6 +66,7 @@ export interface Entry extends Partial<Terrain> {
   anchor?: string;
   diagram?: Diagram;
   calendar?: MonthGrid;
+  periodGrid?: PeriodGrid;
   gapBefore?: number;
   compact?: boolean;
 }
@@ -77,6 +81,7 @@ export interface CanvasView {
   entries?: Entry[];
   hive?: boolean;
   hiveDepth?: HiveDepth;
+  hiveToolbar?: HiveToolbar;
   emptyHive?: { start?: () => void };
   hiveMap?: { items: Terrain[]; open: (id: string) => void };
   hiveList?: {
@@ -278,18 +283,7 @@ function CanvasSurface({
   const [gpu, setGpu] = useState(0),
     [failure, setFailure] = useState(""),
     [controls, showControls] = useState<Hit[]>([]);
-  const [night, setNight] = useState(() => {
-    try {
-      return (
-        (localStorage.getItem("contour.appearance") ??
-          (matchMedia("(prefers-color-scheme: dark)").matches
-            ? "dark"
-            : "light")) === "dark"
-      );
-    } catch {
-      return false;
-    }
-  });
+  const { night } = useAppearance();
   const [draft, write] = useState(""),
     [scroll, setScroll] = useState(0),
     [introScroll, setIntroScroll] = useState(0),
@@ -335,6 +329,7 @@ function CanvasSurface({
   const hiveHeadingY = bodyEdge + (short ? 14 : small ? 18 : 25);
   const hiveSubtitleY = hiveHeadingY + (short ? 25 : small ? 32 : 43);
   const depth = view.hiveDepth;
+  const hiveShell = !!view.hive || !!view.hiveToolbar;
   const hasHive = !!view.hive && terrain.length > 0;
   const railBesideHeading = w >= 900 || (short && w >= 600);
   const railWidth = Math.min(
@@ -342,9 +337,9 @@ function CanvasSurface({
     40 + 55 * ((depth?.stops.length ?? 1) - 1),
   );
   const depthBox: Plot | null =
-    view.hive && depth && depth.stops.length > 1
+    hiveShell && depth && depth.stops.length > 1
       ? {
-          x: railBesideHeading ? w - margin - railWidth : margin,
+          x: railBesideHeading || view.hiveToolbar ? w - margin - railWidth : margin,
           y: railBesideHeading
             ? hiveHeadingY - 7
             : hiveSubtitleY + (short ? 12 : 16),
@@ -352,6 +347,21 @@ function CanvasSurface({
           h: 44,
         }
       : null;
+  const [stripOffset, scrollStrip] = useState(0);
+  const stripY = Math.max(
+    hiveSubtitleY + (short ? 23 : small ? 29 : 35),
+    depthBox ? depthBox.y + depthBox.h + (short ? 10 : 16) : 0,
+  );
+  const measureStrip = useRef<CanvasRenderingContext2D | null>(null);
+  const strip = useMemo(() => {
+    if (!view.hiveToolbar) return null;
+    const ctx = measureStrip.current ??= document.createElement("canvas").getContext("2d");
+    if (!ctx) return null;
+    ctx.font = "550 12px Inter, system-ui, sans-serif";
+    return stripLayout(w - 2 * margin, margin, stripY, view.actions ?? [],
+      view.hiveToolbar.utilities, label => ctx.measureText(label).width);
+  }, [w, margin, stripY, view.actions, view.hiveToolbar]);
+  const stripPosition = Math.min(stripOffset, strip?.limit ?? 0);
   function cellAt(point: Point) {
     return pickHiveAt(
       comb,
@@ -644,7 +654,7 @@ function CanvasSurface({
     drawProductMark(c, productMark.x, productMark.y, productMark.size, fg);
     text(productName, small ? 54 : 72, 31, 21, fg, 660);
     const hrx = w - (view.viewNotifications ? 96 : 54);
-    if (view.hiveHome && !view.hive) {
+    if (view.hiveHome && !hiveShell) {
       const homeX = hrx - 64;
       pill(homeX, 16, 58, 29, panel, line);
       text("Hive", homeX + 16, 31, 13, fg, 560);
@@ -654,15 +664,7 @@ function CanvasSurface({
       {
         label: night ? "Light appearance" : "Dark appearance",
         glyph: "theme",
-        invoke: () => {
-          setNight(!night);
-          try {
-            localStorage.setItem(
-              "contour.appearance",
-              night ? "light" : "dark",
-            );
-          } catch {}
-        },
+        invoke: () => setAppearance(night ? "light" : "dark"),
       },
       hrx,
       11,
@@ -684,7 +686,7 @@ function CanvasSurface({
     // Global controls occupy the first 52 CSS pixels. The content navigation
     // has its own 44-pixel targets, spacing, and alignment with the document.
     const trailY = short ? 84 : small ? 94 : 107;
-    const headerScroll = view.hive ? 0 : introScroll;
+    const headerScroll = hiveShell ? 0 : introScroll;
     c.save();
     c.beginPath();
     c.rect(0, bodyEdge, w, Math.max(1, h - bodyEdge));
@@ -693,7 +695,7 @@ function CanvasSurface({
     chromeOffset = headerScroll;
     chromeClip = bodyEdge;
     let trailX = margin;
-    if (view.back && !view.hive) {
+    if (view.back && !hiveShell) {
       const backText =
         view.back.label === "Zoom out one level" ? "Zoom out" : "Back";
       const backWidth = backText === "Back" ? 69 : 91,
@@ -711,7 +713,7 @@ function CanvasSurface({
       hit(view.back, margin - 3, by, backWidth, 44);
       trailX += backWidth + 11;
     }
-    if (view.trail && !view.hive)
+    if (view.trail && !hiveShell)
       text(
         view.trail,
         trailX,
@@ -725,7 +727,7 @@ function CanvasSurface({
       depthBox && railBesideHeading ? depthBox.x - margin - 24 : w - margin * 2;
     let headingSize = short ? 24 : small ? 31 : 46;
     font(headingSize, 530);
-    if (view.hive && !view.wrapHeading) {
+    if (hiveShell && !view.wrapHeading) {
       const width = c.measureText(view.heading).width;
       if (width > headingWidth) {
         headingSize = Math.max(
@@ -744,7 +746,7 @@ function CanvasSurface({
       text(
         line,
         margin,
-        (view.hive ? hiveHeadingY : trailY + (short ? 32 : small ? 42 : 53)) +
+        (hiveShell ? hiveHeadingY : trailY + (short ? 32 : small ? 42 : 53)) +
           i * headingStep,
         headingSize,
         fg,
@@ -756,7 +758,7 @@ function CanvasSurface({
       text(
         view.subtitle,
         margin,
-        (view.hive ? hiveSubtitleY : trailY + (short ? 55 : small ? 75 : 96)) +
+        (hiveShell ? hiveSubtitleY : trailY + (short ? 55 : small ? 75 : 96)) +
           extraHeadingHeight,
         small ? 13 : 15,
         muted,
@@ -786,7 +788,7 @@ function CanvasSurface({
           : small
             ? 77
             : 98);
-    if (view.hive) {
+    if (hiveShell) {
       top =
         (view.subtitle ? hiveSubtitleY : hiveHeadingY) +
         extraHeadingHeight +
@@ -794,7 +796,7 @@ function CanvasSurface({
       if (depthBox)
         top = Math.max(top, depthBox.y + depthBox.h + (short ? 10 : 16));
     }
-    const introSize = view.hive ? 0 : Math.max(0, top - bodyEdge);
+    const introSize = hiveShell ? 0 : Math.max(0, top - bodyEdge);
     const actions: Action[] = [
       ...(view.actions ?? []),
       ...(view.actionMenu?.length
@@ -808,7 +810,12 @@ function CanvasSurface({
         : []),
     ];
     let actionsAt = { x: margin, y: top };
-    if (actions.length) {
+    if (strip && view.hiveToolbar) {
+      drawActionStrip(c, strip, stripPosition, view.hiveToolbar.mode, focused, {
+        fg, muted, panel, line, blue, tint: night ? "#292934" : "#edeef5",
+      });
+      top = strip.clip.y + strip.clip.h + (short ? 12 : small ? 17 : 23);
+    } else if (actions.length) {
       let x = margin;
       let y = top;
       for (const a of actions) {
@@ -1365,6 +1372,11 @@ function CanvasSurface({
       c.clip();
       for (const [i, e] of entries.entries()) {
         yy += e.gapBefore ?? 0;
+        if (e.periodGrid) {
+          yy += drawPeriodGrid(c, e.periodGrid, { x: margin, y: yy, w: column, top, bottom },
+            { fg, muted, line, panel, accent }, (a,x,y,w,h) => hit(a,x,y,w,h));
+          continue;
+        }
         if (e.calendar) {
           const { month, counts, open } = e.calendar;
           const { days, offset: first } = monthGridDays(month);
@@ -1676,7 +1688,7 @@ function CanvasSurface({
         night,
         terrain: bounds ? terrain : [],
         hive: comb,
-        orbit: !entries.length && !view.hive,
+        orbit: !entries.length && !hiveShell,
       },
       buffer,
     );
@@ -1708,6 +1720,8 @@ function CanvasSurface({
     showControls(hits);
   }, [
     view,
+    strip,
+    stripPosition,
     draft,
     annotation,
     offset,
@@ -1740,7 +1754,7 @@ function CanvasSurface({
     // React delegates wheel listeners passively. The canvas must claim the
     // wheel even at its boundaries, including when it has nothing to scroll.
     const wheel = (e: WheelEvent) => {
-      if (e.ctrlKey || (e.target as Element).closest(".device-error")) return;
+      if (e.ctrlKey || (e.target as Element).closest(".device-error, .hive-action-strip, .hive-view-switch")) return;
       if (e.cancelable) e.preventDefault();
       const unit =
         e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
@@ -1781,7 +1795,7 @@ function CanvasSurface({
         target !== document.documentElement &&
         (!surface.current?.contains(target) ||
           target.isContentEditable ||
-          target.closest("input, textarea, select, .device-error"))
+          target.closest("input, textarea, select, .device-error, .hive-action-strip, .hive-view-switch"))
       )
         return;
       if (!scrollHive.current && (e.key === "Home" || e.key === "End")) {
@@ -1819,7 +1833,7 @@ function CanvasSurface({
           zoomed ||
           (scrollHive.current && !overWorkList(e.clientX, e.clientY)) ||
           (e.target as Element).closest(
-            "input, textarea, select, .device-error, .hive-plot",
+            "input, textarea, select, .device-error, .hive-plot, .hive-action-strip, .hive-view-switch",
           )
         ) {
           swipe.current = null;
@@ -1880,6 +1894,10 @@ function CanvasSurface({
             }
           />
         )}
+      {strip && view.hiveToolbar && !failure && !menu && !actionsOpen && (
+        <HiveActionStrip layout={strip} toolbar={view.hiveToolbar} offset={stripPosition}
+          scroll={scrollStrip} focus={focus} />
+      )}
       {depth && depthBox && !failure && (
         <HiveDepthControl
           box={depthBox}

@@ -18,6 +18,7 @@ import {
   eventTouchesDay,
   localDay,
   monthGridDays,
+  calendarShortcut,
   readCalendar,
   shiftMonth,
 } from "../src/calendar";
@@ -54,6 +55,38 @@ const history = { unit: "goal", rows: [], cursor: "", buckets: [] };
 const action = (label: string) =>
   surface.actions!.find((a) => a.label === label)!;
 describe("Meli work calendar", () => {
+  it("opens ongoing work across month and week boundaries before later appointments", () => {
+    const rows = [
+      {
+        ...event,
+        id: "later",
+        date: new Date(2027, 1, 4, 16).toISOString(),
+        endsAt: "",
+      },
+      {
+        ...event,
+        id: "next",
+        date: new Date(2027, 1, 1, 18).toISOString(),
+        endsAt: "",
+      },
+      {
+        ...event,
+        id: "ongoing",
+        date: new Date(2027, 0, 31, 18).toISOString(),
+        endsAt: new Date(2027, 1, 1, 10).toISOString(),
+      },
+    ];
+    const now = +new Date(2027, 1, 1, 9);
+    expect(calendarShortcut(rows, ["2027", "02"], "01", now)?.row.id).toBe(
+      "ongoing",
+    );
+    expect(
+      calendarShortcut(rows, ["2027", "02", "01", "10"], undefined, now),
+    ).toBeUndefined();
+    expect(
+      calendarShortcut(rows, ["2027", "02", "02"], undefined, now),
+    ).toBeUndefined();
+  });
   it("keeps scheduled work through a temporary refresh failure and clears it when access is revoked", async () => {
     let status = 200;
     const request = vi.fn(async (path: string) => {
@@ -257,7 +290,16 @@ describe("Meli work calendar", () => {
       type: "event",
       row: expect.objectContaining({ id: event.id }),
     });
-    action("Schedule work").invoke();
+    expect(action("Schedule work")).toBeUndefined();
+    rerender(
+      <History
+        {...props}
+        place={{ type: "time", path: [], presentation: "calendar" }}
+      />,
+    );
+    await waitFor(() => expect(surface.hiveToolbar?.mode).toBe("calendar"));
+    expect(action("Schedule work")).toBeUndefined();
+    surface.menu!.find((a) => a.label === "Schedule work")!.invoke();
     expect(push).toHaveBeenCalledWith({ type: "schedule", day: undefined });
   });
   it("keeps other scheduled cells as outlines while zooming to a calendar week", async () => {
