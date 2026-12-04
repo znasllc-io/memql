@@ -221,11 +221,9 @@ automation ` + policy + ` {
 					return plan
 				}
 				initial := approvePlan(nil)
-				if after.Status == "waiting" {
-					// Adoption stamps the initially empty template fingerprint. The
-					// revised journal needs a grant for that exact source revision.
-					approvePlan(&initial)
-				}
+				// Adoption stamps the initially empty template fingerprint. The
+				// revised journal needs a grant for that exact source revision.
+				approvePlan(&initial)
 			}
 			probe.mu.Lock()
 			require.Empty(t, probe.ran, "repository recipes must never use the ambient executor for new operations")
