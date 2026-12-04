@@ -22,7 +22,9 @@ import (
 //
 // One v1:reviews:reviewRequest per product line of a paid order, at an id
 // derived from (store, order, product) so a line is one link however often it
-// is considered. The link is /reviews/write?product=<handle>&t=<token> on the
+// is considered. A line bought on a subscription plan is keyed on the buyer
+// instead of the order (due.go's askOrder), so a subscriber is asked once
+// rather than after every delivery. The link is /reviews/write?product=<handle>&t=<token> on the
 // store's own site. The token is 32 random bytes; only its SHA-256 is stored,
 // so a database read never yields a working link.
 //
@@ -95,6 +97,9 @@ type EligibleLine struct {
 	ProductHandle string
 	ProductTitle  string
 	ProductGid    string
+	// Subscription is a line bought on a subscription plan (its sellingPlan):
+	// every delivery is a new order, so the daily ask keys it on the buyer.
+	Subscription bool
 }
 
 // paidStatuses are the financial statuses of an order whose payment was
@@ -148,7 +153,8 @@ func EligibleLines(order map[string]any, lines []map[string]any, handleOf func(p
 			continue
 		}
 		seen[handle] = true
-		out = append(out, EligibleLine{ProductHandle: handle, ProductTitle: asString(l["title"]), ProductGid: gid})
+		plan, _ := l["sellingPlan"].(map[string]any)
+		out = append(out, EligibleLine{ProductHandle: handle, ProductTitle: asString(l["title"]), ProductGid: gid, Subscription: len(plan) > 0})
 	}
 	return out
 }

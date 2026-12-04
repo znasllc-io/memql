@@ -164,6 +164,46 @@ func TestADueOrderEarnsOneMailedLinkPerPaidProduct(t *testing.T) {
 	}
 }
 
+// A SUBSCRIBER IS ASKED ONCE. Every delivery of a subscription is a new order,
+// so a link per order line mailed the same buyer a new ask for the same
+// product after every delivery, and each link could post another verified
+// review. A line bought on a subscription plan is asked once per buyer and
+// product: after the first delivery. A one-time purchase is asked as before.
+func TestASubscriberIsAskedOnceNotAfterEveryDelivery(t *testing.T) {
+	r, _, m, p := dueFixture(t)
+	subscribed := func() map[string]any {
+		l := line("gid://shopify/Product/1", "10.80")
+		l["sellingPlan"] = map[string]any{"name": "Delivered every month", "sellingPlanId": "gid://shopify/SellingPlan/1"}
+		return l
+	}
+	renewal := map[string]any{}
+	for k, v := range r.orders[0] {
+		renewal[k] = v
+	}
+	renewal["gid"], renewal["name"], renewal["email"] = "gid://shopify/Order/10", "#1010", " Buyer@Example.com"
+	oneTime := map[string]any{}
+	for k, v := range r.orders[0] {
+		oneTime[k] = v
+	}
+	oneTime["gid"], oneTime["name"] = "gid://shopify/Order/11", "#1011"
+	r.orders = append(r.orders, renewal, oneTime)
+	r.lines = map[string][]map[string]any{
+		"gid://shopify/Order/9":  {subscribed()},
+		"gid://shopify/Order/10": {subscribed()},
+		"gid://shopify/Order/11": {line("gid://shopify/Product/1", "12.00")},
+	}
+	if _, err := p.sendDueRequests(fromAutomation(), map[string]any{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	var mailed []string
+	for _, c := range m.calls {
+		mailed = append(mailed, asString(c["orderGid"]))
+	}
+	if strings.Join(mailed, " ") != "gid://shopify/Order/9 gid://shopify/Order/11" {
+		t.Fatalf("mailed for %v, want the first delivery and the one-time purchase only", mailed)
+	}
+}
+
 func TestSettledAndLegacyUnrecoverableRequestsAreNotMailed(t *testing.T) {
 	id := requestIDFor("store-live", "gid://shopify/Order/9", "floss-picks")
 	for state, wantMail := range map[string]bool{"sent": false, "skipped": false, "failed": false, "pending": false} {
