@@ -138,6 +138,7 @@ describe("generated utility views", () => {
     );
     const mounted = render(ui());
     await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
+    expect(surface.subtitle).toBe("Manage settings for Meli.");
     expect(surface.deck!.description).toBe("Appearance preferences and workspace configuration.");
     mounted.rerender(ui("Dark"));
     expect(choices().map(option => option.title)).toEqual(["Dark"]);

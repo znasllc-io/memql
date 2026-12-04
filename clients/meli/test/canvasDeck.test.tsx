@@ -242,7 +242,7 @@ it("fits a section caption and full setting target above the footer on a landsca
   const deck = makeDeck(1);
   render(<Canvas view={{
     key: "settings", heading: "Settings",
-    subtitle: "Choose an appearance for this device.", ask: vi.fn(),
+    subtitle: "Manage settings for Meli.", ask: vi.fn(),
     actions: [{ label: "Search", invoke: vi.fn() }],
     hiveHome: { label: "Your Hive", invoke: vi.fn() },
     secondaryActions: [{ label: "Apps", invoke: vi.fn() }],

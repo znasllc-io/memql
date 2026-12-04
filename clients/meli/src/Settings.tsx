@@ -203,7 +203,7 @@ export function Settings({
           search.status(matches.length) ??
           (inWorkspace
             ? tools.length ? "Choose a workspace operation." : "No workspace operations available."
-            : "Choose an appearance for this device."),
+            : "Manage settings for Meli."),
         trail: undefined,
         appearance: {
           night: preview.night,
