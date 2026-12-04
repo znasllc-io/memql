@@ -56,6 +56,21 @@ function asksForLayout(text: string) {
     || /^give this view a (?:fresh,? |different |new )+layout\b/i.test(words);
 }
 
+function followsLayout(text: string, awaitingReply: boolean) {
+  const words = text.trim().toLowerCase().replace(/^(?:please )?(?:(?:can|could|would) you )?(?:please )?/, "");
+  // "Use a grid" is meaningful on a generated result. While discussing a
+  // proposal, short contextual answers also belong to its free assessment.
+  // Independently addressed work still goes through the regular composer.
+  if (/^(?:find|look up|search|send|email|message|draft|summarize|schedule|book|write|remind|connect|disconnect|open|run|fetch|analyze|plan|go to|start (?:a )?(?:new )?(?:task|work)|tell me a joke)\b/.test(words)) return false;
+  if (/^(?:list|show|change|update|delete|set|edit|create|make|use|compare|help me with) (?:my|our)\b/.test(words)) return false;
+  if (/\b(?:layout|spacing|grid|cards|tiles|columns|rows|list view|list layout|segmented|dividers|padding|roomier|denser|tighter|compact|more space|a list)\b/.test(words)) return true;
+  if (!awaitingReply) return false;
+  if (/^(?:what|why|how|who|where|when|is|are)\b/.test(words)) {
+    return /^(?:what else|how about|why[?!.]?$)|\b(?:this|that|these|those|it|them|you mean)\b/.test(words);
+  }
+  return !/^(?:compare|calculate|tell me|help me|create (?:a |an )?(?:task|project|report)|give me (?:a |an )?(?:report|summary))\b/.test(words);
+}
+
 const knownDailyLimit = new WeakMap<Request, LayoutRequestHint>();
 
 export function useGeneratedScene(
@@ -268,6 +283,8 @@ export function useGeneratedScene(
         const reply = typeof row.reply === "string" ? row.reply.trim() : undefined;
         const eligible = reply && typeof row.eligible === "boolean" ? row.eligible : undefined;
         return [{ id: row.id, previous, result: result ?? undefined, instruction, eligible, reply,
+          segmentId:typeof row.segmentId === "string" ? row.segmentId : undefined,
+          threadId:typeof row.threadId === "string" ? row.threadId : undefined, superseded:row.superseded === true,
           canceled: row.canceled === true, confirmed: row.confirmed === true, retryable: row.retryable === true }];
       });
       if (history.restore(historyOwner, signature, cached, stops)) repaint();
@@ -323,7 +340,7 @@ export function useGeneratedScene(
       notify("Wait for this view to finish loading before requesting a layout.");
       return;
     }
-    const revision = history.add(historyOwner, signature, spec, start ?? page, text.trim() || defaultLayoutRequest, searchTurn);
+    const {revision, link, from} = history.add(historyOwner, signature, spec, start ?? page, text.trim() || defaultLayoutRequest, searchTurn);
     const ctrl = new AbortController();
     pending.current = ctrl;
     flushSync(() => {
@@ -336,7 +353,7 @@ export function useGeneratedScene(
     try {
       const result = await request("/meli/scenes/" + saved.key + "/preview", "POST", {
         instruction: revision.note, context: generationContext(model, choices, capabilities), scene: spec,
-        ...(directory ? { directory: { ...directory, group: historyOwner, id: revision.requestId } } : {eventId: revision.requestId}),
+        ...(directory ? { directory: { ...directory, group: historyOwner, id: revision.requestId, ...link } } : {eventId: revision.requestId}),
       }, ctrl.signal);
       ctrl.signal.throwIfAborted();
       if (!record(result) || result.instruction !== revision.note || typeof result.eligible !== "boolean"
@@ -346,8 +363,21 @@ export function useGeneratedScene(
       if (result.result != null && !completed) throw new Error("Invalid completed layout");
       history.restore(historyOwner, signature, spec, [{id:revision.requestId, previous:spec, instruction:revision.note,
         eligible:result.eligible, reply:result.reply.trim(), result:completed ?? undefined,
+        segmentId:typeof result.segmentId === "string" ? result.segmentId : undefined,
+        threadId:typeof result.threadId === "string" ? result.threadId : undefined, superseded:result.superseded === true,
         confirmed: result.confirmed === true, canceled: result.canceled === true, retryable: result.retryable === true}]);
     } catch (e) {
+      if (!ctrl.signal.aborted && directory && record(e) && e.status === 409) {
+        const active = history.discard(historyOwner, revision, from);
+        if (activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature) {
+          refreshHistory();
+          if (active) {
+            edit({id:++token.current, action:"regenerate", initialValue:revision.note});
+            notify("This conversation changed. Review your reply before sending it again.");
+          }
+        }
+        return;
+      }
       revision.conversation!.reply = "Meli couldn’t check this request. You can revise it and try again.";
       if (!ctrl.signal.aborted && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)
         notify(problem(e, "Meli couldn’t check your layout request."));
@@ -608,7 +638,9 @@ export function useGeneratedScene(
     ask: (text: string, fallback?: (words: string) => void) => {
       // Only a request to change this presentation belongs to the layout path.
       // Other work and directory commands keep their current routing.
-      if (asksForLayout(text)) {
+      const pendingProposal = !!conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status;
+      const generatedResult = !!activeRevision?.conversation?.confirmed && !activeRevision.progress;
+      if (asksForLayout(text) || ((pendingProposal || generatedResult) && followsLayout(text, pendingProposal))) {
         void draftLayout(text);
       } else if (fallback) {
         if (shapeKey && text.trim() && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)

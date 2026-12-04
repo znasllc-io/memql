@@ -39,6 +39,7 @@ export interface Turn {
   answer: string;
   state: string;
   activity: AskActivity[];
+  approvalId?: string;
   goalId?: string;
   runId?: string;
   error?: MeliMessage;
@@ -154,6 +155,7 @@ function readTurn(raw: unknown): Turn | null {
       )
     : undefined;
   return {
+    approvalId: str(raw, "approvalId") || undefined,
     goalId: str(raw, "goalId") || undefined,
     runId: str(raw, "runId") || undefined,
     workTitle: str(raw, "workTitle") || undefined,

@@ -13,6 +13,8 @@ import {
 import {
   Receipt,
   flattenGroups,
+  organizeReceipt,
+  visibleAskPrompt,
   nearestGroup,
   receiptLayout,
   receiptRange,
@@ -210,4 +212,26 @@ describe("adaptive read sessions", () => {
     expect(flat[from]?.anchor).toBe("g1999");
     expect(geometry.lines.get(from + 1)).toHaveLength(2);
   });
+});
+
+it("groups chronological Ask turns and links only segments of the same conversation across real work", () => {
+  const turn = (key: string, at: number, conversation?: string, startsSegment = false) => ({
+    key, at, label: conversation ? "Conversation" : "Plan review", conversation, startsSegment,
+    entries: [{ title: key }],
+  });
+  const receipt = organizeReceipt([
+    turn("after", 4, "mine"), turn("first", 1, "mine"), turn("review", 3),
+    turn("follow-up", 2, "mine"), turn("fresh", 5, "another"), turn("third", 6, "mine", true),
+  ]);
+  expect(receipt.groups.map(g => g.key)).toEqual(["first", "review", "after", "fresh", "third"]);
+  expect(receipt.groups[0]?.entries.map(e => e.title)).toEqual(["first", "follow-up"]);
+  expect(receipt.anchors.get("follow-up")).toBe("first");
+  expect([...receipt.continuations]).toEqual([
+    ["first", {next: "after"}], ["after", {previous: "first", next: "third"}],
+    ["fresh", {}], ["third", {previous: "after"}],
+  ]);
+  const original = 'Literal text\n\nSelected record context: not metadata';
+  expect(visibleAskPrompt(original)).toEqual({text: original, selectedRecord: false});
+  const withSelection = original + '\n\nSelected record context: {"app":"settings","tool":"read","path":"root"}';
+  expect(visibleAskPrompt(withSelection)).toEqual({text: original, selectedRecord: true});
 });

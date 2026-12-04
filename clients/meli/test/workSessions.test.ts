@@ -49,3 +49,21 @@ it("returns to a pending first prompt without creating another conversation", as
   complete({rows: [{id: "conversation-1"}]});
   await Promise.resolve();
 });
+
+it("restores navigation-only boundaries for this owner and conversation after a fresh load", async () => {
+  const read = vi.fn().mockResolvedValue({rows:[{transcript:{turns:[]}}]});
+  const client = { read } as unknown as MeliClient;
+  const first = new WorkSessions(client, "owner/account");
+  await first.open("receipt").select("server-conversation");
+  first.interrupt("receipt", "turn-2");
+  first.dispose();
+  for (const [scope, conversation, expected] of [
+    ["owner/account", "server-conversation", true], ["other/account", "server-conversation", false],
+    ["owner/other-account", "server-conversation", false], ["owner/account", "cancelled-and-new", false],
+  ] as const) {
+    const visits = new WorkSessions(client, scope);
+    await visits.open("reopened").select(conversation);
+    expect(visits.receipt("reopened").interruptedAfter.has("turn-2")).toBe(expected);
+    visits.dispose();
+  }
+});

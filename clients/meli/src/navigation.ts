@@ -97,6 +97,9 @@ export type Place = { receiptId?: string } & (
 );
 
 export interface CanvasPosition {
+  conversationDepartures?: Set<string>;
+  conversationWindow?: { first?: string; last?: string };
+  readings?: Map<string, { offset: number; max: number; submission?: string }>;
   deckRail?: import("./deckRail").RailMemory;
   visualDefaultOpen?: { pending: boolean };
   visuals?: {
@@ -144,6 +147,22 @@ export class Journey {
       if (entry.type === "settings") return parent;
       if (!isWorkspaceDetail(entry)) return;
     }
+  }
+  // The result/action page sits between these visits. Keep just turn IDs in
+  // history so each visit restores its own part of the live conversation.
+  continueConversation(next: Extract<Place,{type:"session"}>, previous: string, first: string) {
+    const current = this.positions[this.index]!;
+    const parents = [current, ...this.rail.ancestors(current, this.positions)];
+    const prior = parents.find(p => {
+      const place = this.entries[this.positions.indexOf(p)];
+      return place?.type === "session" && (place.receiptId ?? p.receiptId) === next.receiptId;
+    });
+    const step = this.push(next);
+    if (prior) {
+      prior.conversationWindow = { ...prior.conversationWindow, last: prior.conversationWindow?.last ?? previous };
+      this.positions[step]!.conversationWindow = { first };
+    }
+    return step;
   }
   push(next: Place, restored?: number, refreshDirectory = false) {
     const current = this.entries[this.index];
@@ -224,6 +243,11 @@ export function useJourney(start: Place) {
     rail: journey.rail.forVisit(journey.positions, journey.index, (step) => {
       if (step !== journey.index) history.go(step - journey.index);
     }, push),
+    continueConversation: (next: Extract<Place,{type:"session"}>, previous: string, first: string) => {
+      const step = journey.continueConversation(next, previous, first);
+      history.pushState({ canvas: id.current, step }, "");
+      set(journey.entries[step]!);
+    },
     position: journey.positions[journey.index]!,
     push,
     replace: (from: Place, next: Place, preservePosition = false) => {

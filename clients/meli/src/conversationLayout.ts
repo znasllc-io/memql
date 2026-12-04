@@ -1,78 +1,56 @@
-import { paragraphFont, paragraphLeading, paragraphLines, type TextLine } from "./paragraphPages";
+import { paragraphFont, paragraphLeading, paragraphLines } from "./paragraphPages";
 
-export interface ConversationTurn {
-  request: string;
-  reply: string;
-}
 export type Speaker = "You" | "Meli";
-interface MessageLines { speaker: Speaker; lines: TextLine[]; }
-export interface ConversationMeasure {
-  width: number;
-  request: string;
-  reply: string;
-  messages: MessageLines[];
+export interface ConversationMessage { speaker: Speaker; text: string }
+export interface SegmentLinks { previous?: () => void; next?: () => void }
+export interface ConversationTurn extends SegmentLinks {
+  request?: string;
+  reply?: string;
+  messages?: readonly ConversationMessage[];
+  submission?: string;
 }
-export interface ConversationPage {
-  start: number;
-  height: number;
-  inline: boolean;
-  blocks: { speaker: Speaker; lines: string[]; top: number }[];
+
+export function conversationMessages(turn: ConversationTurn): readonly ConversationMessage[] {
+  if (turn.messages) return turn.messages;
+  const messages: ConversationMessage[] = [];
+  if (turn.request) messages.push({ speaker: "You", text: turn.request });
+  if (turn.reply) messages.push({ speaker: "Meli", text: turn.reply });
+  return messages;
 }
 
 export const speakerLabelHeight = 23;
-const messageGap = 20;
 const inlineLabelWidth = 41;
 
-// Offsets span the original request, a separator, then the original reply.
-// Rewrapping can therefore keep the reader on the same passage after resizing.
-export function fitConversation(
-  c: CanvasRenderingContext2D, turn: ConversationTurn, width: number, height: number,
-  cache?: WeakMap<ConversationTurn, ConversationMeasure>,
-) {
-  // When the shell leaves only a few text lines, put the speaker beside the
-  // message to keep a short exchange together and preserve the action row.
-  const inline = height < speakerLabelHeight + paragraphLeading || (!!turn.request && !!turn.reply && height < 170);
-  const measure = Math.max(1, Math.min(640, width - (inline ? inlineLabelWidth : 0)));
-  let saved = cache?.get(turn);
-  if (!saved || saved.width !== measure || saved.request !== turn.request || saved.reply !== turn.reply) {
-    const messages: MessageLines[] = [];
-    if (turn.request) messages.push({ speaker: "You", lines: paragraphLines(c, turn.request, measure) });
-    if (turn.reply) messages.push({
-      speaker: "Meli", lines: paragraphLines(c, turn.reply, measure)
-        .map(line => ({ text: line.text, offset: turn.request.length + 1 + line.offset })),
-    });
-    saved = { ...turn, width: measure, messages };
-    cache?.set(turn, saved);
-  }
+export interface ConversationPage {
+  height: number;
+  inline: boolean;
+  inset: number;
+  blocks: { speaker: Speaker; lines: string[]; top: number }[];
+}
 
-  const pages: ConversationPage[] = [];
-  function newPage(start: number) {
-    const page: ConversationPage = { start, height: 0, inline, blocks: [] };
-    pages.push(page);
-    return page;
-  }
-  let page = newPage(0);
-  const heading = inline ? 0 : speakerLabelHeight;
-  for (const { speaker, lines } of saved.messages) {
-    let i = 0;
-    while (i < lines.length) {
-      const top = page.height + (page.blocks.length ? (inline ? 12 : messageGap) : 0);
-      const capacity = Math.floor((height - top - heading) / paragraphLeading);
-      // A speaker's label always travels with their first line. Keep a short
-      // message together when it can fit in full at the top of the next page.
-      if (page.blocks.length && (capacity < 1 ||
-          capacity < lines.length && heading + lines.length * paragraphLeading <= height)) {
-        page = newPage(lines[i]!.offset);
-        continue;
-      }
-      const content = lines.slice(i, i + Math.max(1, capacity));
-      page.blocks.push({ speaker, lines: content.map(line => line.text), top });
-      page.height = top + heading + content.length * paragraphLeading;
-      i += content.length;
-      if (i < lines.length) page = newPage(lines[i]!.offset);
+// Reserve only the part of the left touch target that falls inside the text
+// column. On a wide screen the target fits entirely in the page margin.
+export function scrollInset(left: number) { return Math.max(0, 48 - left); }
+
+export function measureConversation(c: CanvasRenderingContext2D, turn: ConversationTurn,
+  left: number, width: number, height: number): ConversationPage {
+  const messages = conversationMessages(turn);
+  const inline = height < speakerLabelHeight + paragraphLeading || (messages.length > 1 && height < 170);
+  function measure(inset: number) {
+    const measure = Math.max(1, Math.min(640, width - inset - (inline ? inlineLabelWidth : 0)));
+    const blocks: ConversationPage["blocks"] = [];
+    let total = 0;
+    for (const {speaker, text} of messages) {
+      if (blocks.length) total += inline ? 12 : 20;
+      const lines = paragraphLines(c, text, measure).map(line => line.text);
+      blocks.push({ speaker, lines, top: total });
+      total += (inline ? 0 : speakerLabelHeight) + lines.length * paragraphLeading;
     }
+    return { blocks, height: total, inset, inline };
   }
-  return pages;
+  const full = measure(0);
+  const inset = scrollInset(left);
+  return full.height > height && inset ? measure(inset) : full;
 }
 
 type ConversationInk = { fg: string; muted: string; accent: string };
@@ -98,8 +76,12 @@ export function paintConversationMessage(
 }
 
 export function paintConversation(
-  c: CanvasRenderingContext2D, page: ConversationPage, x: number, y: number, ink: ConversationInk,
+  c: CanvasRenderingContext2D, page: ConversationPage, x: number, y: number, ink: ConversationInk, viewport: { top:number; bottom:number },
 ) {
-  for (const block of page.blocks)
-    paintConversationMessage(c, block.speaker, block.lines, x, y + block.top, ink, page.inline);
+  for (const block of page.blocks) {
+    const top = y + block.top;
+    if (top >= viewport.bottom) break;
+    if (top + (page.inline ? 0 : speakerLabelHeight) + paragraphLeading * block.lines.length > viewport.top)
+      paintConversationMessage(c, block.speaker, block.lines, x, top, ink, page.inline, viewport);
+  }
 }

@@ -26,13 +26,17 @@ export function drawWorkPosition(
 ) {
   const { rail, count, perPage, from } = window;
   const pages = Math.ceil(count / perPage);
-  const end = pages - 1;
+  drawScrollPosition(c, rail, (preview ?? Math.floor(from / perPage)) / (pages - 1), pages, focused, track, ink);
+}
+
+export function drawScrollPosition(c: CanvasRenderingContext2D, rail: Plot, ratio: number, positions: number,
+  focused: boolean, track: string, ink: string) {
+  const end = positions - 1;
   if (end < 1) return;
-  const index = Math.min(end, preview ?? Math.floor(from / perPage));
   const x = rail.x + rail.w / 2;
   const top = rail.y + workRailInset,
     length = rail.h - 2 * workRailInset;
-  const y = top + (length * index) / end;
+  const y = top + length * ratio;
   c.save();
   c.lineWidth = 1;
   c.strokeStyle = track;
@@ -40,7 +44,7 @@ export function drawWorkPosition(
   c.moveTo(x, top);
   c.lineTo(x, top + length);
   c.stroke();
-  const ticks = Math.min(6, pages);
+  const ticks = Math.min(6, positions);
   for (let i = 0; i < ticks; i++) {
     c.beginPath();
     c.arc(x, top + (length * i) / (ticks - 1), 2, 0, Math.PI * 2);
@@ -58,4 +62,10 @@ export function drawWorkPosition(
     c.stroke();
   }
   c.restore();
+}
+
+
+export function leftScrollTrack(left: number, top: number, height: number, preferred = 180): Plot {
+  const h = Math.max(1, Math.min(height, preferred));
+  return { x: Math.max(0, left - 44), y: top + (height - h) / 2, w: 44, h };
 }

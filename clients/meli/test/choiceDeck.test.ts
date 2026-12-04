@@ -417,28 +417,20 @@ it.each([desktop, phone, compact, short])("reserves the rail before fitting ever
   }
 });
 
-it("fits complete speaker-labelled turns, preserving every line and source offset across narrow pages", () => {
+it("keeps the full wrapped transcript in one rail stop with fixed actions", () => {
   const request = "List the  open options.\r\n\n" + "follow-up 🐝 ".repeat(14);
   const reply = "Here is the answer.\n  " + "individual-connection-identifier/".repeat(35);
   const base = { ...directory(0), conversation: { request, reply },
     controls: [{ label: "Generate layout", invoke: vi.fn() }] };
   for (const box of [desktop, compact]) {
-    const first = layoutChoiceDeck(c, base, box, wrap, 5);
-    const text = new Map<string, string[]>();
-    for (const start of first.starts) {
-      const frame = layoutChoiceDeck(c, { ...base, start }, box, wrap, 5);
-      const page = frame.conversationPage!;
-      expect(page.start).toBe(start);
-      expect(page.height).toBeLessThanOrEqual(frame.middle.h);
-      expect(frame.controls.buttons.at(-1)!.action.label).toBe("Generate layout");
-      for (const block of page.blocks) {
-        expect(block.lines.length).toBeGreaterThan(0);
-        text.set(block.speaker, [...(text.get(block.speaker) ?? []), ...block.lines]);
-      }
-    }
-    expect([...text.keys()]).toEqual(["You", "Meli"]);
-    expect(text.get("You")!.join("")).toBe(request.replace(/[\r\n]/g, ""));
-    expect(text.get("Meli")!.join("")).toBe(reply.replace(/[\r\n]/g, ""));
+    const frame = layoutChoiceDeck(c, base, box, wrap, 5);
+    expect(frame.starts).toEqual([0]);
+    const transcript = frame.conversationPage!;
+    expect(transcript.blocks.map(b => b.speaker)).toEqual(["You", "Meli"]);
+    expect(transcript.blocks[0]!.lines.join("")).toBe(request.replace(/[\r\n]/g, ""));
+    expect(transcript.blocks[1]!.lines.join("")).toBe(reply.replace(/[\r\n]/g, ""));
+    expect(frame.heading.detail).toBe("2 messages");
+    expect(frame.controls.buttons.map(b => b.action.label)).toEqual(["Generate layout"]);
   }
   const single = layoutChoiceDeck(c, { ...base, conversation: { request: "Use a list.", reply: "" } }, compact, wrap, 5);
   expect(single.conversationPage!.blocks.map(b => b.speaker)).toEqual(["You"]);

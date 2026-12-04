@@ -6,6 +6,7 @@ export interface RailStops {
   at: (index: number) => {
     key: string;
     description?: string;
+    conversation?: string;
     open: () => void;
   };
 }
@@ -18,7 +19,26 @@ export function singleStop(label: string): RailStops {
   };
 }
 
-type Stop = { key: string; description?: string };
+// Scan only conversation stops in the same receipt. open() uses the existing
+// browser-history entry and restores its exact local group.
+export function conversationNeighbors(rail: RailStops) {
+  const links: { previous?: () => void; next?: () => void } = {};
+  if (!rail.count) return links;
+  const thread = rail.at(rail.active).conversation;
+  if (!thread) return links;
+  for (const direction of [-1, 1]) {
+    for (let i = rail.active + direction; i >= 0 && i < rail.count; i += direction) {
+      const stop = rail.at(i);
+      if (stop.conversation === thread) {
+        links[direction < 0 ? "previous" : "next"] = stop.open;
+        break;
+      }
+    }
+  }
+  return links;
+}
+
+type Stop = { key: string; description?: string; conversation?: string };
 type Address = Extract<
   Place,
   { type: "apps" | "settings" | "context" | "operation" }
@@ -283,8 +303,8 @@ export class JourneyRail {
     if (this.mounted?.visit === from) {
       const { local, label } = this.mounted;
       from.stops = Array.from({ length: local.count }, (_, i) => {
-        const { key, description } = local.at(i);
-        return { key, description: description || label };
+        const { key, description, conversation } = local.at(i);
+        return { key, description: description || label, conversation };
       });
     }
     if (
@@ -424,6 +444,7 @@ export class JourneyRail {
               const key = stop?.key ?? "view";
               return {
                 key: target.id + "/" + key,
+                conversation: stop?.conversation,
                 description:
                   stop?.description || (target === current ? label : undefined),
                 open: () => {

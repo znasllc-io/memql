@@ -287,7 +287,7 @@ describe("Meli canvas scrolling", () => {
       },
     };
     const { container, rerender } = render(<Canvas view={view} />);
-    const marker = screen.getByRole("slider", { name: "Work list position" });
+    const marker = screen.getByRole("scrollbar", { name: "Work list position" });
     expect(
       screen.queryByRole("button", { name: /Next page|Previous page/i }),
     ).toBeNull();
@@ -326,7 +326,7 @@ describe("Meli canvas scrolling", () => {
       <Canvas view={{ ...view, hiveList: { ...view.hiveList!, count: 1 } }} />,
     );
     expect(
-      screen.queryByRole("slider", { name: "Work list position" }),
+      screen.queryByRole("scrollbar", { name: "Work list position" }),
     ).toBeNull();
   });
 

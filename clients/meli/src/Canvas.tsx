@@ -19,7 +19,7 @@ import {
   type MonthGrid,
 } from "./calendar";
 import { useAppearance, setAppearance } from "./appearance";
-import { singleStop, type ViewRail, type RailStops } from "./journeyRail";
+import { conversationNeighbors, singleStop, type ViewRail, type RailStops } from "./journeyRail";
 import type { CanvasPosition } from "./navigation";
 import { graphics, type Terrain } from "./graphics.js";
 import { createHiveLayoutCache, pickHiveAt } from "./hiveGeometry.js";
@@ -42,12 +42,12 @@ import { drawFeedbackGlyph, feedbackButtons, feedbackHeader } from "./workFeedba
 import { deckRail, railGeometry, type RailMemory } from "./deckRail";
 import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading, paragraphLines } from "./paragraphPages";
-import { paintConversation, paintConversationMessage, type Speaker } from "./conversationLayout";
-import { DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
+import { conversationMessages, paintConversation, paintConversationMessage, scrollInset, type SegmentLinks, type Speaker } from "./conversationLayout";
+import { continuationActions, DeckMeasureCache, layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
 import type { DeckFrame } from "./graphics.js";
 import { drawChoices, layoutChoices, type WorkChoices, type ChoicesLayout } from "./workChoices";
 import {
-  drawWorkPosition,
+  drawWorkPosition, drawScrollPosition, leftScrollTrack,
   workRailInset,
   workRangeText,
   type WorkWindow,
@@ -114,7 +114,9 @@ export interface CanvasView {
     entry: (index: number) => Entry | undefined;
     reveal: (from: number, to: number, signal: AbortSignal) => Promise<void>;
   };
-  receipt?: { anchor: string; passive?: boolean };
+  receipt?: SegmentLinks & { anchor: string; passive?: boolean; thread?: string; submission?: string;
+    continuations?: ReadonlyMap<string, { previous?: string; next?: string }>;
+  };
   deck?: ChoiceDeck;
   actionMenu?: Action[];
   feedbackActions?: Action[];
@@ -319,21 +321,57 @@ export function Canvas({ view }: { view: CanvasView }) {
   const context = view.trail && view.trail !== view.heading && view.trail !== view.subtitle
     ? view.trail : undefined;
   const subtitle = [context, view.subtitle].filter(Boolean).join(" · ");
-  return (
-      <CanvasSurface
-        view={{
-          ...view,
-          trail: undefined,
-          entries: blocker?.errorId
-            ? [{ title: "Error ID " + blocker.errorId }, ...(entries ?? [])]
-            : entries,
-          message: guidance,
-          subtitle:
-            blocker?.message || (!view.ask && guidance) || subtitle,
-          draftHint: guidance || view.draftHint,
-        }}
-      />
-  );
+  const display = { ...view, trail: undefined,
+    entries: blocker?.errorId ? [{ title: "Error ID " + blocker.errorId }, ...(entries ?? [])] : entries,
+    message: guidance, subtitle: blocker?.message || (!view.ask && guidance) || subtitle,
+    draftHint: guidance || view.draftHint };
+  return display.receipt?.continuations?.size
+    ? <ReceiptSegments key={view.key} view={display} />
+    : <CanvasSurface view={display} />;
+}
+
+type DisplayView = Omit<CanvasView, "message"> & { message?: string };
+interface ReceiptSegment {
+  key: string;
+  rail: RailStops;
+  conversation?: SegmentLinks;
+}
+
+// The outer rail keeps every result and review. Only the active receipt segment
+// is mounted in the reading viewport, including its own native editors.
+function ReceiptSegments({view}: {view: DisplayView}) {
+  const receipt = view.receipt!;
+  const groups = useMemo(() => {
+    const all = view.entries ?? [];
+    return all.flatMap((row, i) => row.anchor ? [{ key: row.anchor, label: row.title, i }] : []);
+  }, [view.entries]);
+  const [selection, select] = useState(() => ({ requested: receipt.anchor,
+    key: view.position?.receipt?.group ?? receipt.anchor }));
+  const following = useRef(true);
+  let key = selection.key;
+  if (receipt.anchor !== selection.requested) {
+    if (!receipt.passive || (key === selection.requested && following.current)) key = receipt.anchor;
+    select({ requested: receipt.anchor, key });
+  }
+  const active = Math.max(0,groups.findIndex(g => g.key === key));
+  const group = groups[active];
+  if (!group) return <CanvasSurface view={view} />;
+  function open(key: string) {
+    if (groups.some(g => g.key === key)) select({ requested: receipt.anchor, key });
+  }
+  const links = receipt.continuations!.get(group.key);
+  const end = groups[active+1]?.i ?? view.entries!.length;
+  const entries = view.entries!.slice(group.i + (links ? 1 : 0), end);
+  if (entries.at(-1)?.kind === "divider") entries.pop();
+  return <CanvasSurface view={{...view, entries}} segment={{
+    key: group.key, conversation: links ? {
+      previous: links.previous ? () => open(links.previous!) : receipt.previous,
+      next: links.next ? () => open(links.next!) : receipt.next,
+    } : undefined,
+    rail: { active, count: groups.length, at: i => ({ key: groups[i]!.key,
+      conversation: receipt.continuations?.has(groups[i]!.key) ? receipt.thread : undefined,
+      description: groups[i]!.label, open: () => open(groups[i]!.key) }) },
+  }} following={following} />;
 }
 
 function InlineEntry({
@@ -362,10 +400,15 @@ function InlineEntry({
   );
 }
 
+interface ReadingArea {
+  key: string; box: Rect; track: Rect; offset: number; max: number; submission?: string;
+}
 function CanvasSurface({
-  view,
+  view, segment, following,
 }: {
-  view: Omit<CanvasView, "message"> & { message?: string };
+  view: DisplayView;
+  segment?: ReceiptSegment;
+  following?: { current: boolean };
 }) {
   const surface = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
@@ -426,8 +469,9 @@ function CanvasSurface({
   const routeRail = view.journeyRail?.showStops ? view.journeyRail : undefined;
   const railRight = w - (small ? 6 : 12);
   const railCenter = Math.min(h - 32, h / 2 + (short ? 11 : small ? 23 : 42));
+  const readerInset = segment?.conversation ? scrollInset(margin) : 0;
   const documentWidth = Math.max(1, Math.min(950, w - 2 * margin,
-    routeRail || view.receipt ? railRight - 56 - margin : Infinity));
+    routeRail || view.receipt ? railRight - 56 - margin : Infinity) - readerInset);
   const bodyEdge = short ? 62 : small ? 68 : 76;
   // A landscape keyboard can leave less than a height of two ordinary rows.
   // Share the heading line with the horizontal shelf before fitting any cards.
@@ -505,6 +549,22 @@ function CanvasSurface({
     [],
   );
   const scrollHive = useRef<((delta: number) => void) | null>(null);
+  const readingId = useId();
+  const [reading, setReading] = useState<ReadingArea>();
+  const activeReading = useRef<ReadingArea | undefined>(undefined);
+  const localReading = useRef(new Map<string, {offset: number; max: number; submission?: string}>());
+  const readings = view.position ? (view.position.readings ??= new Map()) : localReading.current;
+  function moveReading(to: number) {
+    const r = activeReading.current;
+    if (!r) return;
+    const offset = Math.round(Math.max(0, Math.min(r.max, to)));
+    if (offset === r.offset) return;
+    readings.set(r.key, {offset, max:r.max, submission:r.submission});
+    activeReading.current = {...r,offset};
+    setReading(activeReading.current);
+  }
+  const moveReadingNow = useRef(moveReading);
+  moveReadingNow.current = moveReading;
   const [workWindow, setWorkWindow] = useState<WorkWindow | null>(null);
   const [listPreview, setListPreview] = useState<number | null>(null);
   const [listFocused, setListFocused] = useState(false);
@@ -785,7 +845,7 @@ function CanvasSurface({
     previousReceipt.current = null;
     reportedPages.current = null;
     const saved = view.position?.receipt;
-    setScroll(saved?.key === view.key ? saved.offset : 0);
+    setScroll(saved?.key === view.key && (!segment || saved.group === segment.key) ? saved.offset : 0);
     setIntroScroll(saved?.key === view.key ? saved.intro : 0);
     setOffset(view.hive ? (view.position?.hiveRow ?? 0) : 0);
     setListPreview(null);
@@ -794,7 +854,7 @@ function CanvasSurface({
     swipe.current = null;
     setMenu(false);
     setOverFirstCell(false);
-  }, [view.key]);
+  }, [view.key, segment?.key]);
   const boxW = Math.min(w - margin * 2, 620),
     boxX = (w - boxW) / 2,
     boxY = h - 62;
@@ -1071,13 +1131,13 @@ function CanvasSurface({
     c.restore();
     // Utility actions scroll with their heading so the next batch can use the
     // whole content area, including on a short landscape screen.
-    const introSize = hiveShell || routeRail || documentCaption
+    const introSize = hiveShell || routeRail || documentCaption || segment
       ? 0
       : Math.max(0, top - bodyEdge);
     chromeOffset = 0;
     chromeClip = 0;
     top -= headerScroll;
-    const bottom = view.deck && short ? h - (hasComposer ? 67 : 12) : h - (hasComposer ? 91 : 44);
+    let bottom = view.deck && short ? h - (hasComposer ? 67 : 12) : h - (hasComposer ? 91 : 44);
     const statusColors = [
       muted,
       blue,
@@ -1107,6 +1167,7 @@ function CanvasSurface({
       if (introScroll > intro) setIntroScroll(intro);
     }
     inBody = true;
+    let bodyLeft = margin;
     function documentHit(
       action: HitAction,
       x: number,
@@ -1123,7 +1184,8 @@ function CanvasSurface({
             y < top
               ? y - top
               : Math.min(y - top, Math.max(0, y + height - bottom));
-          if (delta) moveDocument(scrollPosition.current + delta);
+          if (delta && activeReading.current) moveReadingNow.current(activeReading.current.offset + delta);
+          else if (delta) moveDocument(scrollPosition.current + delta);
         },
       };
       if (end > start) hit(target, x, start, width, end - start);
@@ -1143,19 +1205,20 @@ function CanvasSurface({
       if (!layout || !entry.controls) return 0;
       return paintControls(layout, y, "controls/" + (entry.anchor ?? i), entry.controls.label);
     }
-    function paintControls(layout:WorkControlsLayout, y:number, key:string, label = "Work controls") {
-      drawWorkControls(c, layout, margin, y, top, bottom, {
+    function paintControls(layout:WorkControlsLayout, y:number, key:string, label = "Work controls", fixed = false) {
+      drawWorkControls(c, layout, bodyLeft, y, top, bottom, {
         fg, muted, panel, line, blue, tint,
       });
       const controlGroup = {key, label};
+      const addTarget = fixed ? hit : documentHit;
       for (const button of layout.buttons) {
-        documentHit(
+        addTarget(
           {
             ...button.action,
             identity: controlGroup.key + "/" + (button.action.glyph ?? button.action.label),
             controlGroup,
           },
-          margin + button.x,
+          bodyLeft + button.x,
           y + button.y,
           button.w,
           button.h,
@@ -1167,7 +1230,7 @@ function CanvasSurface({
       if (y < top || y >= bottom) return;
       c.fillStyle = line;
       c.fillRect(
-        margin + inset + 4,
+        bodyLeft + inset + 4,
         Math.round(y),
         Math.max(1, width - inset - 12),
         1,
@@ -1181,7 +1244,7 @@ function CanvasSurface({
         label: "Layout feedback options", glyph: "more", expanded: feedbackOpen,
         invoke: () => setFeedbackOpen(open => !open),
       };
-      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], margin, y, width);
+      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], bodyLeft, y, width);
       const options = buttons.pop()!;
       // Keep the disclosure in place and first in the tab order. The actions
       // follow in reading order and only exist while expanded.
@@ -1205,11 +1268,11 @@ function CanvasSurface({
       if (y + height <= top || y >= bottom) return height;
       const targets: Hit[] = [];
       c.save();
-      c.translate(margin, y);
+      c.translate(bodyLeft, y);
       drawDiagram(c, diagram, column, { fg, muted, line, panel, accent }, (branch, x, dy, w, h) => {
         targets.push({
           label: branch.label + " · " + branchCount(diagram, branch), invoke: branch.open,
-          x: margin + x, y: y + dy, w, h,
+          x: bodyLeft + x, y: y + dy, w, h,
         });
       });
       c.restore();
@@ -1222,7 +1285,7 @@ function CanvasSurface({
     function choices(entry: Entry, index: number, y: number) {
       const layout = entry.choices && choiceLayouts.get(entry.choices);
       if (!layout) return 0;
-      drawChoices(c, layout, margin, y, top, bottom, {
+      drawChoices(c, layout, bodyLeft, y, top, bottom, {
         fg, muted, panel, line, accent: blue, tint: night ? "#292934" : "#edeef5",
       });
       for (const card of layout.cards) {
@@ -1234,11 +1297,12 @@ function CanvasSurface({
           controlGroup: card.segment ? { key: "options/" + index + "/" + card.item.exclusiveGroup,
             label: card.item.exclusiveGroup!, radio: true } : undefined,
           description: [card.item.group, card.item.detail].filter(Boolean).join(". ") || undefined,
-        }, margin + card.x, at, card.w, card.h);
+        }, bodyLeft + card.x, at, card.w, card.h);
       }
       return layout.height;
     }
     let deckFrame: DeckFrame | undefined;
+    const segmentRail = segment && (routeRail?.bind(segment.rail, view.heading) ?? segment.rail);
     let documentStops = singleStop(view.heading);
     const markerHits = (rail: RailStops, indicator: ReturnType<typeof railGeometry>) => {
       if (indicator.step <= 0 || menu || actionsOpen) return;
@@ -1254,6 +1318,19 @@ function CanvasSurface({
         }, indicator.x - 22, indicator.y + rel * indicator.step - 22, 44, 44);
       }
     };
+    let reader: ReadingArea | undefined;
+    function bindReader(key: string, box: Rect, contentHeight: number, submission?: string) {
+      const max = Math.max(0, Math.ceil(contentHeight - box.h));
+      const saved = readings.get(key);
+      const atEnd = !saved || saved.max - saved.offset <= 16;
+      const submitted = !!submission && !!saved && saved.submission !== submission;
+      const offset = Math.min(max, submitted || atEnd && saved?.max !== max ? max : saved?.offset ?? max);
+      readings.set(key, {max, offset, submission:submission ?? saved?.submission});
+      if (following) following.current = max - offset <= 16;
+      const track = leftScrollTrack(box.x, box.y, box.h);
+      reader = {key, box, track, offset, max, submission:submission ?? saved?.submission};
+      return offset;
+    }
     deckNavigation.current = null;
     if (!view.deck) {
       focusMarker.current = null;
@@ -1372,7 +1449,9 @@ function CanvasSurface({
       introLimit.current = maxScroll.current = 0;
       if (introScroll || scroll) moveDocument(0);
       if (!menu && !actionsOpen) {
-        deckNavigation.current = { middle: { ...middle, w: box.railRight - box.x }, rail };
+        deckNavigation.current = conversationPage && conversationPage.height > middle.h
+          ? { middle: {x: box.railRight - 44, y:box.y, w:44, h:box.h}, rail, document:true }
+          : { middle: { ...middle, w: box.railRight - box.x }, rail };
         if (middle.h > 0)
           deckFrame = {
             revision: deckRevision.current.revision,
@@ -1423,7 +1502,11 @@ function CanvasSurface({
           tint: night ? "#292934" : "#edeef5",
         },
       );
-      if (conversationPage) paintConversation(c, conversationPage, middle.x, contentY, { fg, muted, accent: blue });
+      if (conversationPage) {
+        const offset = bindReader(view.key + "/" + (scope?.id ?? deck.sourceKey ?? "conversation"), middle, conversationPage.height, deck.conversation?.submission);
+        paintConversation(c, conversationPage, middle.x + conversationPage.inset, contentY - offset,
+          {fg, muted, accent:blue}, {top:middle.y, bottom:middle.y + middle.h});
+      }
       if (paragraph) {
         c.font = paragraphFont;
         c.fillStyle = fg;
@@ -1493,8 +1576,7 @@ function CanvasSurface({
         count,
       );
       listBounds.current = listPane;
-      const left = listPane.x,
-        listTop = listPane.y;
+      const listTop = listPane.y;
       const narrowRows = listPane.w < 226;
       const preferredHeight = narrowRows ? (short ? 68 : 78) : short ? 46 : 60;
       const rowHeight = Math.min(preferredHeight, Math.max(1, listPane.h));
@@ -1504,7 +1586,8 @@ function CanvasSurface({
         1,
         Math.floor((listPane.h - footer) / rowHeight),
       );
-      const rowWidth = listPane.w - (paged ? 23 : 0);
+      const listInset = paged ? scrollInset(listPane.x) : 0;
+      const left = listPane.x + listInset, rowWidth = listPane.w - listInset;
       const lastPage = Math.max(0, Math.ceil(count / perPage) - 1) * perPage;
       const from = Math.min(Math.floor(offset / perPage) * perPage, lastPage);
       const to = Math.min(from + perPage, count);
@@ -1513,16 +1596,7 @@ function CanvasSurface({
           listPane.h - footer,
           Math.min(180, Math.max(52, Math.ceil(count / perPage) * 22)),
         );
-        const railWidth = Math.min(
-          34,
-          23 + model.x - (listPane.x + listPane.w),
-        );
-        const rail = {
-          x: listPane.x + listPane.w - 23,
-          y: listPane.y + (listPane.h - footer - railHeight) / 2,
-          w: railWidth,
-          h: railHeight,
-        };
+        const rail = leftScrollTrack(listPane.x, listPane.y, listPane.h - footer, railHeight);
         workPage = { key: view.key, count, perPage, from, to, rail };
         if (paged && railHeight > 2 * workRailInset) {
           drawWorkPosition(c, workPage, listPreview, listFocused, line, accent);
@@ -1778,6 +1852,19 @@ function CanvasSurface({
         }
       }
     } else if (view.receipt && receiptIndex) {
+      const transcript = segment?.conversation;
+      if (transcript) {
+        const messages = entries.filter(row => row.speaker).length;
+        drawCollectionHeading(c, {label:"Conversation", detail:messages + (messages === 1 ? " message" : " messages"),
+          announcement:"Conversation"}, margin, top + 12, documentWidth, {fg,muted});
+        top += 32;
+        const navigation = layoutWorkControls(c, {actions:continuationActions({...transcript, ...(segmentRail && conversationNeighbors(segmentRail))})}, documentWidth, small);
+        if (navigation.height) {
+          paintControls(navigation, bottom - navigation.height, "conversation-links", "Conversation segments", true);
+          bottom -= navigation.height;
+        }
+        if (receiptIndex.height > bottom - top) bodyLeft += readerInset;
+      }
       const height = Math.max(1, bottom - top),
         column = documentWidth,
         groups = receiptIndex.groups;
@@ -1787,7 +1874,7 @@ function CanvasSurface({
       const newAnchor =
         changedView || anchorMemory.current !== view.receipt.anchor;
       const saved = view.position?.receipt;
-      const restoration = saved?.key === view.key && changedView;
+      const restoration = saved?.key === view.key && (!segment || saved.group === segment.key) && changedView;
       let y = changedView ? 0 : scroll;
       const follow =
         !view.receipt.passive ||
@@ -1810,16 +1897,18 @@ function CanvasSurface({
         if (group && receiptIndex.anchors.has(group.key))
           y = scroll + (receiptIndex.anchors.get(group.key)! - group.y);
       }
-      const offset = Math.min(maxScroll.current, Math.max(0, y));
+      const offset = transcript && segment
+        ? bindReader(view.key + "/" + segment.key, {x:margin,y:top,w:column + readerInset,h:height}, receiptIndex.height, view.receipt.submission)
+        : Math.min(maxScroll.current, Math.max(0, y));
       previousReceipt.current = { key: view.key, index: receiptIndex };
       anchorMemory.current = view.receipt.anchor;
-      if (offset !== scroll) setScroll(offset);
+      if (!transcript && offset !== scroll) setScroll(offset);
       // Browser history tracks the journey step. Saving every wheel tick via
       // replaceState can exhaust the browser's History API rate limit.
       if (view.position)
         view.position.receipt = {
           key: view.key,
-          group: groups[nearestGroup(groups, offset)]?.key,
+          group: segment?.key ?? groups[nearestGroup(groups, offset)]?.key,
           offset,
           intro: restoration
             ? saved.intro
@@ -1828,7 +1917,7 @@ function CanvasSurface({
       if (inlineViewport.current) {
         Object.assign(inlineViewport.current.style, {
           top: top + "px",
-          left: margin + "px",
+          left: bodyLeft + "px",
           width: column + "px",
           height: height + "px",
         });
@@ -1839,7 +1928,7 @@ function CanvasSurface({
         showRows(visible);
       c.save();
       c.beginPath();
-      c.rect(margin, top, column, height);
+      c.rect(bodyLeft, top, column, height);
       c.clip();
       const indices = Array.from(
         { length: visible.to - visible.from },
@@ -1869,7 +1958,7 @@ function CanvasSurface({
           continue;
         }
         if (row.kind === "divider") {
-          const middle = margin + column / 2,
+          const middle = bodyLeft + column / 2,
             half = Math.min(column * 0.38, 170);
           const shade = c.createLinearGradient(
             middle - half,
@@ -1890,7 +1979,7 @@ function CanvasSurface({
         }
         const lines = receiptIndex.lines.get(i);
         if (row.speaker && lines) {
-          paintConversationMessage(c, row.speaker, lines, margin + 4, y + 4, { fg, muted, accent: blue }, false, { top, bottom });
+          paintConversationMessage(c, row.speaker, lines, bodyLeft + 4, y + 4, { fg, muted, accent: blue }, false, { top, bottom });
           continue;
         }
         if (lines) {
@@ -1900,7 +1989,7 @@ function CanvasSurface({
           for (let n = start; n < end; n++)
             text(
               lines[n]!,
-              margin + 4,
+              bodyLeft + 4,
               y + 16 + n * spacing,
               small ? 15 : 16,
               fg,
@@ -1910,7 +1999,7 @@ function CanvasSurface({
           if (row.detail)
             text(
               row.detail,
-              margin + 4,
+              bodyLeft + 4,
               y + rh - 14,
               12,
               muted,
@@ -1920,13 +2009,13 @@ function CanvasSurface({
           continue;
         }
         if (row.collectionHeading) {
-          drawCollectionHeading(c, row.collectionHeading, margin + 4, y + 20, column - 32, { fg, muted });
+          drawCollectionHeading(c, row.collectionHeading, bodyLeft + 4, y + 20, column - 32, { fg, muted });
           continue;
         }
         const section = row.kind === "section";
         text(
           row.title,
-          margin + 4,
+          bodyLeft + 4,
           y + (section ? 20 : 17),
           section ? 13 : small ? 15 : 16,
           section ? muted : fg,
@@ -1936,7 +2025,7 @@ function CanvasSurface({
         if (row.detail)
           text(
             row.detail,
-            margin + 4,
+            bodyLeft + 4,
             y + rh - 16,
             small ? 12 : 13,
             muted,
@@ -1947,13 +2036,13 @@ function CanvasSurface({
           const minY = Math.max(top, y),
             maxY = Math.min(bottom, y + rh);
           if (maxY > minY) {
-            text("›", margin + column - 15, y + rh / 2, 16, muted);
+            text("›", bodyLeft + column - 15, y + rh / 2, 16, muted);
             hit(
               {
                 label: row.title + " · " + (row.detail ?? "Open"),
                 invoke: row.action,
               },
-              margin,
+              bodyLeft,
               minY,
               column,
               maxY - minY,
@@ -2150,8 +2239,11 @@ function CanvasSurface({
     inBody = false;
     if (bounds && cameraTools && !menu && !actionsOpen)
       drawCameraToolbar(c, bounds, panMode, focused, { fg, panel, line });
+    if (segment) documentStops = segment.rail;
+    if (reader && reader.max > 0 && reader.track.h > 2 * workRailInset && !menu && !actionsOpen)
+      drawScrollPosition(c, reader.track, reader.offset / reader.max, 6, listFocused, line, accent);
     if (!view.deck && (routeRail || (!view.journeyRail && documentStops.count > 1))) {
-      const rail = routeRail?.bind(documentStops, view.heading) ?? documentStops;
+      const rail = segmentRail ?? routeRail?.bind(documentStops, view.heading) ?? documentStops;
       const markerX = railRight - 22, markerY = routeRail ? railCenter : (top + bottom) / 2;
       const box = { x: margin, y: top, w: documentWidth, h: Math.max(1, bottom - top) };
       const indicator = railGeometry(markerX, markerY, routeRail ? bodyEdge : top, bottom, rail.active, rail.count);
@@ -2159,7 +2251,7 @@ function CanvasSurface({
         markerHits(rail, indicator);
         // Long documents retain their normal scrolling and native editors. Their
         // right gutter always turns the rail, even beside a scrollable receipt.
-        const scrollable = !!scrollHive.current || !!view.hive || maxScroll.current + introLimit.current > 0;
+        const scrollable = reader ? reader.max > 0 : !!scrollHive.current || !!view.hive || maxScroll.current + introLimit.current > 0;
         deckNavigation.current = {
           middle: scrollable ? { x: railRight - 44, y: top, w: 44, h: box.h }
             : { ...box, w: railRight - margin }, rail, document: scrollable,
@@ -2334,6 +2426,12 @@ function CanvasSurface({
         ? old
         : bounds,
     );
+    activeReading.current = menu || actionsOpen ? undefined : reader;
+    const newReading = activeReading.current;
+    setReading(old => !newReading || !old ? newReading :
+      old.key === newReading.key && old.offset === newReading.offset && old.max === newReading.max &&
+      old.box.x === newReading.box.x && old.box.y === newReading.box.y && old.box.w === newReading.box.w && old.box.h === newReading.box.h
+        ? old : newReading);
     const nextPage = workPage;
     setWorkWindow((old) =>
       old &&
@@ -2352,7 +2450,7 @@ function CanvasSurface({
     );
     showControls(hits);
   }, [
-    view, deckDataset,
+    view, segment, reading?.offset, deckDataset,
     strip,
     stripPosition,
     choiceLayouts, controlLayouts, feedbackOpen, feedbackSlots, documentCaption,
@@ -2395,6 +2493,12 @@ function CanvasSurface({
       const delta = e.deltaY * unit;
       const deck = deckNavigation.current;
       const inRail = !!deck && insideDeck(e.clientX, e.clientY);
+      const r = activeReading.current;
+      if (r && r.max > 0 && !inRail) {
+        if ((e.target as Element).closest('[role="scrollbar"]') || (e.clientY >= r.box.y && e.clientY <= r.box.y + r.box.h))
+          moveReadingNow.current(r.offset + delta);
+        return;
+      }
       if (deck && !inRail && !deck.document) return;
       if (deck?.document && !inRail && !scrollHive.current) {
         moveDocument(scrollPosition.current + delta);
@@ -2448,6 +2552,14 @@ function CanvasSurface({
           e.preventDefault();
           jumpDeck(index, target instanceof HTMLElement && !!target.closest("[data-deck-marker],[data-deck-choice]"));
         }
+        return;
+      }
+      const reader = activeReading.current;
+      if (reader && reader.max > 0) {
+        const next = {Home:0, End:reader.max, ArrowUp:reader.offset - paragraphLeading,
+          ArrowDown:reader.offset + paragraphLeading, PageUp:reader.offset-reader.box.h*.85,
+          PageDown:reader.offset+reader.box.h*.85}[e.key];
+        if (next !== undefined) {e.preventDefault(); moveReadingNow.current(next);}
         return;
       }
       if (!scrollHive.current && (e.key === "Home" || e.key === "End")) {
@@ -2615,7 +2727,7 @@ function CanvasSurface({
           id: e.pointerId,
           x: e.clientX,
           y: e.clientY,
-          origin: scrollPosition.current,
+          origin: activeReading.current?.offset ?? scrollPosition.current,
         };
       }}
       onPointerMove={(e) => {
@@ -2629,6 +2741,11 @@ function CanvasSurface({
           // Capture only after a swipe is established so taps still activate it.
           e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = true;
+        }
+        const r = activeReading.current;
+        if (r && r.max > 0 && !insideDeck(start.x,start.y)) {
+          if (start.y >= r.box.y && start.y < r.box.y + r.box.h) moveReadingNow.current(start.origin + dy);
+          return;
         }
         if (!scrollHive.current && (!deckNavigation.current || (deckNavigation.current.document && !insideDeck(start.x, start.y)))) moveDocument(start.origin + dy);
       }}
@@ -2648,6 +2765,12 @@ function CanvasSurface({
       }}
     >
       <canvas ref={canvas} aria-hidden="true" />
+      {reading && reading.max > 0 && reading.track.h > 2 * workRailInset && !failure &&
+        <CanvasRange label="Conversation position" controls={readingId}
+          box={reading.track} active={reading.offset} max={reading.max} vertical live
+          inset={workRailInset} preview={null} setPreview={() => {}} setFocus={setListFocused}
+          arrowStep={paragraphLeading} pageStep={Math.max(1, Math.round(reading.box.h*.85))}
+          onSelect={moveReading} valueText={i => Math.round(i / reading.max * 100) + "% through conversation"} />}
       {workWindow &&
         workWindow.key === view.key &&
         workWindow.count > workWindow.perPage &&
@@ -2655,7 +2778,7 @@ function CanvasSurface({
         !failure && (
           <CanvasRange
             key={view.key}
-            label="Work list position"
+            label="Work list position" controls={readingId}
             box={workWindow.rail}
             active={workWindow.from / workWindow.perPage}
             max={Math.ceil(workWindow.count / workWindow.perPage) - 1}
@@ -2725,9 +2848,9 @@ function CanvasSurface({
           <div className="sr">
             <h1>{view.heading}</h1>
             {view.deck?.conversation && (
-              <section aria-label="Conversation">
-                {view.deck.conversation.request && <><h2>You</h2><p>{view.deck.conversation.request}</p></>}
-                {view.deck.conversation.reply && <><h2>Meli</h2><p>{view.deck.conversation.reply}</p></>}
+              <section id={readingId} aria-label="Conversation">
+                {conversationMessages(view.deck.conversation).map((message, i) =>
+                  <div key={i}><h2>{message.speaker}</h2><p>{message.text}</p></div>)}
               </section>
             )}
             {view.deck && deckReading && <p>{deckReading}</p>}
@@ -2739,6 +2862,8 @@ function CanvasSurface({
                 ))}
               </ul>
             )}
+            <div id={view.deck?.conversation ? undefined : readingId} role={segment?.conversation ? "region" : undefined}
+              aria-label={segment?.conversation ? "Conversation" : undefined}>
             {(view.hive && workWindow?.key === view.key
               ? Array.from(
                   { length: workWindow.to - workWindow.from },
@@ -2749,7 +2874,7 @@ function CanvasSurface({
                       : view.entries?.[index];
                   },
                 ).filter((row): row is Entry => !!row)
-              : view.receipt
+              : view.receipt && !segment?.conversation
                 ? view.entries?.slice(visibleRows.from, visibleRows.to)
                 : view.entries
             )?.map((e, i) => e.speaker ? (
@@ -2764,7 +2889,7 @@ function CanvasSurface({
                       .join(", ")
                   : ""}
               </p>
-            ))}
+            ))}</div>
           </div>
           {receiptIndex && view.entries?.some((row) => row.inline) && (
             <div

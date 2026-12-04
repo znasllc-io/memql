@@ -17,7 +17,12 @@ export function CanvasRange({
   setFocus,
   onSelect,
   valueText,
+  controls, live, arrowStep = 1, pageStep = 1,
 }: {
+  controls?: string;
+  live?: boolean;
+  arrowStep?: number;
+  pageStep?: number;
   box: Plot;
   label: string;
   active: number;
@@ -51,6 +56,8 @@ export function CanvasRange({
   return (
     <input
       type="range"
+      role={controls ? "scrollbar" : undefined}
+      aria-controls={controls}
       aria-label={label}
       aria-orientation={vertical ? "vertical" : "horizontal"}
       aria-valuemin={0}
@@ -84,10 +91,13 @@ export function CanvasRange({
         e.currentTarget.focus({ preventScroll: true });
         e.currentTarget.setPointerCapture(e.pointerId);
         setFocus(false);
-        setPreview(stopAt(e));
+        if (live) select(stopAt(e));
+        else setPreview(stopAt(e));
       }}
       onPointerMove={(e) => {
-        if (touch.current === e.pointerId) setPreview(stopAt(e));
+        if (touch.current !== e.pointerId) return;
+        if (live) select(stopAt(e));
+        else setPreview(stopAt(e));
       }}
       onPointerUp={(e) => {
         if (touch.current !== e.pointerId) return;
@@ -100,12 +110,12 @@ export function CanvasRange({
       onKeyDown={(e) => {
         if (e.altKey || e.ctrlKey || e.metaKey) return;
         const next = {
-          ArrowRight: index + 1,
-          ArrowUp: index + (vertical ? -1 : 1),
+          ArrowRight: index + arrowStep,
+          ArrowUp: index + (vertical ? -arrowStep : arrowStep),
           End: max,
-          ArrowLeft: index - 1,
-          ArrowDown: index + (vertical ? 1 : -1),
-          ...(vertical ? { PageDown: index + 1, PageUp: index - 1 } : {}),
+          ArrowLeft: index - arrowStep,
+          ArrowDown: index + (vertical ? arrowStep : -arrowStep),
+          ...(vertical ? { PageDown: index + pageStep, PageUp: index - pageStep } : {}),
           Home: 0,
         }[e.key];
         if (next === undefined) return;

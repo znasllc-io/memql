@@ -73,7 +73,6 @@ describe("collection receipt", () => {
           input = handler;
         }}
         goal={goal}
-        exchanges={[]}
         switchCollection={() => false}
       />,
     );
@@ -136,7 +135,6 @@ describe("collection receipt", () => {
         open={() => {}}
         register={() => {}}
         goal={() => {}}
-        exchanges={[]}
         switchCollection={() => false}
       />,
     );

@@ -52,6 +52,8 @@ import {
 import {
   sectionGroups,
   flattenGroups,
+  organizeReceipt,
+  visibleAskPrompt,
   type ReceiptGroup,
 } from "./receipt";
 import { contentOf, fieldsOf, rowLabel } from "./scene";
@@ -95,7 +97,8 @@ function Workspace() {
     request = useMemo(() => api(authSource), [authSource]);
   const directories = useMemo(() => new DailyDirectories(request), [request]);
   const directoryIntent = useRef(0);
-  const sessions = useMemo(() => new WorkSessions(client), [client]);
+  const boundaryScope = JSON.stringify([access.userId, access.role, [...(access.accountIds ?? [])].sort(), accessEpoch]);
+  const sessions = useMemo(() => new WorkSessions(client, boundaryScope), [client, boundaryScope]);
   const historyAllowed = scope.readable.includes("app:ask"),
     workAllowed = historyAllowed || scope.readable.includes("app:nexus");
   const runs = useFeed("runs", workAllowed),
@@ -193,6 +196,7 @@ function Workspace() {
     current = useRef(place);
   current.current = place;
   const activeSubmission = useRef("");
+  const turnAnchors = useRef(new Map<string,string>());
   const initiatingVisit = useRef<Place | undefined>(undefined);
   const reader = useRef<ReadInput | null>(null);
   const allowedReads = new Set(
@@ -340,6 +344,13 @@ function Workspace() {
   }
   function push(next: Place) {
     const intent = ++directoryIntent.current;
+    if (place.type === "session" && next.type !== "session") {
+      const previous = state.turns.at(-1);
+      if (previous) {
+        sessions.interrupt(receiptId, previous.id);
+        (journey.position.conversationDepartures ??= new Set()).add(previous.id);
+      }
+    }
     if (next.type === "settings" || next.type === "apps") {
       // Appearance and app discovery remain available to an account without personal work access.
       if (!historyAllowed && !next.goalId) journey.push(next);
@@ -623,20 +634,25 @@ function Workspace() {
     }
     const target = sessions.open(receiptId);
     let destination = place;
-    if (place.type !== "session") {
+    const requestId = crypto.randomUUID();
+    if (place.type !== "session" || journey.position.conversationWindow?.last) {
       const linked = getReceipt().conversationId;
       if (linked && linked !== target.getSnapshot().selectedId) {
         await target.select(linked);
         if (current.current !== place || target.getSnapshot().selectedId !== linked) return;
       }
       destination = { type: "session", id: linked, context, receiptId };
-      push(destination);
+      const previous = target.getSnapshot().turns.at(-1);
+      if (previous) {
+        sessions.interrupt(receiptId, previous.id);
+        journey.continueConversation(destination, previous.id, requestId);
+      } else push(destination);
     }
     if (
       !target.send(
         prompt,
         context ?? null,
-        undefined,
+        requestId,
         undefined,
         selectedApp ? "app:" + selectedApp : undefined,
       )
@@ -811,7 +827,7 @@ function Workspace() {
       const timer = window.setTimeout(() => {
         if (current.current !== place || handled.current.has(a.id)) return;
         const visibleGroup = journey.position.receipt?.group;
-        if (visibleGroup && visibleGroup !== turnKey) return;
+        if (visibleGroup && visibleGroup !== (turnAnchors.current.get(turnKey) ?? turnKey)) return;
         handled.current.add(a.id);
         activity(a);
       }, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : 500);
@@ -994,18 +1010,25 @@ function Workspace() {
         local: { rows, schema: {}, path },
       });
   }
-  const turnsForReceipt =
-    place.type === "session" ||
-    (getReceipt().conversationId === state.selectedId && !!state.selectedId)
-      ? state.turns
-      : [];
-  const exchanges: ReceiptGroup[] = turnsForReceipt.map((t) => {
+  const receipt = getReceipt();
+  const thread = receipt.conversationId || receiptId;
+  const turnWindow = journey.position.conversationWindow;
+  const first = turnWindow?.first ? state.turns.findIndex(t => t.id === turnWindow.first) : 0;
+  const last = turnWindow?.last ? state.turns.findIndex(t => t.id === turnWindow.last) : state.turns.length - 1;
+  const turnsForReceipt = place.type === "session" && first >= 0 && last >= first
+    ? state.turns.slice(first, last + 1) : [];
+  const turns = turnsForReceipt.map((turn, i) => {
+    const prior = turnsForReceipt[i - 1];
+    const prompt = visibleAskPrompt(turn.prompt);
+    const startsSegment = !!prior && (receipt.interruptedAfter.has(prior.id) || !!prior.approvalId ||
+      prior.activity.some(a => a.kind === "action" && a.navigate) || prompt.selectedRecord);
+    return { turn, text: prompt.text, startsSegment };
+  });
+  const exchanges: ReceiptGroup[] = turns.flatMap(({turn: t, text, startsSegment}, index) => {
     const rows: Entry[] = [];
     if (t.prompt)
       rows.push({
-        title: t.prompt
-          .split("\n\nSelected pipeline run: ")[0]!
-          .split("\n\nSelected record context: ")[0]!,
+        title: text,
         detail: "You",
         speaker: "You",
         kind: "utterance",
@@ -1022,23 +1045,33 @@ function Workspace() {
       });
     if (!t.answer && t.workTitle)
       rows.push({ title: t.workTitle, detail: t.workStatus || t.state });
-    for (const a of t.activity.filter(
-      (a) =>
-        a.kind === "action" &&
-        a.name &&
-        (appFor(a.app) || manual.some((t) => a.name === t.name)),
-    ))
-      rows.push({
-        title: title(a.name!),
+    const actions: Entry[] = [];
+    for (const a of t.activity) {
+      if (a.kind !== "action" || !a.name) continue;
+      const app = appFor(a.app);
+      if (a.app && !app) continue;
+      const name = a.name === "run_query" && typeof a.arguments?.name === "string" ? a.arguments.name : a.name;
+      const tool = manual.find(tool => tool.name === name && (!app || tool.app === app));
+      if (!app && !tool) continue;
+      actions.push({
+        title: tool ? operationLabel(tool) : title(a.name),
         detail: [a.app, a.phase].filter(Boolean).join(" · "),
         action: () => activity(a),
       });
-    return {
+    }
+    const at = Date.parse(t.startedAt) || 0;
+    // A reopened transcript has the original authorized activity journal even
+    // when its result page is no longer in browser history.
+    const activityStop = actions.length > 0 && turns[index + 1]?.startsSegment &&
+      !journey.position.conversationDepartures?.has(t.id);
+    return [{
       key: "turn-" + t.id,
-      at: Date.parse(t.startedAt) || 0,
-      label: t.workTitle || "Exchange",
-      entries: rows,
-    };
+      at,
+      label: "Conversation",
+      conversation: thread,
+      startsSegment,
+      entries: activityStop ? rows : [...rows, ...actions],
+    }, ...(activityStop ? [{key: "activity-" + t.id, at, label: "Work activity", entries: actions}] : [])];
   });
   if (place.type === "collection") {
     const tool = manual.find(
@@ -1068,7 +1101,6 @@ function Workspace() {
         place={place}
         tool={tool}
         receipt={getReceipt()}
-        exchanges={exchanges}
         request={request}
         view={base}
         open={push}
@@ -1424,10 +1456,7 @@ function Workspace() {
       });
   }
   entries.push(...investigation.entries);
-  const groups = [
-    ...sectionGroups(getReceipt(), appendDetail, related),
-    ...exchanges,
-  ].sort((a, b) => a.at - b.at);
+  const groups: ReceiptGroup[] = sectionGroups(getReceipt(), appendDetail, related);
   if (entries.length)
     groups.unshift({
       key: "context",
@@ -1440,9 +1469,9 @@ function Workspace() {
     : !place.run || state.turns.some((t) => sameRow(t.runId ?? "", place.run!));
   const ids = [
     place.run,
-    ...(workLoaded ? state.turns.map((t) => t.runId) : []),
+    ...(workLoaded ? turnsForReceipt.map((t) => t.runId) : []),
   ].filter((s): s is string => !!s);
-  const reviews = decisions.filter(
+  const reviews = approvals.snapshot.rows.map(approvalFromRow).filter(
     (a) => ids.some((id) => sameRow(id, a.runId)) && isGoalExecutionApproval(a),
   );
   for (const approval of reviews) {
@@ -1451,10 +1480,13 @@ function Workspace() {
       key,
       at:
         Date.parse(approval.requestedAt || approval.createdAt) ||
-        groups.at(-1)?.at ||
+        exchanges.at(-1)?.at || groups.at(-1)?.at ||
         0,
       label: "Plan review",
-      entries: [
+      entries: approval.decision ? [{
+        title: approval.question || "Plan review",
+        detail: title(approval.decision),
+      }] : [
         {
           title: "",
           inline: {
@@ -1473,12 +1505,12 @@ function Workspace() {
       ],
     });
   }
-  const question = workLoaded ? activeTurn?.question : undefined;
+  const question = workLoaded && !turnWindow?.last ? activeTurn?.question : undefined;
   if (question) {
     const key = "question-" + question.id;
     groups.push({
       key,
-      at: groups.at(-1)?.at ?? 0,
+      at: Math.max(groups.at(-1)?.at ?? 0, exchanges.at(-1)?.at ?? 0),
       label: "Your feedback",
       entries: [
         {
@@ -1497,17 +1529,24 @@ function Workspace() {
       ],
     });
   }
-  entries.push(...flattenGroups(groups));
-  const shownReview =
-    reviews.find((a) => a.id === place.reviewId) ?? reviews.at(-1);
+  const minTime = turnWindow?.first ? exchanges.at(0)?.at ?? Infinity : -Infinity;
+  const maxTime = turnWindow?.last ? Date.parse(state.turns[last + 1]?.startedAt ?? "") || Infinity : Infinity;
+  // Turn membership is by immutable ID. Timestamps are only needed for
+  // separately recorded results and reviews, where equal times are possible.
+  const timeline = organizeReceipt([...exchanges, ...groups.filter(g => g.at >= minTime && g.at < maxTime)]);
+  turnAnchors.current = timeline.anchors;
+  entries.push(...flattenGroups(timeline.groups));
+  const visibleReviews = reviews.filter(a => timeline.anchors.has("review-" + a.id));
+  const shownReview = visibleReviews.find(a => a.id === place.reviewId) ?? visibleReviews.filter(approvalIsPending).at(-1);
   const goalTurn = place.goalId
-    ? [...state.turns]
+    ? [...turnsForReceipt]
         .reverse()
         .find((turn) => sameRow(turn.goalId || "", place.goalId!))
     : undefined;
   const submittedTurn = initiatingVisit.current === place && activeTurn?.id === activeSubmission.current
     ? activeTurn : undefined;
-  const retryTurn = goalTurn ?? activeTurn;
+  const shownTurn = turnsForReceipt.at(-1);
+  const retryTurn = goalTurn ?? shownTurn;
   const savedTitle = state.conversations.find(
     (c) => c.id === state.selectedId,
   )?.title;
@@ -1523,19 +1562,22 @@ function Workspace() {
       <Canvas
         view={{
           ...base,
-          receipt: groups.length
+          receipt: timeline.groups.length
             ? {
                 anchor: shownReview
                   ? "review-" + shownReview.id
-                  : submittedTurn ? "turn-" + submittedTurn.id
-                  : goalTurn ? "turn-" + goalTurn.id : groups.at(-1)!.key,
+                  : (submittedTurn && timeline.anchors.get("turn-" + submittedTurn.id)) ||
+                    (goalTurn && timeline.anchors.get("turn-" + goalTurn.id)) || timeline.groups.at(-1)!.key,
+                thread,
+                continuations: timeline.continuations,
+                submission: submittedTurn?.id,
                 passive: !submittedTurn,
               }
             : undefined,
           wrapHeading: true,
           heading:
             goalTurn?.workTitle ||
-            activeTurn?.workTitle ||
+            shownTurn?.workTitle ||
             subject?.title ||
             savedTitle ||
             (hasWork ? "Work" : "New work"),
@@ -1544,8 +1586,8 @@ function Workspace() {
               ? "Opening work…"
               : context
                 ? (allApps.get(context) ?? title(context))
-                : activeTurn
-                  ? title(activeTurn.state)
+                : shownTurn
+                  ? title(shownTurn.state)
                   : "What would you like Meli to do?",
           entries,
           actions: [
@@ -1570,7 +1612,7 @@ function Workspace() {
             ...(suggestions.feed?.enabled &&
             suggestions.feed.suggestions.length &&
             !question &&
-            !reviews.length
+            !reviews.some(approvalIsPending)
               ? [
                   {
                     label:

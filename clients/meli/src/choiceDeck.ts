@@ -16,7 +16,7 @@ import {
 } from "./workChoices";
 import { layoutWorkControls, workControlRowHeight } from "./workControls";
 import { feedbackHeader } from "./workFeedback";
-import { fitConversation, type ConversationMeasure, type ConversationPage, type ConversationTurn } from "./conversationLayout";
+import { measureConversation, type SegmentLinks, type ConversationPage, type ConversationTurn } from "./conversationLayout";
 export type { ConversationTurn } from "./conversationLayout";
 
 export interface DeckAnchor {
@@ -70,6 +70,13 @@ export interface ChoiceDeck {
 type Rect = { x: number; y: number; w: number; h: number; railRight?: number };
 type Wrap = Parameters<typeof layoutChoices>[3];
 
+export function continuationActions(links: SegmentLinks | undefined): Action[] {
+  const actions: Action[] = [];
+  if (links?.previous) actions.push({ label: "Previous conversation segment", glyph: "previous", invoke: links.previous });
+  if (links?.next) actions.push({ label: "Next conversation segment", glyph: "next", invoke: links.next });
+  return actions;
+}
+
 // Reserve both arrow targets before fitting any cards so page turns keep the
 // footer stable even when a direction becomes unavailable.
 function deckFooter(
@@ -86,6 +93,7 @@ function deckFooter(
           { label: "Next", glyph: "next", invoke: () => {} },
         ]
       : []),
+    ...continuationActions(deck.conversation),
     ...deck.controls,
   ];
   const controls = layoutWorkControls(c, { actions: labels }, box.w, compact);
@@ -303,7 +311,6 @@ interface SectionFrame extends ChoiceFrame {
   pageLabels?: string[];
 }
 export class DeckMeasureCache {
-  readonly conversations = new WeakMap<ConversationTurn, ConversationMeasure>();
   readonly choices = new WeakMap<
     WorkChoices,
     { key: string; starts: number[] }
@@ -416,15 +423,13 @@ function layoutDeckWithFooter(
       );
     } else if ("conversation" in section) {
       const turn = section.conversation;
-      const fitted = fitConversation(c, turn, middle.w, middle.h, cache?.conversations);
-      pages = fitted.map(p => p.start);
-      extent = turn.request.length + turn.reply.length + 2;
-      const at = pageAt(pages, local), page = fitted[at]!;
-      const messages = Number(!!turn.request) + Number(!!turn.reply);
-      const detail = (i: number) => pages.length > 1
-        ? (i + 1) + " of " + pages.length : messages + (messages === 1 ? " message" : " messages");
-      ranges = pages.map((_, i) => section.noun + ", " + detail(i));
-      const heading = { label: section.noun, detail: detail(at), announcement: ranges[at]! };
+      const page = measureConversation(c, turn, middle.x, middle.w, middle.h);
+      pages = [0];
+      extent = 1;
+      const messages = page.blocks.length;
+      const detail = messages + (messages === 1 ? " message" : " messages");
+      ranges = [section.noun + ", " + detail];
+      const heading = { label: section.noun, detail, announcement: ranges[0]! };
       body = { ...shell, conversationPage: page, heading, pageTitle: heading.announcement,
         contentY: centeredContent(middle, shell.markerY, page.height) };
     } else {

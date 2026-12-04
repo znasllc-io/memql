@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { singleStop, type RailStops } from "../src/journeyRail";
+import { conversationNeighbors, singleStop, type RailStops } from "../src/journeyRail";
 import { Journey, useJourney, type Place } from "../src/navigation";
 
 const read = {
@@ -242,4 +242,35 @@ describe("operation branches on the journey rail", () => {
     await waitFor(() => expect(result.current.place).toMatchObject(read));
     expect(history.state.step).toBe(2);
   });
+});
+
+it("resumes the same Ask conversation beyond a result and jumps to its exact earlier visit", () => {
+  const first = {type:"session", receiptId:"receipt", id:"saved"} as const;
+  const journey = new Journey(first);
+  const route = (go = vi.fn()) => journey.rail.forVisit(journey.positions, journey.index, go, vi.fn());
+  const segment = (name: string, conversation = "saved") => ({
+    active: 0, count: 1, at: () => ({key: name, description: name, conversation, open: vi.fn()}),
+  });
+  route().bind(segment("turn-1"), "Ask");
+  journey.push({type:"result", app:"example", tool:"details", data:[], schema:{}, path:"root", label:"Result", receiptId:"receipt"});
+  route().bind(singleStop("Result"), "Read");
+  journey.continueConversation({...first}, "turn-2", "turn-3");
+  expect(journey.positions[0]?.conversationWindow).toEqual({last:"turn-2"});
+  expect(journey.positions[2]?.conversationWindow).toEqual({first:"turn-3"});
+  const go = vi.fn();
+  const latest = route(go).bind(segment("turn-3"), "Ask");
+  expect(labels(latest)).toEqual(["turn-1","Result","turn-3"]);
+  const links = conversationNeighbors(latest);
+  expect(links.next).toBeUndefined();
+  links.previous!();
+  expect(go).toHaveBeenCalledWith(0);
+  journey.at(0);
+  const earlier = route(go).bind(segment("turn-1"), "Ask");
+  expect(conversationNeighbors(earlier).previous).toBeUndefined();
+  conversationNeighbors(earlier).next!();
+  expect(go).toHaveBeenLastCalledWith(2);
+  journey.at(2);
+  route().bind(segment("turn-3"), "Ask");
+  journey.push({type:"session", receiptId:"fresh"});
+  expect(conversationNeighbors(route().bind(segment("new", "unrelated"), "Ask"))).toEqual({});
 });

@@ -18,7 +18,6 @@ import {
   Receipt,
   sectionGroups,
   flattenGroups,
-  type ReceiptGroup,
 } from "./receipt";
 import type { Place } from "./navigation";
 type CollectionPlace = Extract<Place, { type: "collection" }>;
@@ -37,7 +36,6 @@ export function Collection({
   goal,
   receipt,
   switchCollection,
-  exchanges,
 }: {
   place: CollectionPlace;
   tool: Tool;
@@ -48,7 +46,6 @@ export function Collection({
   goal: (words: string) => void;
   receipt: Receipt;
   switchCollection: (words: string) => boolean;
-  exchanges: ReceiptGroup[];
 }) {
   const { local } = place,
     scope = place.app + "/" + place.tool + (local ? "/" + local.path : "");
@@ -406,7 +403,7 @@ export function Collection({
       local: { rows, schema: {}, path },
     }),
   );
-  entries.push(...flattenGroups([...groups, ...exchanges]));
+  entries.push(...flattenGroups(groups));
   const chooserAnchor = "picker-" + (picker?.type ?? actions ?? "start");
   const chooser = (text: string) => {
     if (entries.length) entries.push({ kind: "divider", title: "" });

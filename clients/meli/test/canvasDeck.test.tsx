@@ -583,7 +583,7 @@ it.each([[320, 265], [320, 568], [1280, 850]])(
   },
 );
 
-it("keeps exact conversation text available to readers while sighted users page through it and explicitly confirm", () => {
+it("keeps exact conversation text available to readers with a left scrollbar and fixed confirmation action", () => {
   vi.stubGlobal("innerWidth", 320);
   vi.stubGlobal("innerHeight", 620);
   const request = "Use a clear list.\n\n  Preserve both spaces.";
@@ -603,8 +603,30 @@ it("keeps exact conversation text available to readers while sighted users page 
   expect(conversation.querySelectorAll("p")[1]!.textContent).toBe(reply);
   const action = rect(card("Generate layout"));
   const oldGroup = current().getAttribute("aria-label");
-  fireEvent.keyDown(current(), { key: "ArrowDown" });
-  expect(current().getAttribute("aria-label")).not.toBe(oldGroup);
+  const slider = screen.getByRole("scrollbar", {name:"Conversation position"});
+  expect(slider.getAttribute("aria-valuenow")).toBe(slider.getAttribute("aria-valuemax"));
+  expect(rect(slider).w).toBe(44);
+  expect(rect(slider).x).toBeLessThan(action.x);
+  fireEvent.keyDown(slider, {key:"Home"});
+  expect(slider.getAttribute("aria-valuenow")).toBe("0");
+  fireEvent.keyDown(slider, {key:"PageDown"});
+  expect(Number(slider.getAttribute("aria-valuenow"))).toBeGreaterThan(22);
+  const r = rect(slider);
+  Object.assign(slider, {setPointerCapture:vi.fn(),getBoundingClientRect:() => ({
+    left:r.x, top:r.y, width:r.w, height:r.h,
+  })});
+  function scrub(type: string, y: number) {
+    const event = Object.assign(new Event(type,{bubbles:true}), {
+      pointerId:7,button:0,pointerType:"touch",isPrimary:true,clientX:r.x+22,clientY:y,
+    });
+    act(() => slider.dispatchEvent(event));
+  }
+  scrub("pointerdown", r.y);
+  expect(slider.getAttribute("aria-valuenow")).toBe("0");
+  scrub("pointermove", r.y+r.h-1);
+  expect(slider.getAttribute("aria-valuenow")).toBe(slider.getAttribute("aria-valuemax"));
+  scrub("pointerup",r.y+r.h-1);
+  expect(current().getAttribute("aria-label")).toBe(oldGroup);
   expect(rect(card("Generate layout"))).toEqual(action);
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(card("Generate layout"));
@@ -630,4 +652,78 @@ it("renders spoken receipt rows speaker-first and keeps non-conversation answer 
   expect(positions.get("First reply.")).toBeLessThan(positions.get("  Second line."));
   expect(positions.get("Status")).toBeGreaterThan(positions.get("A record property"));
   expect(screen.getByRole("region", { name: "Meli" }).querySelector("p")!.textContent).toBe("First reply.\n  Second line.");
+});
+
+
+it("keeps the ordinary transcript at its reading position on append and jumps directly to its continuation", () => {
+  vi.stubGlobal("innerWidth", 320);
+  vi.stubGlobal("innerHeight", 568);
+  const links = new Map([["opening", {next:"continued"}], ["continued", {previous:"opening"}]]);
+  const position = {};
+  const reply = "Reading the original reply. ".repeat(70);
+  function receipt(extra = "", submission?: string): CanvasView {
+    return { key:"ordinary", heading:"Work", ask:vi.fn(), position,
+      receipt:{anchor:"opening",thread:"work",continuations:links,submission},
+      entries:[
+        {anchor:"opening",kind:"section",title:"Conversation"},
+        {speaker:"You",kind:"utterance",title:"What happened?"},
+        {speaker:"Meli",kind:"answer",title:reply + extra},
+        {anchor:"review",kind:"section",title:"Plan review"},
+        {title:"Review this change",action:vi.fn()},
+        {anchor:"continued",kind:"section",title:"Conversation"},
+        {speaker:"You",kind:"utterance",title:"What happened next?"},
+      ]};
+  }
+  const {rerender} = render(<Canvas view={receipt()}/>);
+  const reader = () => screen.getByRole("scrollbar",{name:"Conversation position"});
+  const positionOf = () => Number(reader().getAttribute("aria-valuenow"));
+  expect(positionOf()).toBe(Number(reader().getAttribute("aria-valuemax")));
+  fireEvent.keyDown(reader(),{key:"Home"});
+  fireEvent.wheel(reader(),{deltaY:64});
+  expect(positionOf()).toBe(64);
+  const nextLink = card("Next conversation segment");
+  const fixed = rect(nextLink);
+  fireEvent.focus(nextLink);
+  expect(positionOf()).toBe(64);
+  rerender(<Canvas view={receipt(" More incoming text.".repeat(50))}/>);
+  expect(positionOf()).toBe(64);
+  expect(rect(card("Next conversation segment"))).toEqual(fixed);
+  expect(screen.getByRole("region",{name:"Meli"}).textContent).toContain(reply);
+  expect(screen.queryByRole("button",{name:/Review this change/})).toBeNull();
+  fireEvent.click(card("Next conversation segment"));
+  expect(current().getAttribute("aria-label")).toBe("Current group 3 of 3");
+  expect(screen.getByRole("region",{name:"You"}).textContent).toContain("What happened next?");
+  expect(screen.queryByRole("scrollbar",{name:"Conversation position"})).toBeNull();
+  fireEvent.click(card("Previous conversation segment"));
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 3");
+  expect(positionOf()).toBe(64);
+  rerender(<Canvas view={receipt(" Explicit new submission.".repeat(50),"new-ask")}/>);
+  expect(positionOf()).toBe(Number(reader().getAttribute("aria-valuemax")));
+  fireEvent.click(card("Go to group 2 of 3"));
+  expect(screen.getByRole("button",{name:/Review this change/})).toBeTruthy();
+});
+
+it("follows the newest generated exchange only when already at the end or explicitly submitted", () => {
+  vi.stubGlobal("innerWidth",320);
+  vi.stubGlobal("innerHeight",568);
+  const transcript = (count:number, submission?:string): CanvasView => ({
+    key:"generated",heading:"Settings",ask:vi.fn(), deck:{...makeDeck(0),start:0, selectStart:vi.fn(),
+      sourceKey:"ongoing",conversation:{messages:Array.from({length:count},(_,i)=>({
+        speaker:i%2?"Meli":"You",text:("Message "+i+" ").repeat(10),
+      })),submission}}
+  });
+  const {rerender} = render(<Canvas view={transcript(8)}/>);
+  const reader = screen.getByRole("scrollbar",{name:"Conversation position"});
+  const atEnd = () => reader.getAttribute("aria-valuenow") === reader.getAttribute("aria-valuemax");
+  expect(atEnd()).toBe(true);
+  const initial = Number(reader.getAttribute("aria-valuemax"));
+  rerender(<Canvas view={transcript(12)}/>);
+  expect(Number(reader.getAttribute("aria-valuemax"))).toBeGreaterThan(initial);
+  expect(atEnd()).toBe(true);
+  fireEvent.keyDown(reader,{key:"Home"});
+  rerender(<Canvas view={transcript(16)}/>);
+  expect(reader.getAttribute("aria-valuenow")).toBe("0");
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 1");
+  rerender(<Canvas view={transcript(18,"explicit")}/>);
+  expect(atEnd()).toBe(true);
 });

@@ -11,7 +11,7 @@ export class WorkSessions {
   private conversations = new Map<string, ConversationSession>();
   private aliases = new Map<string, string>();
 
-  constructor(private client: MeliClient) {
+  constructor(private client: MeliClient, private boundaryScope?: string) {
     this.directory = new ConversationSession(client);
   }
 
@@ -36,6 +36,32 @@ export class WorkSessions {
     return receipt;
   }
 
+  // Navigation-only boundaries are local to the signed-in browser. The actual
+  // turns, action evidence and approval history always come from the server.
+  private boundaryKey(conversation: string) {
+    return "meli.ask.boundaries." + JSON.stringify([this.boundaryScope, conversation]);
+  }
+
+  private readBoundaries(conversation: string): string[] {
+    if (!this.boundaryScope) return [];
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(this.boundaryKey(conversation)) ?? "[]");
+      return Array.isArray(stored) ? stored.slice(-256).filter((id): id is string =>
+        typeof id === "string" && id.length <= 128) : [];
+    } catch { return []; }
+  }
+
+  interrupt(key: string, turnId: string) {
+    const receipt = this.receipt(key);
+    receipt.interruptedAfter.add(turnId);
+    if (!this.boundaryScope || !receipt.conversationId) return;
+    const id = receipt.conversationId;
+    try {
+      const all = new Set([...this.readBoundaries(id), ...receipt.interruptedAfter]);
+      localStorage.setItem(this.boundaryKey(id), JSON.stringify([...all].slice(-256)));
+    } catch { /* The live receipt still has its boundary if storage is unavailable. */ }
+  }
+
   find(key: string) {
     return this.conversations.get(key);
   }
@@ -49,7 +75,11 @@ export class WorkSessions {
       const id = session.getSnapshot().selectedId;
       if (id) {
         if (!this.aliases.has(id)) this.aliases.set(id, key);
-        this.receipt(key).conversationId = id;
+        const receipt = this.receipt(key);
+        if (receipt.conversationId !== id) {
+          receipt.conversationId = id;
+          for (const turn of this.readBoundaries(id)) receipt.interruptedAfter.add(turn);
+        }
       }
     });
     return session;

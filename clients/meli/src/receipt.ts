@@ -11,6 +11,7 @@ export type ReceiptSection = (
 export class Receipt {
   conversationId?: string;
   lastPlace?: Extract<Place, { type: "collection" }>;
+  interruptedAfter = new Set<string>();
   applied = new WeakSet<object>();
   sections: ReceiptSection[] = [];
   pages = new Map<string, BrowsePage>();
@@ -126,7 +127,32 @@ export function receiptRange(
   return { from: Math.max(0, endAt(scroll) - 1), to: endAt(scroll + height) };
 }
 
+// Ask adds selected record/pipeline context as a trailing JSON block. Preserve
+// free-form user text (even an identical label in prose) when no block exists.
+export function visibleAskPrompt(input: string) {
+  let text = input;
+  let selectedRecord = false;
+  for (const kind of ["record context", "pipeline run"]) {
+    const prefix = "\n\nSelected " + kind + ": ";
+    const index = text.lastIndexOf(prefix);
+    if (index < 0) continue;
+    try {
+      const data: unknown = JSON.parse(text.slice(index + prefix.length));
+      if (!record(data)) continue;
+      if (kind === "record context") {
+        if (typeof data.app !== "string" || typeof data.tool !== "string" ||
+          (typeof data.path !== "string" && typeof data.collection !== "string")) continue;
+        selectedRecord = true;
+      } else if (typeof data.id !== "string" || !Array.isArray(data.stages)) continue;
+      text = text.slice(0, index);
+    } catch { /* The label was part of the user's own message. */ }
+  }
+  return { text, selectedRecord };
+}
+
 export interface ReceiptGroup {
+  conversation?: string;
+  startsSegment?: boolean;
   key: string;
   at: number;
   label: string;
@@ -204,6 +230,33 @@ export function sectionGroups(
     return { key: "section-" + s.id, at: s.at, label: s.label, detail, entries };
   });
 }
+// Keep one stable rail address for adjacent messages. An actual intervening
+// receipt (records, review or question) always starts a new reading segment.
+export function organizeReceipt(items: readonly ReceiptGroup[]) {
+  const groups: ReceiptGroup[] = [];
+  const anchors = new Map<string,string>();
+  const continuations = new Map<string,{previous?: string; next?: string}>();
+  const latest = new Map<string,string>();
+  for (const item of [...items].sort((a,b) => a.at - b.at)) {
+    const prior = groups.at(-1);
+    const thread = item.conversation;
+    if (thread && prior?.conversation === thread && !item.startsSegment) {
+      prior.entries.push(...item.entries);
+      anchors.set(item.key, prior.key);
+      continue;
+    }
+    groups.push({ ...item, entries: [...item.entries] });
+    anchors.set(item.key, item.key);
+    if (thread) {
+      const previous = latest.get(thread);
+      continuations.set(item.key, previous ? {previous} : {});
+      if (previous) continuations.get(previous)!.next = item.key;
+      latest.set(thread, item.key);
+    }
+  }
+  return { groups, anchors, continuations };
+}
+
 export function flattenGroups(groups: ReceiptGroup[]): Entry[] {
   return groups
     .slice()

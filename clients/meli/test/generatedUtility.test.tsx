@@ -1425,3 +1425,131 @@ it("restores an inactive attempt as its own retryable result stop and preserves 
     directory:{id,goal:"work",surface:"settings",group:"search-0"}});
   expect(post.requestId).not.toBe(id);
 });
+
+it("appends layout follow-ups to one segment and links only related segments across generated results", async () => {
+  const fields = ["name","category"];
+  const source: Scene = {version:1,kind:"collection",accent:"fern",fields,parts:[{type:"records",fields}]};
+  const result: Scene = {...source,parts:[{type:"summary",fields}]};
+  type Stop = {id:string; segmentId:string; threadId:string; instruction:string; previous:Scene;
+    result?:Scene; reply:string; eligible:boolean; superseded?:boolean; canceled?:boolean};
+  const rows:Stop[] = [], ordinary = vi.fn();
+  const request = vi.fn(async (path:string, _method?:string, body?:unknown) => {
+    if (path.includes("/session-layouts?")) return rows.map(row => ({...row}));
+    if (path.endsWith("/usage")) return {};
+    const wire = body as {directory:{id:string; follows?:string; continues?:string}; instruction:string;scene:Scene};
+    if (path.endsWith("/preview")) {
+      const {id, follows, continues} = wire.directory, prior = rows.find(row => row.id === (follows ?? continues));
+      if (prior && follows) prior.superseded = true;
+      const row: Stop = {id, segmentId:follows ? prior!.segmentId : id, threadId:prior?.threadId ?? id,
+        instruction:wire.instruction, previous:wire.scene, reply:"Assessment " + (rows.length + 1), eligible:true};
+      rows.push(row);
+      return {...row};
+    }
+    if (path.endsWith("/regenerate")) { rows.find(row=>row.id === wire.directory.id)!.result = result; return {scene:result}; }
+    if (path.endsWith("/cancel")) { rows.find(row=>row.id === wire.directory.id)!.canceled = true; return null; }
+    return {scene:source,default:source};
+  });
+  const ui = () => <GeneratedUtility scope="settings" schema={schema} items={items()} directoryGoal="work" request={request}
+    view={{...view,ask:ordinary}} pagination={{noun:"Settings",start:0,selectStart:vi.fn(),trail:{
+      authorityKey:"work",active:0,groups:[{id:"search-0",label:"All",start:0,open:vi.fn()}]}}} />;
+  const ask = (s:string) => act(async () => surface.ask!(s));
+  const open = (i:number) => act(() => surface.deck!.trail!.groups[i]!.open());
+  const action = (name:string) => surface.deck!.controls.find(a=>a.label===name)!;
+  const calls = (suffix:string) => request.mock.calls.filter(([path])=>path.endsWith(suffix));
+  const mounted = render(ui());
+  await waitFor(()=>expect(surface.feedbackActions!.some(a=>!a.disabled)).toBe(true));
+  await ask("regenerate this view");
+  const firstStop = surface.deck!.sourceKey, staleGenerate = action("Generate layout"), staleCancel = action("Cancel");
+  await ask("make it roomier");
+  expect(surface.deck!.sourceKey).toBe(firstStop);
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+  expect(surface.deck!.conversation!.messages).toEqual([
+    {speaker:"You",text:"regenerate this view"},{speaker:"Meli",text:"Assessment 1"},
+    {speaker:"You",text:"make it roomier"},{speaker:"Meli",text:"Assessment 2"},
+  ]);
+  expect(surface.deck!.conversation!.previous).toBeUndefined();
+  expect(surface.deck!.conversation!.next).toBeUndefined();
+  expect(calls("/preview")[1]![2]).toMatchObject({directory:{follows:rows[0]!.id,id:rows[1]!.id}});
+  await act(async () => {staleGenerate.invoke(); staleCancel.invoke();});
+  expect(calls("/regenerate")).toHaveLength(0);
+  expect(calls("/cancel")).toHaveLength(0);
+  await ask("Summarize my meeting");
+  expect(ordinary).toHaveBeenCalledWith("Summarize my meeting");
+  expect(rows).toHaveLength(2);
+  await act(async () => action("Generate layout").invoke());
+  expect(calls("/regenerate")[0]![2]).toMatchObject({directory:{id:rows[1]!.id}, instruction:"make it roomier"});
+  expect((calls("/regenerate")[0]![2] as {directory:object}).directory).not.toHaveProperty("follows");
+  expect(surface.deck!.trail!.groups).toHaveLength(3);
+  expect(surface.deck!.trail!.groups[2]!.label).toBe("Layout 2");
+  await ask("Use a grid");
+  expect(calls("/preview")[2]![2]).toMatchObject({directory:{continues:rows[1]!.id,id:rows[2]!.id}});
+  expect(surface.deck!.trail!.groups).toHaveLength(4);
+  expect(surface.deck!.sourceKey).not.toBe(firstStop);
+  act(()=>surface.deck!.conversation!.previous!());
+  expect(surface.deck!.sourceKey).toBe(firstStop);
+  expect(surface.deck!.controls).toEqual([]);
+  act(()=>surface.deck!.conversation!.next!());
+  expect(surface.deck!.conversation!.request).toBe("Use a grid");
+  await act(async ()=>action("Cancel").invoke());
+  await ask("give me another layout");
+  expect(surface.deck!.conversation!.previous).toBeUndefined();
+  expect(surface.deck!.conversation!.next).toBeUndefined();
+  expect(calls("/preview")[3]![2]).toMatchObject({directory:{id:rows[3]!.id}});
+  expect((calls("/preview")[3]![2] as {directory:object}).directory).not.toHaveProperty("follows");
+  expect((calls("/preview")[3]![2] as {directory:object}).directory).not.toHaveProperty("continues");
+  mounted.unmount(); render(ui());
+  await waitFor(()=>expect(surface.deck!.trail!.groups).toHaveLength(5));
+  open(1);
+  expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual(["regenerate this view","Assessment 1","make it roomier","Assessment 2"]);
+  expect(surface.deck!.controls).toEqual([]);
+  act(()=>surface.deck!.conversation!.next!());
+  expect(surface.deck!.notice).toBe("Canceled");
+  expect(surface.deck!.conversation!.previous).toBeDefined();
+  expect(surface.deck!.conversation!.next).toBeUndefined();
+  open(4);
+  expect(surface.deck!.conversation!.previous).toBeUndefined();
+  expect(surface.deck!.conversation!.next).toBeUndefined();
+  expect(calls("/regenerate")).toHaveLength(1);
+});
+
+it("restores the winning follow-up from another tab and leaves an unaccepted reply editable", async () => {
+  const fields = ["name","category"];
+  const scene: Scene = {version:1,kind:"collection",accent:"fern",fields,parts:[{type:"records",fields}]};
+  const base = {id:"original",segmentId:"original",threadId:"original",previous:scene,instruction:"Use a grid",reply:"Ready.",eligible:true};
+  const winner = {...base,id:"newest",instruction:"More space",reply:"Ready for more space."};
+  const finalReply = {...base,id:"another",instruction:"A list",reply:"Ready for a list."};
+  let conflict = false, advanced = false;
+  const request = vi.fn(async (path:string) => {
+    if (path.includes("/session-layouts?")) return advanced ? [{...base,superseded:true},{...winner,superseded:true},finalReply]
+      : conflict ? [{...base,superseded:true},winner] : [base];
+    if (path.endsWith("/preview")) {
+      conflict = true;
+      throw Object.assign(new Error("Newer reply"), {status:409});
+    }
+    if (path.endsWith("/regenerate")) {
+      advanced = true;
+      throw Object.assign(new Error("Superseded"), {status:409});
+    }
+    return {scene,default:scene};
+  });
+  const ordinary = vi.fn();
+  render(<GeneratedUtility scope="settings" schema={schema} items={items()} directoryGoal="work" request={request}
+    view={{...view,ask:ordinary}} pagination={{noun:"Settings",start:0,selectStart:vi.fn(),trail:{
+      authorityKey:"work",active:0,groups:[{id:"search-0",label:"All",start:0,open:vi.fn()}]}}} />);
+  await waitFor(()=>expect(surface.deck!.trail!.groups).toHaveLength(2));
+  act(()=>surface.deck!.trail!.groups[1]!.open());
+  const oldGenerate = surface.deck!.controls.find(a=>a.label==="Generate layout")!;
+  await act(async ()=>surface.ask!("Airier please"));
+  await waitFor(()=>expect(surface.deck!.conversation!.reply).toBe(winner.reply));
+  expect(surface.deck!.conversation!.messages?.map(m=>m.text)).toEqual([base.instruction,base.reply,winner.instruction,winner.reply]);
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+  expect(surface.command!.initialValue).toBe("Airier please");
+  expect(ordinary).not.toHaveBeenCalled();
+  await act(async ()=>oldGenerate.invoke());
+  expect(request.mock.calls.filter(([path])=>path.endsWith("/regenerate") || path.endsWith("/cancel"))).toEqual([]);
+  act(()=>surface.command!.cancel());
+  await act(async ()=>surface.deck!.controls.find(a=>a.label==="Generate layout")!.invoke());
+  await waitFor(()=>expect(surface.deck!.conversation?.reply).toBe(finalReply.reply));
+  expect(surface.deck!.progress).toBeUndefined();
+  expect(surface.deck!.trail!.groups).toHaveLength(2);
+});
