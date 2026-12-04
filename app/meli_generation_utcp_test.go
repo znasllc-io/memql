@@ -264,6 +264,7 @@ func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, message
 		"A middle dot separates any additional header metadata",
 		"Long header text ends in an ellipsis",
 		"layout options button first in the footer of generated views",
+		"Meli binds editor actions to the actual draft",
 		"actionPlacement applies only to content actions",
 		"Use only the field or record name for its title",
 		"“Set value · Required”",
