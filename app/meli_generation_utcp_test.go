@@ -125,6 +125,14 @@ func (p *meliLayoutTestProvider) ResolveFor(ctx context.Context, req airoute.Res
 }
 func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, messages []common.ChatMessage, schema common.StructuredSchema) (string, error) {
 	p.calls++
+	// Verify the exact assertion the remote agent consumes, on the context
+	// reaching inference. Merely attaching an HTTP actor cannot cross a pod.
+	authority, ok := auth.ForwardedAuthorityFromContext(ctx)
+	actor, err := auth.VerifyForwardedAuthority(authority, time.Now())
+	if !ok || err != nil || actor.UserId != p.owner || actor.Role != auth.RoleReader ||
+		authority.CredentialClass != auth.ForwardedClassUser || authority.AccountId != "my-account" {
+		p.t.Fatalf("remote agent could not verify the signed-in actor and account: %+v, %v", authority, err)
+	}
 	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(messages[1].Content, "room to breathe") || !strings.Contains(messages[1].Content, "Keep sections recognizable") || strings.Contains(messages[1].Content, p.owner) {
 		p.t.Fatal("request lost structured schema, original instruction, saved feedback, or included identity")
 	}
@@ -154,8 +162,11 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	mux := http.NewServeMux()
 	a.registerMeliRoutes(mux)
 	key := "/meli/scenes/" + strings.Repeat("a", 64)
-	ctx = verifier.AttachToContext(ctx, &verifier.VerifiedClaims{UserId: owner, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT})
-	ctx = auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: owner})
+	ctx = auth.ContextWithCallAccount(ctx, "my-account")
+	ctx = verifier.AttachToContext(ctx, &verifier.VerifiedClaims{
+		UserId: owner, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT,
+		ClaimsMap: map[string]any{"sub": owner, "role": "reader", "class": verifier.ClassUser},
+	})
 	post := func(path string, input any, status int) []byte {
 		t.Helper()
 		payload, err := json.Marshal(input)

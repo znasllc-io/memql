@@ -144,6 +144,15 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := auth.ContextWithAccess(r.Context(), ac)
+	// The UTCP node forwards the inference to the agent holding the owner's
+	// worker. Carry the caller admitted by contourIdentity over that hop,
+	// with the same role and call account. No worker credential is minted.
+	authority, err := auth.ForwardedAuthorityForUser(ac, claims.Class, "", claims.ExpiresAt, time.Now())
+	if err != nil {
+		meliGenerationProblem(w, 403, "Unable to resolve access to your Fleet.")
+		return
+	}
+	ctx = auth.ContextWithForwardedAuthority(ctx, authority.WithCallAccount(ctx))
 	cached, err := lookupContourGeneration(ctx, store.DB, owner, scope, shape, q.RequestID, digest)
 	if err != nil {
 		a.meliClaimProblem(w, r, err, time.Time{})
