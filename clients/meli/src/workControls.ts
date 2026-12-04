@@ -12,6 +12,7 @@ export function layoutWorkControls(
   c: CanvasRenderingContext2D,
   controls: WorkControls,
   width: number,
+  compact = false,
 ) {
   c.save();
   c.font = font;
@@ -21,14 +22,17 @@ export function layoutWorkControls(
   for (const action of controls.actions) {
     const w = Math.min(
       width,
-      Math.max(56, Math.ceil(c.measureText(action.label).width) + 30),
+      Math.max(
+        compact ? 44 : 56,
+        Math.ceil(c.measureText(action.label).width) + (compact ? 15 : 30),
+      ),
     );
     if (x && x + w > width) {
       x = 0;
       y += targetHeight + 2;
     }
     buttons.push({ action, x, y, w, h: targetHeight });
-    x += w + 8;
+    x += w + (compact ? 4 : 8);
   }
   c.restore();
   return { buttons, height: buttons.length ? y + targetHeight + 6 : 0 };

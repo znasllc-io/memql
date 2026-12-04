@@ -104,7 +104,16 @@ describe("browsing an authorized Meli catalog", () => {
     expect(catalog.view.actions?.map((a) => a.label)).toEqual(["Search"]);
     expect(catalog.input("next 3")).toBe(true);
     expect(catalog.input("previous")).toBe(true);
-    expect(step.mock.calls).toEqual([["next"], ["previous"]]);
+    expect(catalog.input("show more")).toBe(true);
+    expect(catalog.input("show 12 apps")).toBe(true);
+    expect(catalog.input("give me the next 10")).toBe(true);
+    expect(step.mock.calls).toEqual([
+      ["next", 3],
+      ["previous", undefined],
+      ["next", undefined],
+      ["show", 12],
+      ["next", 10],
+    ]);
     expect(open).not.toHaveBeenCalled();
     catalog.view.actions![0]!.invoke();
     expect(open).toHaveBeenCalledWith({ type: "apps", finding: true });
@@ -115,7 +124,7 @@ describe("browsing an authorized Meli catalog", () => {
     expect(c.render().directory?.ids).toEqual(["fleet"]);
     expect(c.place()).toMatchObject({
       search: "Fleet",
-      page: 0,
+      start: 0,
       receiptId: "origin",
     });
     expect(c.render().input("clear search")).toBe(true);

@@ -42,43 +42,73 @@ export function layoutChoices(
   entry: Entry,
   width: number,
   wrap: (c: CanvasRenderingContext2D, text: string, width: number) => string[],
+  frame?: { columns: number; concise?: boolean },
 ): ChoicesLayout {
   const choices = entry.choices!;
   const compact = choices.density === "compact";
   const grid = choices.layout === "grid";
   const wide = choices.spacing === "wide";
-  const gap = (compact ? 10 : 16) + (wide ? 12 : 0);
-  const outer = Math.max(
-    1,
-    Math.min(
-      width,
-      grid
-        ? Math.min(990, Math.max(1, choices.items.length) * (330 + gap) - gap)
-        : 620,
-    ),
-  );
-  const columns = grid
-    ? Math.min(
-        3,
-        choices.items.length || 1,
-        Math.max(1, Math.floor((outer + 16) / 244)),
-      )
-    : 1;
+  const gap =
+    (frame ? (compact ? 6 : 10) : compact ? 10 : 16) + (wide ? 12 : 0);
+  const outer = frame
+    ? width
+    : Math.max(
+        1,
+        Math.min(
+          width,
+          grid
+            ? Math.min(
+                990,
+                Math.max(1, choices.items.length) * (330 + gap) - gap,
+              )
+            : 620,
+        ),
+      );
+  const columns = frame
+    ? grid
+      ? frame.columns
+      : 1
+    : grid
+      ? Math.min(
+          3,
+          choices.items.length || 1,
+          Math.max(1, Math.floor((outer + 16) / 244)),
+        )
+      : 1;
   const cardW = (outer - (columns - 1) * gap) / columns;
-  const inset = grid ? (compact ? 13 : 17) : 12;
+  const inset = frame
+    ? cardW < 160
+      ? 8
+      : 12
+    : grid
+      ? compact
+        ? 13
+        : 17
+      : 12;
   const cards: PlacedChoice[] = [],
     captions: Caption[] = [];
   let y = 2;
+  function linesFor(value: string, available: number, maxLines: number) {
+    const lines = wrap(c, value, available);
+    if (!frame || lines.length <= maxLines) return lines;
+    if (maxLines === 0) return [];
+    const shown = lines.slice(0, maxLines);
+    let last = shown[maxLines - 1]!;
+    while (last && c.measureText(last + "…").width > available)
+      last = Array.from(last).slice(0, -1).join("");
+    shown[maxLines - 1] = last.trimEnd() + "…";
+    return shown;
+  }
   function caption(value: string, size: number, subtitle = false) {
     c.font = subtitle ? detailFont : captionFont(size);
-    const lines = wrap(c, value, Math.max(1, outer - 10));
+    const lines = linesFor(value, Math.max(1, outer - 10), 1);
     captions.push({ lines, y, size, subtitle });
-    y += lines.length * (size + 6) + 6;
+    y += lines.length * (size + 6) + (frame ? 1 : 6);
   }
   c.save();
   if (entry.title) caption(entry.title, 15);
   if (entry.detail) caption(entry.detail, 13, true);
-  if (entry.title || entry.detail) y += compact ? 4 : 10;
+  if (entry.title || entry.detail) y += frame ? 2 : compact ? 4 : 10;
   let run: PlacedChoice[] = [];
   function finishRow() {
     if (!run.length) return;
@@ -102,15 +132,19 @@ export function layoutChoices(
     }
     const available = Math.max(
       1,
-      cardW - 2 * inset - (item.action || item.selected !== undefined ? 36 : 0),
+      cardW -
+        2 * inset -
+        (item.action || item.selected !== undefined ? (frame ? 26 : 36) : 0),
     );
     c.font = titleFont;
-    const title = wrap(c, item.title, available);
+    const title = linesFor(item.title, available, frame?.concise ? 1 : 3);
     c.font = detailFont;
-    const detail = item.detail ? wrap(c, item.detail, available) : [];
-    const vpad = compact ? 10 : 14;
+    const detail = item.detail
+      ? linesFor(item.detail, available, frame?.concise ? 0 : 2)
+      : [];
+    const vpad = frame ? (compact ? 5 : 8) : compact ? 10 : 14;
     const height = Math.max(
-      46,
+      frame ? 44 : 46,
       2 * vpad +
         title.length * 21 +
         (detail.length ? 5 + detail.length * 18 : 0),
@@ -146,7 +180,11 @@ export function layoutChoices(
     captions,
     separators,
     width: outer,
-    height: y + 5,
+    height: frame
+      ? cards.length
+        ? cards[cards.length - 1]!.y + cards[cards.length - 1]!.h + 2
+        : y
+      : y + 5,
     grid,
     inset,
   };

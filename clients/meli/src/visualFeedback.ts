@@ -1,6 +1,6 @@
 import {
   checkedScene,
-  defaultUtilityPageSize,
+  sceneKey,
   maxUtilityPageSize,
   validPageSize,
   title,
@@ -46,34 +46,7 @@ const order = (parts: Part[], type: Part["type"]) => [
   ...parts.filter((p) => p.type !== type),
 ];
 export function sceneEquals(a: Scene, b: Scene) {
-  return (
-    JSON.stringify([
-      a.version,
-      a.kind,
-      a.fields,
-      a.accent,
-      a.parts?.map((p) => [p.type, p.fields]),
-      a.layout?.groupBy ?? "",
-      a.layout?.sectionGap ?? "normal",
-      a.layout?.rowDensity ?? "normal",
-      a.layout?.actionPlacement ?? "below",
-      a.layout?.rowDividers ?? "none",
-      a.layout?.pageSize ?? defaultUtilityPageSize,
-    ]) ===
-    JSON.stringify([
-      b.version,
-      b.kind,
-      b.fields,
-      b.accent,
-      b.parts?.map((p) => [p.type, p.fields]),
-      b.layout?.groupBy ?? "",
-      b.layout?.sectionGap ?? "normal",
-      b.layout?.rowDensity ?? "normal",
-      b.layout?.actionPlacement ?? "below",
-      b.layout?.rowDividers ?? "none",
-      b.layout?.pageSize ?? defaultUtilityPageSize,
-    ])
-  );
+  return sceneKey(a) === sceneKey(b);
 }
 export function choiceLayout(scene: Scene | null) {
   return scene?.parts?.find(
@@ -119,21 +92,16 @@ function alternative(
         ? { layout: { ...current.layout, rowDividers: "none" } }
         : {}),
     });
-    if (capabilities.controls || capabilities.pagination)
+    if (
+      !capabilities.deck &&
+      (capabilities.controls || capabilities.pagination)
+    )
       add({
         ...current,
         layout: {
           ...current.layout,
           actionPlacement:
             current.layout?.actionPlacement === "above" ? "below" : "above",
-        },
-      });
-    if (capabilities.pagination && model.rows.length > 3)
-      add({
-        ...current,
-        layout: {
-          ...current.layout,
-          pageSize: current.layout?.pageSize === 3 ? defaultUtilityPageSize : 3,
         },
       });
   }
@@ -176,6 +144,7 @@ function alternative(
   return variants[0];
 }
 export interface UtilityCapabilities {
+  deck?: boolean;
   pagination?: boolean;
   controls?: boolean;
 }
@@ -282,6 +251,11 @@ export function revise(
     if (choices) {
       const placement = actionPlacement(clause);
       if (placement) {
+        if (capabilities.deck && placement === "above")
+          return {
+            problem:
+              "Apps keeps the work controls below the choices. You can change the list, grid, or page size.",
+          };
         if (!capabilities.controls && !capabilities.pagination)
           return {
             problem: "There are no work controls to move in this view.",

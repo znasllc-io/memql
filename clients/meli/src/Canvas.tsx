@@ -34,6 +34,8 @@ import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from 
 import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeight } from "./workFeedback";
+import { layoutChoiceDeck, type ChoiceDeck } from "./choiceDeck";
+import type { DeckFrame } from "./graphics.js";
 import { drawChoices, layoutChoices, type WorkChoices, type ChoicesLayout } from "./workChoices";
 import {
   drawWorkPosition,
@@ -98,6 +100,7 @@ export interface CanvasView {
     reveal: (from: number, to: number, signal: AbortSignal) => Promise<void>;
   };
   receipt?: { anchor: string; passive?: boolean };
+  deck?: ChoiceDeck;
   actionMenu?: Action[];
   feedbackActions?: Action[];
   appearance?: { night: boolean; toggle: () => void };
@@ -133,6 +136,8 @@ type HitAction = Action & {
   identity?: string;
   description?: string;
   pressed?: boolean;
+  currentPage?: boolean;
+  movingChoice?: boolean;
   reveal?: () => void;
   hiddenTarget?: boolean;
   inertPointer?: boolean;
@@ -350,6 +355,10 @@ function CanvasSurface({
   const [depthFocused, setDepthFocused] = useState(false);
   const short = h < 620;
   const bodyEdge = short ? 62 : small ? 68 : 76;
+  // A landscape keyboard can leave less than a height of two ordinary rows.
+  // Share the heading line with the horizontal shelf before fitting any cards.
+  const inlineDeckShelf = !!view.deck && h < 355;
+  const shelfX = inlineDeckShelf ? margin + Math.min(300, Math.max(86, w * .33)) + 12 : margin;
   const overviewHeadingY = bodyEdge + (short ? 14 : small ? 18 : 25);
   const overviewSubtitleY = overviewHeadingY + (short ? 25 : small ? 32 : 43);
   const overviewActionGap = short ? 23 : small ? 29 : 35;
@@ -410,9 +419,9 @@ function CanvasSurface({
     const ctx = measureStrip.current ??= document.createElement("canvas").getContext("2d");
     if (!ctx) return null;
     ctx.font = "550 12px Inter, system-ui, sans-serif";
-    return stripLayout(w - 2 * margin, margin, stripY, actions, utilities,
+    return stripLayout(w - margin - shelfX, shelfX, stripY, actions, utilities,
       label => ctx.measureText(label).width, !!view.hiveToolbar);
-  }, [w, margin, stripY, view.actions, view.actionMenu, view.hiveToolbar, view.hiveHome, view.secondaryActions, hiveShell, actionsOpen]);
+  }, [w, margin, shelfX, stripY, view.actions, view.actionMenu, view.hiveToolbar, view.hiveHome, view.secondaryActions, hiveShell, actionsOpen]);
   const stripPosition = Math.min(stripOffset, strip?.limit ?? 0);
   function cellAt(point: Point) {
     return pickHiveAt(
@@ -500,6 +509,51 @@ function CanvasSurface({
         );
     return layouts;
   }, [view.entries, !!view.receipt, w, margin]);
+  const deckLayout = useRef<{
+    deck: ChoiceDeck;
+    signature: string;
+    value: ReturnType<typeof layoutChoiceDeck>;
+  } | null>(null);
+  const deckNavigation = useRef<{
+    middle: Rect;
+    active: number;
+    starts: number[];
+    select: (start: number) => void;
+  } | null>(null);
+  const reportedPages = useRef<{
+    key: string;
+    listener: ChoiceDeck["onPages"];
+  } | null>(null);
+  const [deckAnnouncement, setDeckAnnouncement] = useState("");
+  const deckDataset = useMemo(() => {
+    const deck = view.deck;
+    if (!deck) return undefined;
+    const { items, ...layout } = deck.choices;
+    return JSON.stringify([
+      view.key,
+      deck.noun,
+      deck.sourceKey,
+      deck.notice,
+      deck.limit,
+      deck.origin,
+      layout,
+      items.map((i) => [i.id, i.title, i.detail, i.group, i.selected]),
+    ]);
+  }, [view.deck, view.key]);
+  const deckRevision = useRef({
+    dataset: undefined as string | undefined,
+    revision: 0,
+  });
+  function insideDeck(x: number, y: number) {
+    const r = deckNavigation.current?.middle;
+    return !!r && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+  }
+  function jumpDeck(index: number) {
+    const nav = deckNavigation.current;
+    if (!nav) return;
+    const page = Math.max(0, Math.min(index, nav.starts.length - 1));
+    if (page !== nav.active) nav.select(nav.starts[page]!);
+  }
   const receiptIndex = useMemo(() => {
     if (!view.receipt) return null;
     const ctx = document.createElement("canvas").getContext("2d");
@@ -601,6 +655,7 @@ function CanvasSurface({
     setFeedbackHover(false);
     setFeedbackFocus(false);
     previousReceipt.current = null;
+    reportedPages.current = null;
     const saved = view.position?.receipt;
     setScroll(saved?.key === view.key ? saved.offset : 0);
     setIntroScroll(saved?.key === view.key ? saved.intro : 0);
@@ -795,7 +850,7 @@ function CanvasSurface({
     const hasNavigation = view.back || view.trail;
     const trailY = (short ? 84 : small ? 94 : 107) -
       (view.feedbackActions && !hasNavigation ? (short ? 32 : small ? 34 : 54) : 0);
-    const headerScroll = hiveShell ? 0 : introScroll;
+    const headerScroll = hiveShell || view.deck ? 0 : introScroll;
     c.save();
     c.beginPath();
     c.rect(0, bodyEdge, w, Math.max(1, h - bodyEdge));
@@ -833,7 +888,7 @@ function CanvasSurface({
         w - margin - trailX,
       );
     const headingWidth =
-      depthBox && railBesideHeading ? depthBox.x - margin - 24 : w - margin * 2;
+      inlineDeckShelf && strip ? shelfX - margin - 12 : depthBox && railBesideHeading ? depthBox.x - margin - 24 : w - margin * 2;
     let headingSize = short ? 24 : small ? 31 : 46;
     font(headingSize, 530);
     if (hiveShell && !view.wrapHeading) {
@@ -855,7 +910,7 @@ function CanvasSurface({
       ? overviewHeadingY
       : trailY + (short ? 32 : small ? 42 : 53);
     const subtitleY = (overviewHeading
-      ? overviewSubtitleY
+      ? overviewSubtitleY + (inlineDeckShelf ? 11 : 0)
       : trailY + (short ? 55 : small ? 75 : 96)) + extraHeadingHeight;
     headingLines.forEach((line, i) => {
       text(
@@ -876,7 +931,7 @@ function CanvasSurface({
         small ? 13 : 15,
         muted,
         450,
-        headingWidth,
+        inlineDeckShelf ? w - 2*margin : headingWidth,
       );
     if (depth && depthBox) {
       drawHiveDepth(c, depthBox, depth, depthPreview, depthFocused, {
@@ -909,8 +964,8 @@ function CanvasSurface({
     const titleBlockEnd = top;
     let actionsAt = { x: margin, y: top };
     if (strip) {
-      const drawing = view.hiveToolbar ? strip : {...strip, clip:{...strip.clip, y:top}};
-      if (!view.hiveToolbar) setBodyStripY(top - headerScroll);
+      const drawing = view.hiveToolbar ? strip : {...strip, clip:{...strip.clip, y:inlineDeckShelf ? bodyEdge : top}};
+      if (!view.hiveToolbar) setBodyStripY(drawing.clip.y - headerScroll);
       const menuAction = drawing.items.find(item => item.action.expanded !== undefined && item.action.label === "Actions");
       if (menuAction) actionsAt = {
         x:drawing.clip.x + menuAction.x - stripPosition, y:drawing.clip.y + drawing.clip.h - headerScroll,
@@ -926,7 +981,8 @@ function CanvasSurface({
         edge: night ? "#28252b" : "#e5e0d8",
       });
       c.restore();
-      top = drawing.clip.y + drawing.clip.h + overviewSectionGap;
+      top = inlineDeckShelf ? Math.max(drawing.clip.y + drawing.clip.h + 4,
+        view.subtitle ? overviewSubtitleY + 25 : 0) : drawing.clip.y + drawing.clip.h + overviewSectionGap;
     }
     c.restore();
     // Utility actions scroll with their heading so the next batch can use the
@@ -937,7 +993,7 @@ function CanvasSurface({
     chromeOffset = 0;
     chromeClip = 0;
     top -= headerScroll;
-    const bottom = h - (hasComposer ? 91 : 44);
+    const bottom = view.deck && short ? h - (hasComposer ? 67 : 12) : h - (hasComposer ? 91 : 44);
     const statusColors = [
       muted,
       blue,
@@ -988,7 +1044,7 @@ function CanvasSurface({
         },
       };
       if (end > start) hit(target, x, start, width, end - start);
-      else
+      else if (!view.deck)
         hits.push({
           ...target,
           inContent: true,
@@ -1002,23 +1058,18 @@ function CanvasSurface({
     function inlineControls(entry: Entry, i: number, y: number) {
       const layout = entry.controls && controlLayouts.get(entry.controls);
       if (!layout || !entry.controls) return 0;
+      return paintControls(layout, y, "controls/" + (entry.anchor ?? i), entry.controls.label);
+    }
+    function paintControls(layout:WorkControlsLayout, y:number, key:string, label = "Work controls") {
       drawWorkControls(c, layout, margin, y, top, bottom, {
-        fg,
-        muted,
-        panel,
-        line,
-        accent: fg,
-        onAccent: panel,
+        fg, muted, panel, line, accent: fg, onAccent: panel,
       });
-      const controlGroup = {
-        key: "controls/" + (entry.anchor ?? i),
-        label: entry.controls.label ?? "Work controls",
-      };
+      const controlGroup = {key, label};
       for (const button of layout.buttons) {
         documentHit(
           {
             ...button.action,
-            identity: controlGroup.key + "/" + button.action.label,
+            identity: controlGroup.key + "/" + (button.action.glyph ?? button.action.label),
             controlGroup,
           },
           margin + button.x,
@@ -1042,7 +1093,7 @@ function CanvasSurface({
     function feedbackFooter(y: number, width: number) {
       const actions = view.feedbackActions;
       if (!actions?.length) return 0;
-      const right = feedbackWidth ?? width;
+      const right = view.deck ? width : feedbackWidth ?? width;
       const areaBottom = Math.min(bottom, y + feedbackHeight);
       feedbackArea.current = {
         x: margin,
@@ -1128,13 +1179,176 @@ function CanvasSurface({
       }
       return layout.height;
     }
+    let deckFrame: DeckFrame | undefined;
+    deckNavigation.current = null;
+    if (!view.deck) {
+      deckLayout.current = null;
+      reportedPages.current = null;
+    }
+    if (deckDataset !== deckRevision.current.dataset) {
+      deckRevision.current = {
+        dataset: deckDataset,
+        revision: deckRevision.current.revision + 1,
+      };
+    }
     const entries = view.entries ?? [];
     let camera = { centerX: w / 2, centerY: (top + bottom) / 2, scale: 1 };
     let bounds: Plot | null = null;
     let workPage: WorkWindow | null = null;
     scrollHive.current = null;
     listBounds.current = null;
-    if (hasHive) {
+    if (view.deck) {
+      const deck = view.deck;
+      const box = {
+        x: margin,
+        y: top,
+        w: w - 2 * margin,
+        h: Math.max(0, bottom - top),
+      };
+      const count = view.feedbackActions?.length ?? 0;
+      const signature = [box.x, box.y, box.w, box.h, count].join("/");
+      if (
+        !deckLayout.current ||
+        deckLayout.current.deck !== deck ||
+        deckLayout.current.signature !== signature
+      )
+        deckLayout.current = {
+          deck,
+          signature,
+          value: layoutChoiceDeck(c, deck, box, wrapped, count),
+        };
+      const {
+        layout,
+        middle,
+        contentY,
+        starts,
+        active,
+        controls: footer,
+        controlsY,
+        feedbackY,
+        right,
+        markerX,
+        markerY,
+      } = deckLayout.current.value;
+      const pagesKey = JSON.stringify([
+        view.key,
+        deck.sourceKey,
+        deck.limit,
+        deck.origin,
+        starts,
+        active,
+      ]);
+      if (
+        pagesKey !== reportedPages.current?.key ||
+        deck.onPages !== reportedPages.current.listener
+      ) {
+        reportedPages.current = { key: pagesKey, listener: deck.onPages };
+        deck.onPages?.(starts, active);
+      }
+      setDeckAnnouncement(deckLayout.current.value.pageTitle);
+      introLimit.current = maxScroll.current = 0;
+      if (introScroll || scroll) moveDocument(0);
+      if (!menu && !actionsOpen) {
+        deckNavigation.current = {
+          middle: { ...middle, w: box.w },
+          starts,
+          active,
+          select: deck.selectStart,
+        };
+        if (!view.command && middle.h > 0)
+          deckFrame = {
+            revision: deckRevision.current.revision,
+            page: active,
+            box: middle,
+          };
+      }
+      c.save();
+      c.beginPath();
+      c.rect(box.x, box.y, box.w, box.h);
+      c.clip();
+      c.save();
+      c.beginPath();
+      c.rect(middle.x, middle.y, middle.w, middle.h);
+      c.clip();
+      drawChoices(
+        c,
+        layout,
+        middle.x,
+        contentY,
+        middle.y,
+        middle.y + middle.h,
+        {
+          fg,
+          muted,
+          panel,
+          line,
+          accent: blue,
+          tint: night ? "#292934" : "#edeef5",
+        },
+      );
+      for (const card of layout.cards) {
+        const item = card.item,
+          y = contentY + card.y;
+        const start = Math.max(middle.y, y),
+          end = Math.min(middle.y + middle.h, y + card.h);
+        if (item.action && end > start)
+          hit(
+            {
+              label: item.title,
+              invoke: item.action,
+              pressed: item.selected,
+              movingChoice: true,
+              description:
+                [item.group, item.detail].filter(Boolean).join(". ") ||
+                undefined,
+              identity: "deck-choice/" + item.id,
+            },
+            middle.x + card.x,
+            start,
+            card.w,
+            end - start,
+          );
+      }
+      c.restore();
+      paintControls(footer, controlsY, "deck-controls");
+      feedbackFooter(feedbackY, right);
+      if (deck.choices.items.length > 0 && middle.h > 0) {
+        const neighbors = middle.h >= 190 ? 2 : 1;
+        const step = Math.min(44, middle.h / (2 * neighbors + 1));
+        const width = Math.min(44, 2 * (margin + right - markerX));
+        const controlGroup = { key: "deck-pages", label: "Page navigation" };
+        for (let rel = -neighbors; rel <= neighbors; rel++) {
+          const page = active + rel;
+          if (page < 0 || page >= starts.length) continue;
+          const y = markerY + rel * step;
+          c.beginPath();
+          c.arc(markerX, y, rel === 0 ? 4.5 : 3.3, 0, 2 * Math.PI);
+          c.strokeStyle = muted;
+          c.fillStyle = fg;
+          c.lineWidth = 1.2;
+          rel === 0 ? c.fill() : c.stroke();
+          hit(
+            {
+              label:
+                (rel === 0 ? "Current group " : "Go to group ") +
+                (page + 1) +
+                " of " +
+                starts.length,
+              identity: "deck-page/" + page,
+              circle: true,
+              currentPage: rel === 0,
+              controlGroup,
+              invoke: () => jumpDeck(page),
+            },
+            markerX - width / 2,
+            y - step / 2,
+            width,
+            step,
+          );
+        }
+      }
+      c.restore();
+    } else if (hasHive) {
       const count = view.hiveList?.count ?? entries.length;
       const { list: listPane, model } = hivePanes(
         w,
@@ -1432,7 +1646,11 @@ function CanvasSurface({
       const height = Math.max(1, bottom - top),
         column = Math.min(w - margin * 2 - 36, 950),
         groups = receiptIndex.groups;
-      fitScroll(receiptIndex.height + (view.feedbackActions?.length ? feedbackHeight : 0), groups.at(-1)?.y);
+      fitScroll(
+        receiptIndex.height +
+          (view.feedbackActions?.length ? feedbackHeight : 0),
+        groups.at(-1)?.y,
+      );
       const old = previousReceipt.current;
       const changedView = !old || old.key !== view.key;
       const newAnchor =
@@ -1654,8 +1872,13 @@ function CanvasSurface({
           continue;
         }
         if (e.periodGrid) {
-          yy += drawPeriodGrid(c, e.periodGrid, { x: margin, y: yy, w: column, top, bottom },
-            { fg, muted, line, panel, accent }, (a,x,y,w,h) => hit(a,x,y,w,h));
+          yy += drawPeriodGrid(
+            c,
+            e.periodGrid,
+            { x: margin, y: yy, w: column, top, bottom },
+            { fg, muted, line, panel, accent },
+            (a, x, y, w, h) => hit(a, x, y, w, h),
+          );
           continue;
         }
         if (e.calendar) {
@@ -1921,6 +2144,7 @@ function CanvasSurface({
     engine.current.draw(
       {
         productMark,
+        deck:deckFrame,
         agentX: (small ? 54 : 72) + c.measureText(productName).width + 35,
         activity: view.activity ?? 0,
         key: view.key,
@@ -1933,7 +2157,7 @@ function CanvasSurface({
         night,
         terrain: bounds ? terrain : [],
         hive: comb,
-        orbit: !entries.length && !hiveShell,
+        orbit: !entries.length && !hiveShell && !view.deck,
       },
       buffer,
     );
@@ -1964,7 +2188,7 @@ function CanvasSurface({
     );
     showControls(hits);
   }, [
-    view,
+    view, deckDataset,
     strip,
     stripPosition,
     choiceLayouts, controlLayouts, feedbackWidth, feedbackVisible, touchMode,
@@ -2005,11 +2229,13 @@ function CanvasSurface({
       const unit =
         e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
       const delta = e.deltaY * unit;
-      if (scrollHive.current) {
+      const deck = deckNavigation.current;
+      if (deck && !insideDeck(e.clientX,e.clientY)) return;
+      if (scrollHive.current || deck) {
         const onMarker = (e.target as Element).closest(
           'input[aria-orientation="vertical"]',
         );
-        if (!onMarker && !overWorkList(e.clientX, e.clientY)) return;
+        if (!deck && !onMarker && !overWorkList(e.clientX, e.clientY)) return;
         if (!delta) return;
         const now = performance.now();
         const gesture = listWheel.current;
@@ -2023,7 +2249,8 @@ function CanvasSurface({
         gesture.at = now;
         gesture.distance += delta;
         if (!gesture.turned && Math.abs(gesture.distance) >= 24) {
-          scrollHive.current(delta);
+          if (deck) jumpDeck(deck.active + Math.sign(delta));
+          else scrollHive.current?.(delta);
           gesture.turned = true;
         }
       } else moveDocument(scrollPosition.current + delta);
@@ -2044,6 +2271,22 @@ function CanvasSurface({
           target.closest("input, textarea, select, .device-error, .hive-action-strip[data-fixed-hive], .hive-view-switch"))
       )
         return;
+      const nav = deckNavigation.current;
+      if (nav) {
+        const index = {
+          Home: 0,
+          End: nav.starts.length - 1,
+          ArrowUp: nav.active - 1,
+          PageUp: nav.active - 1,
+          ArrowDown: nav.active + 1,
+          PageDown: nav.active + 1,
+        }[e.key];
+        if (index !== undefined) {
+          e.preventDefault();
+          jumpDeck(index);
+        }
+        return;
+      }
       if (!scrollHive.current && (e.key === "Home" || e.key === "End")) {
         e.preventDefault();
         moveDocument(e.key === "Home" ? 0 : Infinity);
@@ -2080,7 +2323,7 @@ function CanvasSurface({
       data-feedback-disclosure={a.identity === "show-feedback" || undefined}
       tabIndex={a.identity === "show-feedback" ? -1 : undefined}
       aria-label={a.label}
-      aria-current={a.currentStep ? "step" : undefined}
+      aria-current={a.currentPage ? "page" : a.currentStep ? "step" : undefined}
       aria-description={a.description}
       aria-pressed={a.pressed}
       aria-expanded={a.expanded}
@@ -2109,6 +2352,7 @@ function CanvasSurface({
         if (a.hiveGroup) clearHiveHighlight();
       }}
       onClick={(e) => {
+        if (e.detail > 0 && a.movingChoice && engine.current?.isDeckTurning?.()) return;
         if (e.detail === 0 || !drag.current) a.invoke();
         drag.current = false;
       }}
@@ -2205,7 +2449,7 @@ function CanvasSurface({
           e.currentTarget.setPointerCapture(e.pointerId);
           drag.current = true;
         }
-        if (!scrollHive.current) moveDocument(start.origin + dy);
+        if (!scrollHive.current && !deckNavigation.current) moveDocument(start.origin + dy);
       }}
       onPointerUp={(e) => {
         const start = swipe.current;
@@ -2215,7 +2459,11 @@ function CanvasSurface({
             !(e.target as Element).closest("[data-feedback-disclosure]") &&
             Math.hypot(e.clientX - start.x, dy) <= 8 && inFeedbackArea(e.clientX, e.clientY))
           setTouchFeedback(true);
-        if (drag.current && Math.abs(dy) > 25) scrollHive.current?.(dy);
+        if (drag.current && Math.abs(dy) > 25) {
+          if (deckNavigation.current && insideDeck(start.x,start.y))
+            jumpDeck(deckNavigation.current.active+Math.sign(dy));
+          else scrollHive.current?.(dy);
+        }
         swipe.current = null;
       }}
       onPointerCancel={() => {
@@ -2295,7 +2543,7 @@ function CanvasSurface({
       {!failure && (
         <>
           <div className="sr" role="status" aria-live="polite">
-            {view.heading}. {view.subtitle}. {view.message}
+            {view.heading}. {view.subtitle}. {view.deck && deckAnnouncement}. {view.message}
           </div>
           <div className="sr">
             <h1>{view.heading}</h1>

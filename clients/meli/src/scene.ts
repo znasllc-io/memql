@@ -89,7 +89,6 @@ const partTypes = [
   "status",
 ] as const;
 export type Part = { type: (typeof partTypes)[number]; fields: string[] };
-export const defaultUtilityPageSize = 6;
 export const maxUtilityPageSize = 24;
 export function validPageSize(value: unknown): value is number {
   return (
@@ -282,16 +281,31 @@ export function contentOf(value: unknown, schema: Data = {}): Content {
     proposed: env.scene,
   };
 }
+// Defaults and an omitted legacy property describe the same visual choice.
+export function sceneKey(scene: Scene) {
+  return JSON.stringify([
+    scene.version,
+    scene.kind,
+    scene.fields,
+    scene.accent,
+    scene.parts?.map((part) => [part.type, part.fields]),
+    scene.layout?.groupBy ?? "",
+    scene.layout?.sectionGap ?? "normal",
+    scene.layout?.rowDensity ?? "normal",
+    scene.layout?.actionPlacement ?? "below",
+    scene.layout?.rowDividers ?? "none",
+    scene.layout?.pageSize ?? null,
+  ]);
+}
 export function compose(
   content: Content,
   rejected: Scene[] = [],
   proposal?: unknown,
 ): Scene | null {
   const { fields, types, many } = content;
-  const fingerprint = (s: Scene) => JSON.stringify(canonical(s));
-  const denied = new Set(rejected.map(fingerprint));
+  const denied = new Set(rejected.map(sceneKey));
   const preferred = checkedScene(proposal, fields);
-  if (preferred && !denied.has(fingerprint(preferred))) return preferred;
+  if (preferred && !denied.has(sceneKey(preferred))) return preferred;
   const rank = (k: string) =>
     /^(title|name|label|displayName|subject|statement)$/i.test(k)
       ? 0
@@ -333,7 +347,7 @@ export function compose(
       parts,
       ...(diagram ? { layout: { sectionGap: "normal" as const } } : {}),
     };
-    if (!denied.has(fingerprint(candidate))) return candidate;
+    if (!denied.has(sceneKey(candidate))) return candidate;
   }
   return null;
 }

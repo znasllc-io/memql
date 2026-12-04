@@ -10,7 +10,7 @@ import {
 } from "./relationships";
 import {
   compose,
-  defaultUtilityPageSize,
+  maxUtilityPageSize,
   contentOf,
   rowLabel,
   summary,
@@ -21,6 +21,9 @@ import {
 } from "./scene";
 import { useGeneratedScene } from "./useGeneratedScene";
 import { choiceLayout } from "./visualFeedback";
+import type { AppPageStep, PageRequest } from "./catalog";
+import type { WorkChoices } from "./workChoices";
+import type { ChoiceDeck } from "./choiceDeck";
 
 export interface UtilityItem {
   id: string;
@@ -33,13 +36,12 @@ export interface UtilityBatch {
   anchor: string;
   ids: string[];
 }
-export interface UtilityPagination {
-  page: number;
-  selectPage: (page: number) => void;
+export interface UtilityPagination extends PageRequest {
+  start: number;
+  sourceKey?: string;
+  selectStart: (start: number, request?: PageRequest) => void;
   noun: string;
-  register?: (
-    step: ((direction: "next" | "previous") => boolean) | null,
-  ) => void;
+  register?: (step: AppPageStep | null) => void;
 }
 export interface UtilityControls {
   save?: Action;
@@ -84,8 +86,6 @@ function initialChoices(
       ...scene.layout,
       rowDividers: "none",
       ...(hasControls || paged ? { actionPlacement: "below" as const } : {}),
-      // A page of short names fits more choices than a page of explanations.
-      ...(paged ? { pageSize: stack ? 4 : defaultUtilityPageSize } : {}),
       ...(group && groupRows(model.rows, group).length > 1
         ? { groupBy: group }
         : {}),
@@ -130,11 +130,19 @@ export function GeneratedUtility({
     model.proposed = initialChoices(model, paged, hasControls);
     return { model, ids, rows };
   }, [live, schema, paged, hasControls]);
-  const visual = useGeneratedScene(request, "utility/" + scope, schema, model, {
-    choices: true,
-    enabled: live.size > 0,
-    capabilities: { pagination: !!pagination, controls: !!controls },
-  });
+  const viewScope = "utility/" + scope;
+  const visual = useGeneratedScene(
+    request,
+    paged ? viewScope + "/deck" : viewScope,
+    schema,
+    model,
+    {
+      choices: true,
+      enabled: live.size > 0,
+      capabilities: { pagination: paged, deck: paged, controls: hasControls },
+      previousDeckScope: paged ? viewScope : undefined,
+    },
+  );
   const scene = visual.spec;
   const part = scene?.parts?.find(
     (p) => p.type === "records" || p.type === "summary",
@@ -163,75 +171,117 @@ export function GeneratedUtility({
     graph && focus?.scope === scope && graph.field === focus.field
       ? graph.branches.find((b) => b.label === focus.value)
       : undefined;
+  const [exploreScope, setExploreScope] = useState<string | null>(null);
+  const explore = paged && !!graph?.field && exploreScope === scope;
+  const sourceKey = JSON.stringify([
+    scope,
+    pagination?.sourceKey ?? "",
+    explore,
+    branch?.label ?? "",
+  ]);
   const chosen = branch ? new Set(branch.records) : undefined;
   const filteredIds = useMemo(
     () => [...live.keys()].filter((id) => !chosen || chosen.has(rows.get(id)!)),
     [live, chosen, rows],
   );
-  const size = scene?.layout?.pageSize ?? defaultUtilityPageSize;
-  const lastPage = Math.max(0, Math.ceil(filteredIds.length / size) - 1);
-  const page = Math.max(0, Math.min(pagination?.page ?? 0, lastPage));
-  const selectPage = pagination?.selectPage;
-  const previousPage = useRef<
-    { scope: string; size: number; page: number } | undefined
-  >(undefined);
-  useEffect(() => {
-    // A saved preference may arrive after the first paint. Only compare two
-    // resolved layouts. Keep a selected, previously visible option reachable
-    // when regeneration puts it into a later receipt batch.
-    if (!visual.ready || !selectPage) {
-      previousPage.current = undefined;
-      return;
-    }
-    const prior = previousPage.current;
-    previousPage.current = { scope, size, page };
-    if (!prior || prior.scope !== scope || prior.size === size) return;
-    const selected = filteredIds.findIndex((id) => live.get(id)?.selected);
-    const target =
-      selected >= 0 && selected < (prior.page + 1) * prior.size
-        ? selected
-        : prior.page * prior.size;
-    if (target >= (page + 1) * size)
-      selectPage(Math.min(lastPage, Math.floor(target / size)));
-  }, [
-    scope,
-    size,
-    page,
-    lastPage,
-    filteredIds,
-    live,
-    selectPage,
-    visual.ready,
-  ]);
-  const step = useCallback(
-    (direction: "next" | "previous") => {
-      const index = page + (direction === "next" ? 1 : -1);
-      if (!selectPage || index < 0 || index > lastPage) return false;
-      selectPage(index);
+  type Measured = {
+    source: string;
+    size?: number;
+    starts: number[];
+    active: number;
+  };
+  const pages = useRef<Measured | undefined>(undefined);
+  const beforeResize = useRef<Measured | undefined>(undefined);
+  const savedSize = scene?.layout?.pageSize;
+  const onPages = useCallback(
+    (starts: number[], active: number) => {
+      const previous = pages.current;
+      if (previous?.source === sourceKey && previous.size !== savedSize)
+        beforeResize.current = previous;
+      pages.current = { source: sourceKey, size: savedSize, starts, active };
+    },
+    [sourceKey, savedSize],
+  );
+  const renderedChoices = useRef<WorkChoices | undefined>(undefined);
+  const step: AppPageStep = useCallback(
+    (direction, count) => {
+      if (!pagination) return false;
+      const measured = pages.current;
+      if (measured?.source !== sourceKey) return false;
+      const { starts, active } = measured;
+      const from = starts[active];
+      if (from === undefined) return false;
+      const limit =
+        count === undefined
+          ? undefined
+          : Math.min(maxUtilityPageSize, Math.max(1, Math.floor(count)));
+      if (direction === "show") {
+        if (!limit) return false;
+        pagination.selectStart(from, { limit, origin: from });
+        return true;
+      }
+      const next = starts[active + (direction === "next" ? 1 : -1)];
+      if (next === undefined) return false;
+      if (
+        limit === undefined ||
+        limit === (pagination.limit ?? scene?.layout?.pageSize)
+      ) {
+        pagination.selectStart(next);
+      } else if (direction === "next") {
+        // The last visible item stays behind the new boundary even when the
+        // requested count no longer divides the page the user just saw.
+        pagination.selectStart(next, { limit, origin: next });
+      } else {
+        pagination.selectStart(from - 1, { limit, origin: from });
+      }
       return true;
     },
-    [selectPage, page, lastPage],
+    [pagination, sourceKey, scene?.layout?.pageSize],
   );
   const register = pagination?.register;
   useEffect(() => {
     register?.(step);
     return () => register?.(null);
   }, [register, step]);
+  const resolvedLimit = useRef<
+    { scope: string; size: number | undefined } | undefined
+  >(undefined);
+  const selectStart = pagination?.selectStart;
+  useEffect(() => {
+    if (!visual.ready || !selectStart) {
+      resolvedLimit.current = undefined;
+      return;
+    }
+    const prior = resolvedLimit.current;
+    const size = scene?.layout?.pageSize;
+    resolvedLimit.current = { scope, size };
+    if (prior?.scope !== scope || prior.size === size) return;
+    // Canvas can deliver the new fit before this effect runs. Use the old
+    // display bounds when deciding whether the selected card should stay here.
+    const measured =
+      pages.current?.size === prior.size ? pages.current : beforeResize.current;
+    const previous = measured?.source === sourceKey ? measured : undefined;
+    const from = previous?.starts[previous.active] ?? pagination?.start ?? 0;
+    const end =
+      previous?.starts[previous.active + 1] ??
+      renderedChoices.current?.items.length ??
+      0;
+    const selected =
+      renderedChoices.current?.items.findIndex((item) => item.selected) ?? -1;
+    const anchor =
+      previous && selected >= from && selected < end ? selected : from;
+    selectStart(anchor, {});
+  }, [
+    visual.ready,
+    scope,
+    scene?.layout?.pageSize,
+    selectStart,
+    sourceKey,
+    pagination?.start,
+  ]);
   const currentControls = useRef(controls);
   currentControls.current = controls;
   const actions: Action[] = [];
-  if (pagination) {
-    if (page > 0)
-      actions.push({
-        label: "Previous " + size,
-        invoke: () => step("previous"),
-      });
-    if (page < lastPage)
-      actions.push({
-        label: "Next " + Math.min(size, filteredIds.length - (page + 1) * size),
-        invoke: () => step("next"),
-      });
-  }
   for (const key of ["clearFilter", "save", "cancel"] as const) {
     const control = controls?.[key];
     if (control)
@@ -249,70 +299,70 @@ export function GeneratedUtility({
     : undefined;
   const above = scene?.layout?.actionPlacement === "above";
   const entries: Entry[] = [];
-  const choices = (
-    batchIds: Iterable<string>,
-    heading: string,
-    anchor?: string,
-  ) => {
+  const buildChoices = (batchIds: Iterable<string>): WorkChoices => {
     const records: Data[] = [];
     for (const id of batchIds) {
       const row = rows.get(id);
       if (row && (!chosen || chosen.has(row))) records.push(row);
     }
-    if (!records.length) return;
     const ordered = grouped
       ? groupRows(records, grouped).flatMap((g) =>
           g.records.map((row) => ({ row, label: g.label })),
         )
       : records.map((row) => ({ row, label: "" }));
+    return {
+      layout: choiceLayout(scene),
+      dividers: scene?.layout?.rowDividers ?? "none",
+      spacing: scene?.layout?.sectionGap ?? "normal",
+      density:
+        scene?.layout?.rowDensity === "compact" ? "compact" : "comfortable",
+      items: ordered.map(({ row, label }) => {
+        const id = ids.get(row)!,
+          item = live.get(id)!;
+        const name = rowLabel(row, [
+          "name",
+          "title",
+          "label",
+          "displayName",
+          ...fields,
+        ]);
+        const detail = fields
+          .filter(
+            (k) =>
+              row[k] != null &&
+              k !== grouped &&
+              !constantCategories.has(k) &&
+              summary(row[k]) !== name,
+          )
+          .map((k) =>
+            ["description", "detail"].includes(k)
+              ? summary(row[k])
+              : title(k) + " · " + summary(row[k]),
+          )
+          .filter(Boolean)
+          .join("     ");
+        return {
+          id,
+          title: name,
+          detail: detail || undefined,
+          group: label || undefined,
+          ...(item.selected !== undefined ? { selected: item.selected } : {}),
+          ...(item.open
+            ? { action: () => latest.current.get(id)?.open?.() }
+            : {}),
+        };
+      }),
+    };
+  };
+  const choices = (ids: Iterable<string>, heading: string, anchor?: string) => {
+    const options = buildChoices(ids);
+    if (!options.items.length) return;
     entries.push({
       title: heading,
       anchor,
       gapBefore:
         entries.length && scene?.layout?.sectionGap === "wide" ? 36 : undefined,
-      choices: {
-        layout: choiceLayout(scene),
-        dividers: scene?.layout?.rowDividers ?? "none",
-        spacing: scene?.layout?.sectionGap ?? "normal",
-        density:
-          scene?.layout?.rowDensity === "compact" ? "compact" : "comfortable",
-        items: ordered.map(({ row, label }) => {
-          const id = ids.get(row)!,
-            item = live.get(id)!;
-          const name = rowLabel(row, [
-            "name",
-            "title",
-            "label",
-            "displayName",
-            ...fields,
-          ]);
-          const detail = fields
-            .filter(
-              (k) =>
-                row[k] != null &&
-                k !== grouped &&
-                !constantCategories.has(k) &&
-                summary(row[k]) !== name,
-            )
-            .map((k) =>
-              ["description", "detail"].includes(k)
-                ? summary(row[k])
-                : title(k) + " · " + summary(row[k]),
-            )
-            .filter(Boolean)
-            .join("     ");
-          return {
-            id,
-            title: name,
-            detail: detail || undefined,
-            group: label || undefined,
-            ...(item.selected !== undefined ? { selected: item.selected } : {}),
-            ...(item.open
-              ? { action: () => latest.current.get(id)?.open?.() }
-              : {}),
-          };
-        }),
-      },
+      choices: options,
     });
   };
   const diagram = graph?.field
@@ -334,31 +384,61 @@ export function GeneratedUtility({
     entries.push({ title: "All choices", action: () => setFocus(null) });
   const diagramFirst = scene?.parts?.[0]?.type === "diagram";
   if (diagram && diagramFirst) entries.push(diagram);
-  const pages = pagination
-    ? Array.from({ length: filteredIds.length ? page + 1 : 0 }, (_, i) => {
-        const start = i * size;
-        const end = Math.min(start + size, filteredIds.length);
-        return {
-          title:
-            title(pagination.noun) +
-            " " +
-            (start + 1) +
-            "–" +
-            end +
-            " of " +
-            filteredIds.length,
-          anchor: "batch-" + i,
-          ids: filteredIds.slice(start, end),
-        };
-      })
-    : batches;
-  if (pages?.length) {
+  const deckChoices = pagination ? buildChoices(filteredIds) : undefined;
+  if (pagination && deckChoices && graph?.field) {
+    if (explore) {
+      deckChoices.items = graph.branches.map((b) => ({
+        id: "group:" + b.label,
+        title: b.label,
+        detail: b.records.length + " choices",
+        action: () => {
+          setFocus({ scope, field: graph.field!, value: b.label });
+          setExploreScope(null);
+          pagination.selectStart(0, { limit: pagination.limit });
+        },
+      }));
+      actions.unshift({
+        label: "All choices",
+        invoke: () => {
+          setFocus(null);
+          setExploreScope(null);
+          pagination.selectStart(0, { limit: pagination.limit });
+        },
+      });
+    } else {
+      actions.unshift({
+        label: branch ? "All choices" : "Explore groups",
+        invoke: () => {
+          if (branch) setFocus(null);
+          else setExploreScope(scope);
+          pagination.selectStart(0, { limit: pagination.limit });
+        },
+      });
+    }
+  }
+  renderedChoices.current = deckChoices;
+  const deck: ChoiceDeck | undefined =
+    pagination && deckChoices
+      ? {
+          noun: explore ? "Groups" : pagination.noun,
+          choices: deckChoices,
+          controls: actions,
+          start: pagination.start,
+          origin: pagination.origin,
+          limit: pagination.limit ?? scene?.layout?.pageSize,
+          sourceKey,
+          selectStart: pagination.selectStart,
+          onPages,
+          notice: visual.guidance || undefined,
+        }
+      : undefined;
+  if (!deck && batches?.length) {
     let hasChoices = false;
-    for (const [i, batch] of pages.entries()) {
+    for (const [i, batch] of batches.entries()) {
       const start = entries.length;
       choices(batch.ids, batch.title, batch.anchor);
       if (entries.length === start) continue;
-      if (above && actionRow && i === pages.length - 1) {
+      if (above && actionRow && i === batches.length - 1) {
         // Anchor the heading above the controls so a jump to this receipt group
         // scrolls both its actions and its first choices into view.
         const content = entries[start]!;
@@ -374,13 +454,13 @@ export function GeneratedUtility({
       if (hasChoices) entries.splice(start, 0, { title: "", kind: "divider" });
       hasChoices = true;
     }
-  } else {
+  } else if (!deck) {
     if (above && actionRow) entries.push(actionRow);
-    if (!pages) choices(live.keys(), "");
+    if (!batches) choices(live.keys(), "");
   }
-  if (diagram && !diagramFirst) entries.push(diagram);
-  if (!above && actionRow) entries.push(actionRow);
-  if (visual.guidance)
+  if (!deck && diagram && !diagramFirst) entries.push(diagram);
+  if (!deck && !above && actionRow) entries.push(actionRow);
+  if (!deck && visual.guidance)
     entries.unshift({ title: visual.guidance, kind: "section" });
   const command = visual.command ?? view.command;
   return (
@@ -389,10 +469,9 @@ export function GeneratedUtility({
         ...view,
         headingLayout: "overview",
         key: receiptId ? "utility/" + scope + "/" + receiptId : view.key,
-        ...(pagination && pages?.length
-          ? { receipt: { anchor: "batch-" + page } }
-          : {}),
-        entries: [...(view.entries ?? []), ...entries],
+        ...(deck
+          ? { deck, receipt: undefined, entries: [] }
+          : { entries: [...(view.entries ?? []), ...entries] }),
         feedbackActions: visual.actions.map((a) => ({
           ...a,
           disabled: a.disabled || !!view.command,

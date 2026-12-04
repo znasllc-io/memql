@@ -1,3 +1,4 @@
+import { deckDuration, sameDeck } from "./deckMotion.js";
 import { markCompositor, sporadicMark } from "./markMotion.js";
 import { hiveSurface } from "./hiveSurface.js";
 import { hiveElevation, layoutHive } from "./hiveGeometry.js";
@@ -57,13 +58,21 @@ ink+=(noise(floor(s*1.7))-.5)*mix(.014,.018,night);
 color=vec4(ink,1.);}`,
   );
   const blit = program(quadVS, markCompositor);
-  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift"]);
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const compositor = uniforms(blit, ["canvasSize", "markBox", "markLift", "oldPage", "deckBox", "deckPhase", "deckDirection"]);
+  function atlas() {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+  let tex = atlas(), oldTex = null, paintedDeck, turnAt = 0, direction = 0;
+  function finishTurn() {
+    if (oldTex) gl.deleteTexture(oldTex);
+    oldTex = null;
+  }
   function uniforms(p, names) {
     return Object.fromEntries(
       names.map((n) => [n, gl.getUniformLocation(p, n)]),
@@ -229,8 +238,20 @@ void main(){
       mark?.size ?? 0,
     );
     gl.uniform1f(compositor.markLift, state.activity ? 0 : markLift);
-    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.activeTexture(gl.TEXTURE0);
     if (changed && glyphs) {
+      const deck = state.deck;
+      if (!reduced.matches && sameDeck(paintedDeck, deck) && paintedDeck.page !== deck.page) {
+        // During a turn only, keep the last uploaded sheet on the GPU.
+        // A quick second turn can reuse the oldest texture for the new page.
+        const nextTex = oldTex ?? atlas();
+        oldTex = tex;
+        tex = nextTex;
+        turnAt = now;
+        direction = Math.sign(deck.page - paintedDeck.page);
+      } else if (!sameDeck(paintedDeck, deck)) finishTurn();
+      paintedDeck = deck;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(
         gl.TEXTURE_2D,
@@ -242,6 +263,20 @@ void main(){
       );
       changed = false;
     }
+    let phase = -1;
+    if (oldTex && !reduced.matches && now - turnAt < deckDuration) {
+      phase = Math.min(1, Math.max(0, (now - turnAt) / deckDuration));
+      const box = state.deck.box;
+      gl.uniform4f(compositor.deckBox, box.x, box.y, box.w, box.h);
+      transition = true;
+    } else finishTurn();
+    gl.uniform1f(compositor.deckPhase, phase);
+    gl.uniform1f(compositor.deckDirection, direction);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, oldTex ?? tex);
+    gl.uniform1i(compositor.oldPage, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (transition || (state.activity === 1 && !reduced.matches))
       frame = requestAnimationFrame(paint);
@@ -249,10 +284,20 @@ void main(){
   function repaint() {
     if (!frame) frame = requestAnimationFrame(paint);
   }
-  document.addEventListener("visibilitychange", repaint);
+  function visibilityChanged() {
+    if (document.hidden) {
+      paintedDeck = undefined;
+      finishTurn();
+    } else repaint();
+  }
+  document.addEventListener("visibilitychange", visibilityChanged);
   reduced.addEventListener("change", repaint);
   return {
     maxSurfaceSize,
+    isDeckTurning() {
+      if (!state?.deck || reduced.matches || !sameDeck(paintedDeck, state.deck)) return false;
+      return paintedDeck.page !== state.deck.page || (!!oldTex && performance.now() - turnAt < deckDuration);
+    },
     highlightHive(groupIndex) {
       if (highlighted === groupIndex) return;
       highlighted = groupIndex;
@@ -264,6 +309,10 @@ void main(){
       repaint();
     },
     draw(next, glyphCanvas) {
+      if (state && (next.width !== state.width || next.height !== state.height || next.night !== state.night)) {
+        paintedDeck = undefined;
+        finishTurn();
+      }
       if (next.activity !== state?.activity) agentStarted = performance.now();
       state = next;
       glyphs = glyphCanvas;
@@ -286,10 +335,11 @@ void main(){
     dispose() {
       stopMark();
       cancelAnimationFrame(frame);
-      document.removeEventListener("visibilitychange", repaint);
+      document.removeEventListener("visibilitychange", visibilityChanged);
       reduced.removeEventListener("change", repaint);
       for (const p of [bg, blit, agentMark]) gl.deleteProgram(p);
       surface.dispose();
+      finishTurn();
       gl.deleteTexture(tex);
     },
   };

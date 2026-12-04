@@ -110,7 +110,7 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
     <AppPicker
       apps={available}
       tools={[]}
-      directory={{ ids, page: 0, selectPage: vi.fn() }}
+      directory={{ ids, start: 0, sourceKey: "", selectStart: vi.fn() }}
       register={vi.fn()}
       view={base}
       request={request}

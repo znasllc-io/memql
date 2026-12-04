@@ -72,7 +72,10 @@ describe("Meli canvas scrolling", () => {
     vi.stubGlobal("Path2D", class {});
     const noop = () => {};
     const ctx = new Proxy(
-      { measureText: (s: string) => ({ width: s.length * 8 }) },
+      {
+        measureText: (s: string) => ({ width: s.length * 8 }),
+        createLinearGradient: () => ({ addColorStop: noop }),
+      },
       { get: (target, key) => Reflect.get(target, key) ?? noop },
     );
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
@@ -310,7 +313,7 @@ describe("Meli canvas scrolling", () => {
             key: heading,
             heading,
             headingLayout: "overview",
-            hiveHome: action("Hive"),
+            hiveHome: action("Your Hive"),
             secondaryActions: [action(heading === "Settings" ? "Apps" : "Settings")],
             entries: [{ title: group, kind: "section" }],
           }} />,
@@ -395,7 +398,7 @@ describe("Meli canvas scrolling", () => {
         heading: "December",
         subtitle: "Work in December",
         hive: true,
-        hiveHome: {label:"Hive",invoke:vi.fn()},
+        hiveHome: {label:"Your Hive",invoke:vi.fn()},
         hiveDepth: {
           active: 1,
           stops: ["Hive", "Year", "Month", "Week", "Day", "Hour"].map(
@@ -418,7 +421,7 @@ describe("Meli canvas scrolling", () => {
       const rail = screen.getByRole("slider", { name: "Hive depth" });
       const calendar = screen.getByRole("button", { name: "Calendar view" });
       const region = screen.getByRole("toolbar", { name: "Work actions" });
-      expect(screen.queryByRole("button",{name:"Hive"})).toBeNull();
+      expect(screen.queryByRole("button",{name:"Your Hive"})).toBeNull();
       expect(screen.queryByRole("button",{name:"Hive overview"})).toBeNull();
       const before = [calendar, region, rail].map((e) =>
         e.getAttribute("style"),
@@ -444,7 +447,7 @@ describe("Meli canvas scrolling", () => {
       expect(
         [calendar, region, rail].map((e) => e.getAttribute("style")),
       ).toEqual(before);
-      expect(screen.queryByRole("button",{name:"Hive"})).toBeNull();
+      expect(screen.queryByRole("button",{name:"Your Hive"})).toBeNull();
       expect(calendar.getAttribute("aria-pressed")).toBe("true");
       expect(
         screen.queryByRole("list", { name: "Work status legend" }),
@@ -656,8 +659,8 @@ describe("Meli canvas scrolling", () => {
     fireEvent.click(regen, { detail: 1 });
     expect(action).toHaveBeenCalledOnce();
   });
-  it.each(["Apps","Settings"])("places Search, Hive and the peer in one ordered content shelf on %s", (name) => {
-    vi.stubGlobal("innerWidth",320);
+  it.each(["Apps","Settings"])("places Search, Your Hive and the peer in one ordered content shelf on %s", (name) => {
+    vi.stubGlobal("innerWidth",350);
     vi.stubGlobal("innerHeight",568);
     const peerName = name === "Apps" ? "Settings" : "Apps";
     const openHive = vi.fn(), openPeer = vi.fn(), find = vi.fn();
@@ -665,13 +668,13 @@ describe("Meli canvas scrolling", () => {
       ...session(50), heading:name, headingLayout:"overview", subtitle:"Choose an item.",
       actions:[{label:"Search",invoke:find}],
       secondaryActions:[{label:peerName,invoke:openPeer}],
-      hiveHome:{label:"Hive",invoke:openHive},
+      hiveHome:{label:"Your Hive",invoke:openHive},
     };
     const {container} = render(<Canvas view={view}/>);
     const shelf = screen.getByRole("toolbar",{name:"Work actions"});
-    expect(within(shelf).getAllByRole("button").map(a=>a.textContent)).toEqual(["Search","Hive",peerName]);
+    expect(within(shelf).getAllByRole("button").map(a=>a.textContent)).toEqual(["Search","Your Hive",peerName]);
     const utility = within(shelf).getByRole("group",{name:"Workspace navigation"});
-    const hive = within(utility).getByRole("button",{name:"Hive"});
+    const hive = within(utility).getByRole("button",{name:"Your Hive"});
     const peer = within(utility).getByRole("button",{name:peerName});
     const search = within(shelf).getByRole("button",{name:"Search"});
     expect(screen.queryByRole("button",{name:"Hive overview"})).toBeNull();
@@ -707,7 +710,7 @@ describe("Meli canvas scrolling", () => {
     const choose = vi.fn();
     const view:CanvasView = {...session(35),actions:[
       {label:"Search for a release",invoke:vi.fn()}, {label:"Another contextual action",invoke:vi.fn()},
-    ],actionMenu:[{label:"Filter by pipeline",invoke:choose}],hiveHome:{label:"Hive",invoke:vi.fn()}};
+    ],actionMenu:[{label:"Filter by pipeline",invoke:choose}],hiveHome:{label:"Your Hive",invoke:vi.fn()}};
     render(<Canvas view={view} />);
     const shelf = screen.getByRole("toolbar",{name:"Work actions"});
     const start = offset(view.position!);

@@ -13,7 +13,13 @@ export interface Terrain {
   hiveKind: "cell" | "comb";
   status: number;
 }
+export interface DeckFrame {
+  revision: number;
+  page: number;
+  box: { x: number; y: number; w: number; h: number };
+}
 export interface Frame {
+  deck?: DeckFrame;
   agentX: number;
   productMark?: { x: number; y: number; size: number };
   activity: number;
@@ -31,6 +37,7 @@ export interface Frame {
 }
 export function graphics(canvas: HTMLCanvasElement): {
   maxSurfaceSize: number;
+  isDeckTurning(): boolean;
   highlightHive(groupIndex: number): void;
   moveHive(camera: Camera, angle: number, elevation: number): void;
   draw(state: Frame, glyphs: HTMLCanvasElement): void;

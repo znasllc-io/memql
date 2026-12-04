@@ -3,7 +3,7 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneratedUtility, type UtilityItem } from "../src/GeneratedUtility";
 import type { CanvasView } from "../src/Canvas";
-import type { Scene } from "../src/scene";
+import { contentOf, shapeHash, type Scene } from "../src/scene";
 
 let surface: CanvasView;
 vi.mock("../src/Canvas", () => ({
@@ -61,7 +61,7 @@ function scenes() {
       return null;
     },
   );
-  return { request, current };
+  return { request, current, rejected };
 }
 const items = (): UtilityItem[] => [
   {
@@ -330,144 +330,250 @@ describe("generated utility views", () => {
     expect(surface.feedbackActions!.every((a) => a.disabled)).toBe(true);
     expect(choices()).toEqual([]);
   });
-  it("generates and restores real page size, control position and list rules with live actions", async () => {
-    const { request } = scenes();
-    const options = Array.from({ length: 12 }, (_, i) => ({
-      id: "opt-" + i,
-      data: { name: "Name " + i },
-      selected: i === 2,
-    }));
-    const selectPage = vi.fn(),
+  it("uses one choice deck, honors measured offsets for semantic input, and preserves live controls without creating receipt sections", async () => {
+    const { request } = scenes(),
+      options = Array.from({ length: 60 }, (_, i) => ({
+        id: "opt-" + i,
+        data: { name: "Option " + i },
+        selected: i === 7,
+      }));
+    const selectStart = vi.fn(),
       register = vi.fn(),
-      save = vi.fn(),
-      cancel = vi.fn();
-    const ui = (
-      page: number,
-      items: UtilityItem[] = options,
-      allowed = true,
-    ) => (
+      save = vi.fn();
+    const props = {
+      scope: "apps",
+      view: { ...view, context: "neutral" },
+      schema,
+      request,
+    };
+    const ui = (items: UtilityItem[], start: number, enabled = true) => (
       <GeneratedUtility
-        scope="directory"
-        view={{ ...view, context: "neutral" }}
-        request={request}
-        schema={schema}
+        {...props}
         items={items}
-        pagination={{ page, noun: "apps", selectPage, register }}
+        pagination={{
+          start,
+          noun: "Apps",
+          selectStart,
+          register,
+          sourceKey: "term",
+        }}
         controls={{
-          save: { label: "Save", invoke: save, disabled: !allowed },
-          cancel: { label: "Cancel", invoke: cancel },
+          save: { label: "Save", disabled: !enabled, invoke: save },
+          cancel: { label: "Cancel", invoke: vi.fn() },
         }}
       />
     );
-    const controls = () =>
-      surface.entries!.flatMap((e) => e.controls?.actions ?? []);
-    const { rerender, unmount } = render(ui(0));
+    const { rerender } = render(ui(options, 0));
     await waitFor(() =>
       expect(surface.feedbackActions![2]!.disabled).toBe(false),
     );
-    expect(choices()).toHaveLength(6);
-    expect(controls().map((c) => c.label)).toEqual([
-      "Next 6",
+    expect(surface.entries).toEqual([]);
+    expect(surface.receipt).toBeUndefined();
+    expect(surface.deck?.limit).toBeUndefined();
+    expect(surface.deck?.controls.map((c) => c.label)).toEqual([
       "Save",
       "Cancel",
     ]);
-    expect(surface.entries!.at(-1)!.controls).toBeTruthy();
-    const previousSave = controls().find((a) => a.label === "Save")!;
+    expect(surface.deck?.choices.items).toHaveLength(60);
+    const oldSave = surface.deck!.controls[0]!.invoke;
+    surface.deck!.onPages!([0, 17, 34, 50], 0);
+    const step = register.mock.calls.at(-1)![0]!;
+    expect(step("previous")).toBe(false);
+    expect(step("next")).toBe(true);
+    expect(selectStart).toHaveBeenLastCalledWith(17);
+    expect(step("next", 10)).toBe(true);
+    expect(selectStart).toHaveBeenLastCalledWith(17, { origin: 17, limit: 10 });
+    // Resizing the viewport publishes new boundaries without replacing the
+    // registered command. Numeric steps must read the new measured end.
+    surface.deck!.onPages!([0, 9, 21, 33, 45, 57], 0);
+    expect(step("next", 10)).toBe(true);
+    expect(selectStart).toHaveBeenLastCalledWith(9, { origin: 9, limit: 10 });
+    expect(step("show", 100)).toBe(true);
+    expect(selectStart).toHaveBeenLastCalledWith(0, { origin: 0, limit: 24 });
+    rerender(ui(options, 17));
+    surface.deck!.onPages!([0, 10, 17, 27, 37, 47, 57], 2);
+    expect(register.mock.calls.at(-1)![0]!("previous", 4)).toBe(true);
+    expect(selectStart).toHaveBeenLastCalledWith(16, { origin: 17, limit: 4 });
     act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.command!.submit("put actions above the choices"));
+    expect(surface.message).toMatch(/below the choices/);
     await act(async () =>
-      surface.command!.submit(
-        "put actions above the list, show 3 per page and add dividers",
-      ),
+      surface.command!.submit("show 3 per page and show dividers"),
     );
-    expect(surface.command).toBeUndefined();
-    expect(choices()).toHaveLength(3);
-    expect(choices().find((c) => c.id === "opt-2")?.selected).toBe(true);
-    expect(surface.entries!.find((e) => e.choices)?.choices).toMatchObject({
+    expect(surface.deck?.limit).toBe(3);
+    expect(surface.deck?.choices).toMatchObject({
       layout: "stack",
       dividers: "line",
     });
-    expect(surface.entries!.findIndex((e) => e.controls)).toBeLessThan(
-      surface.entries!.findIndex((e) => e.choices),
-    );
+    expect(
+      surface.deck?.choices.items.find((c) => c.id === "opt-7")?.selected,
+    ).toBe(true);
     expect(surface.context).toBe("neutral");
-    const payload = request.mock.calls.find(([, m]) => m === "POST")?.[2];
-    expect(payload).toMatchObject({
-      replacement: {
-        layout: { pageSize: 3, actionPlacement: "above", rowDividers: "line" },
-      },
+    const post = request.mock.calls.find(([, m]) => m === "POST")?.[2];
+    expect(post).toMatchObject({
+      replacement: { layout: { pageSize: 3, rowDividers: "line" } },
     });
-    expect(JSON.stringify(payload)).not.toMatch(
-      /opt-2|Name 2|Save|Cancel|invoke/,
+    expect(JSON.stringify(post)).not.toMatch(
+      /opt-7|Option 7|Save|Cancel|invoke/,
     );
-    act(() =>
-      controls()
-        .find((a) => a.label === "Next 3")!
-        .invoke(),
-    );
-    expect(selectPage).toHaveBeenLastCalledWith(1);
-    rerender(ui(1));
-    const step = register.mock.calls.at(-1)![0]!;
-    expect(step("next")).toBe(true);
-    expect(selectPage).toHaveBeenLastCalledWith(2);
-    expect(step("previous")).toBe(true);
-    expect(selectPage).toHaveBeenLastCalledWith(0);
-    expect(surface.receipt?.anchor).toBe("batch-1");
-    expect(surface.entries!.filter((e) => e.kind === "divider")).toHaveLength(
-      1,
-    );
-    expect(choices()).toHaveLength(6);
-    rerender(ui(1, [], false));
-    expect(controls().map((a) => a.label)).toEqual(["Save", "Cancel"]);
-    act(() => previousSave.invoke());
+    rerender(ui([], 0, false));
+    expect(surface.deck?.choices.items).toEqual([]);
+    expect(surface.deck?.controls).toHaveLength(2);
+    act(() => oldSave());
     expect(save).not.toHaveBeenCalled();
-    unmount();
-    render(ui(0));
-    await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
-    );
-    expect(choices()).toHaveLength(3);
-    expect(surface.entries!.find((e) => e.choices)?.choices?.dividers).toBe(
-      "line",
-    );
-    act(() => surface.feedbackActions![2]!.invoke());
-    await act(async () =>
-      surface.command!.submit("remove dividers, move actions below the list"),
-    );
-    expect(surface.entries!.at(-1)!.controls).toBeTruthy();
-    expect(surface.entries!.find((e) => e.choices)?.choices?.dividers).toBe(
-      "none",
-    );
   });
-
-  it("keeps a previously visible selection reachable after reducing the page size", async () => {
+  it("ignores a previous search's measurements until the current fit arrives and keeps a visible staged choice during reflow", async () => {
     const { request } = scenes(),
-      selectPage = vi.fn();
-    const items = Array.from({ length: 10 }, (_, i) => ({
-      id: "opt" + i,
-      data: { name: "Choice " + i },
-      selected: i === 5,
+      selectStart = vi.fn(),
+      register = vi.fn();
+    const items = Array.from({ length: 50 }, (_, i) => ({
+      id: "entry" + i,
+      data: { name: "Item " + i },
+      selected: i === 9,
     }));
-    const ui = (page: number) => (
+    const ui = (query: string) => (
       <GeneratedUtility
         scope="apps"
-        view={view}
         items={items}
         request={request}
         schema={schema}
-        pagination={{ page, noun: "apps", selectPage }}
+        view={view}
+        pagination={{
+          noun: "Apps",
+          start: 0,
+          sourceKey: query,
+          selectStart,
+          register,
+        }}
       />
     );
-    const { rerender } = render(ui(0));
+    const { rerender } = render(ui(""));
     await waitFor(() =>
       expect(surface.feedbackActions![2]!.disabled).toBe(false),
     );
-    expect(selectPage).not.toHaveBeenCalled();
+    surface.deck!.onPages!([0, 14, 26, 40], 0);
+    rerender(ui("new"));
+    expect(register.mock.calls.at(-1)![0]!("next")).toBe(false);
+    surface.deck!.onPages!([0, 12, 24, 36, 48], 0);
+    expect(register.mock.calls.at(-1)![0]!("next")).toBe(true);
+    expect(selectStart).toHaveBeenLastCalledWith(12);
     act(() => surface.feedbackActions![2]!.invoke());
-    await act(async () => surface.command!.submit("show 2 per page"));
-    expect(selectPage).toHaveBeenCalledWith(2);
-    rerender(ui(2));
-    expect(choices().find((c) => c.id === "opt5")?.selected).toBe(true);
-    expect(surface.receipt?.anchor).toBe("batch-2");
+    await act(async () => surface.command!.submit("3 apps per page"));
+    expect(selectStart).toHaveBeenLastCalledWith(9, {});
+  });
+  it("reuses a legacy visual while allowing measured capacity and preserves an explicitly saved six on remount", async () => {
+    const { request, current } = scenes(),
+      options = items();
+    const shape = contentOf(
+      options.map((item) => item.data),
+      schema,
+    );
+    const oldKey =
+      "/meli/scenes/" + (await shapeHash("utility/apps", schema, shape));
+    const old: Scene = {
+      version: 1,
+      kind: "collection",
+      fields: ["name", "category"],
+      accent: "fern",
+      parts: [{ type: "records", fields: ["name", "category"] }],
+      layout: { pageSize: 6, rowDensity: "compact", rowDividers: "line" },
+    };
+    current.set(oldKey, old);
+    const ui = (
+      <GeneratedUtility
+        scope="apps"
+        items={options}
+        view={view}
+        request={request}
+        schema={schema}
+        pagination={{ start: 0, noun: "Apps", selectStart: vi.fn() }}
+      />
+    );
+    const { unmount } = render(ui);
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
+    expect(surface.deck?.limit).toBeUndefined();
+    expect(surface.deck?.choices).toMatchObject({
+      layout: "stack",
+      density: "compact",
+      dividers: "line",
+    });
+    act(() => surface.feedbackActions![2]!.invoke());
+    await act(async () => surface.command!.submit("show 6 per page"));
+    expect(surface.deck?.limit).toBe(6);
+    expect(current.get(oldKey)).toEqual(old);
+    unmount();
+    render(ui);
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
+    expect(surface.deck?.limit).toBe(6);
+    expect(surface.deck?.choices.dividers).toBe("line");
+  });
+  it("keeps legacy exclusions after registering and reopening a deck, while honoring a newer selected layout", async () => {
+    const { request, current, rejected } = scenes(),
+      options = items();
+    const shape = contentOf(
+      options.map((item) => item.data),
+      schema,
+    );
+    const legacy =
+      "/meli/scenes/" + (await shapeHash("utility/apps", schema, shape));
+    const active =
+      "/meli/scenes/" + (await shapeHash("utility/apps/deck", schema, shape));
+    const fields = ["name", "category"];
+    const old: Scene = {
+      version: 1,
+      kind: "collection",
+      accent: "fern",
+      fields,
+      parts: [{ type: "summary", fields }],
+      layout: { pageSize: 6 },
+    };
+    const declined: Scene = { ...old, parts: [{ type: "records", fields }] };
+    current.set(legacy, old);
+    rejected.set(legacy, [declined]);
+    const ui = (
+      <GeneratedUtility
+        scope="apps"
+        schema={schema}
+        items={options}
+        view={view}
+        request={request}
+        pagination={{ start: 0, noun: "Apps", selectStart: vi.fn() }}
+      />
+    );
+    const first = render(ui);
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
+    expect(current.has(active)).toBe(true);
+    first.unmount();
+    const second = render(ui);
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
+    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.command!.submit("use a list"));
+    expect(surface.message).toMatch(/previously disliked/);
+    expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
+      false,
+    );
+    second.unmount();
+    // A genuine later selection in the new scope takes precedence.
+    current.set(active, { ...declined, layout: {} });
+    render(ui);
+    await waitFor(() =>
+      expect(surface.feedbackActions![0]!.disabled).toBe(false),
+    );
+    expect(surface.deck?.choices.layout).toBe("stack");
+    act(() => surface.feedbackActions![0]!.invoke());
+    await act(async () => surface.command!.submit("list"));
+    expect(surface.message).toBe("Like saved.");
+    expect(
+      request.mock.calls.filter(([, method]) => method === "POST"),
+    ).toHaveLength(1);
   });
   it("preserves the local search command, receipt anchors and the distinct utility schema scopes", async () => {
     const { request } = scenes(),

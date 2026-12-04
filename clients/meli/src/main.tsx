@@ -509,7 +509,7 @@ function Workspace() {
             if (!browseTool(tool))
               push({ type: "operation", app: tool.app, tool: tool.name });
           },
-          (direction) => appPager.current?.(direction) ?? false,
+          (direction, count) => appPager.current?.(direction, count) ?? false,
         )
       : undefined;
   const settingsSearch =
@@ -795,7 +795,7 @@ function Workspace() {
       place.type === "time" && !place.path.length && !place.allCells
         ? undefined
         : {
-            label: "Hive",
+            label: "Your Hive",
             invoke: () => push({ type: "time", path: [] }),
           },
     viewNotifications: notif,

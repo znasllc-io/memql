@@ -73,8 +73,11 @@ export function AppPicker({
       scope="apps"
       items={items}
       pagination={{
-        page: directory.page,
-        selectPage: directory.selectPage,
+        start: directory.start,
+        limit: directory.limit,
+        origin: directory.origin,
+        sourceKey: directory.sourceKey,
+        selectStart: directory.selectStart,
         noun: "Apps",
         register,
       }}

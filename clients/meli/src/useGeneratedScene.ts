@@ -27,11 +27,13 @@ export function useGeneratedScene(
     enabled = true,
     resetOn,
     capabilities,
+    previousDeckScope,
   }: {
     choices?: boolean;
     enabled?: boolean;
     resetOn?: object;
     capabilities?: UtilityCapabilities;
+    previousDeckScope?: string;
   } = {},
 ) {
   const signature = sceneSignature(scope, schema, model);
@@ -60,7 +62,7 @@ export function useGeneratedScene(
     let retryable = false;
     function load() {
       retryable = false;
-      fetchScene(request, scope, schema, model, ctrl.signal)
+      fetchScene(request, scope, schema, model, ctrl.signal, previousDeckScope)
         .then((result) => {
           if (!ctrl.signal.aborted) {
             show(result.spec);
@@ -92,7 +94,7 @@ export function useGeneratedScene(
     };
     // Only the authorized request and the data-free shape identify a preference.
     // Changing the selected option, its current value or page must keep an open command.
-  }, [request, signature, enabled, resetOn]);
+  }, [request, signature, enabled, resetOn, previousDeckScope]);
   function begin(action: FeedbackAction) {
     if (!spec || !saved || pending.current) return;
     flushSync(() => {

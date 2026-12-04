@@ -10,11 +10,19 @@ type Choice = {
   detail?: string;
   action?: () => void;
 };
-export type AppPageStep = (direction: "next" | "previous") => boolean;
-export interface AppDirectory {
+export type AppPageStep = (
+  direction: "next" | "previous" | "show",
+  count?: number,
+) => boolean;
+export interface PageRequest {
+  limit?: number;
+  origin?: number;
+}
+export interface AppDirectory extends PageRequest {
   ids: string[];
-  page: number;
-  selectPage: (page: number) => void;
+  start: number;
+  sourceKey: string;
+  selectStart: (start: number, request?: PageRequest) => void;
   clearFilter?: Action;
 }
 const batchSize = 6;
@@ -77,7 +85,11 @@ export function directorySearch(
     open({
       ...place,
       search: value.trim(),
-      ...(place.type === "settings" ? {} : { page: 0 }),
+      ...(place.type === "apps"
+        ? { start: 0, origin: undefined, page: undefined }
+        : place.type === "context"
+          ? { page: 0 }
+          : {}),
       finding: false,
     });
   const clear = needle
@@ -129,6 +141,24 @@ export function directorySearch(
     if (place.finding) {
       filter(raw);
       return true;
+    }
+    if (place.type === "apps") {
+      const page =
+        /^(?:(?:show|give)(?: me)? (?:the )?)?(next|more|previous|prior)(?: (\d+))?(?: (?:apps?|items?|results?))?$/.exec(
+          words,
+        );
+      if (page) {
+        const direction =
+          page[1] === "previous" || page[1] === "prior" ? "previous" : "next";
+        return (
+          step?.(direction, page[2] ? Number(page[2]) : undefined) ?? false
+        );
+      }
+      const size =
+        /^(?:show|display|give)(?: me)? (\d+) (?:apps?|items?|results?)(?: (?:at a time|per page))?$/.exec(
+          words,
+        );
+      if (size) return step?.("show", Number(size[1])) ?? false;
     }
     if (
       /^(next|more)(?: (?:\d+|topics|apps|settings|operations))?$/.test(words)
@@ -214,10 +244,27 @@ export function buildCatalog(
     actions.push(findAction);
     return {
       view,
-      directory: { ids, page: place.page ?? 0, selectPage: turn, clearFilter },
+      directory: {
+        ids,
+        sourceKey: place.search ?? "",
+        start: place.start ?? (place.page ?? 0) * batchSize,
+        limit: place.limit,
+        origin: place.origin,
+        selectStart: (start, request) =>
+          open({
+            ...place,
+            start,
+            ...(request
+              ? { limit: request.limit, origin: request.origin }
+              : {}),
+            page: undefined,
+            finding: false,
+          }),
+        clearFilter,
+      },
       input: (raw) =>
-        input(raw, (direction) => {
-          stepAppPage?.(direction);
+        input(raw, (direction, count) => {
+          stepAppPage?.(direction, count);
           // A directory command at either end must never start new agent work.
           return true;
         }),

@@ -1,3 +1,4 @@
+import { deckCompositor } from "./deckMotion.js";
 // During the quiet intervals the mark has no animation frame scheduled.
 export function sporadicMark(update, idle = () => true) {
   const preference = matchMedia("(prefers-reduced-motion: reduce)");
@@ -64,6 +65,7 @@ uniform sampler2D tex;
 uniform vec2 canvasSize;
 uniform vec3 markBox;
 uniform float markLift;
+${deckCompositor}
 void main() {
   vec2 sampleUV = vec2(uv.x, 1. - uv.y);
   if (markLift > 0. && markBox.z > 0.) {
@@ -73,5 +75,8 @@ void main() {
     float reach = 1. - smoothstep(1., 16., length(distanceToTip));
     sampleUV -= vec2(-3., -4.5) * (markBox.z / 96.) * reach * markLift / canvasSize;
   }
-  c = texture(tex, sampleUV);
+  vec2 point = sampleUV * canvasSize;
+  if (deckPhase >= 0. && all(greaterThanEqual(point,deckBox.xy)) &&
+      all(lessThan(point,deckBox.xy + deckBox.zw))) c = turnPage(point);
+  else c = texture(tex, sampleUV);
 }`;
