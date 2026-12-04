@@ -317,8 +317,8 @@ function canonical(v: unknown): unknown {
         )
       : v;
 }
-export async function shapeHash(scope: string, schema: Data, content: Content) {
-  const key = JSON.stringify(
+export function sceneSignature(scope: string, schema: Data, content: Content) {
+  return JSON.stringify(
     canonical({
       version: 1,
       scope,
@@ -328,6 +328,9 @@ export async function shapeHash(scope: string, schema: Data, content: Content) {
       types: content.types,
     }),
   );
+}
+export async function shapeHash(scope: string, schema: Data, content: Content) {
+  const key = sceneSignature(scope, schema, content);
   return Array.from(
     new Uint8Array(
       await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)),

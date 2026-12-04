@@ -1,9 +1,7 @@
-import { problem, type MeliMessage } from "./problems";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { useMemo } from "react";
+import { useGeneratedScene } from "./useGeneratedScene";
 import { Canvas, type CanvasView, type Entry } from "./Canvas";
 import {
-  compose,
   contentOf,
   record,
   rowLabel,
@@ -14,14 +12,8 @@ import {
   type Part,
   type Scene,
 } from "./scene";
-import { fetchScene, type Request } from "./data";
+import type { Request } from "./data";
 import { groupable, groupRows, relationship } from "./relationships";
-import {
-  feedbackName,
-  revise,
-  sceneEquals,
-  type FeedbackAction,
-} from "./visualFeedback";
 import type { Place } from "./navigation";
 
 type ResultPlace = Extract<Place, { type: "result" }>;
@@ -242,135 +234,19 @@ export function Result({
   open: (place: Place) => void;
 }) {
   const model = useMemo(() => contentOf(place.data, place.schema), [place]);
-  const initial = useMemo(() => compose(model, [], model.proposed), [model]);
-  const [spec, show] = useState(initial),
-    [saved, save] = useState<{ key: string; rejected: Scene[] } | null>(null);
-  const [page, setPage] = useState(0),
-    [note, notify] = useState<MeliMessage>(""),
-    [failure, explain] = useState<MeliMessage>(""),
-    [busy, lock] = useState(false);
-  const [command, edit] = useState<{
-    action: FeedbackAction;
-    id: number;
-  } | null>(null);
-  const token = useRef(0),
-    pending = useRef<AbortController | null>(null);
-  useEffect(() => {
-    const ctrl = new AbortController();
-    show(initial);
-    save(null);
-    setPage(0);
-    notify("");
-    explain("");
-    edit(null);
-    lock(false);
-    fetchScene(
-      request,
-      place.tool + "/" + place.path,
-      place.schema,
-      model,
-      ctrl.signal,
-    )
-      .then((result) => {
-        if (!ctrl.signal.aborted) {
-          show(result.spec);
-          save(result);
-        }
-      })
-      .catch((e) => {
-        if (!ctrl.signal.aborted)
-          notify(problem(e, "Meli couldn’t load your visual preferences."));
-      });
-    return () => {
-      ctrl.abort();
-      pending.current?.abort();
-      pending.current = null;
-    };
-  }, [request, model, place, initial]);
-  function begin(action: FeedbackAction) {
-    if (!spec || !saved || pending.current) return;
-    flushSync(() => {
-      explain("");
-      notify("");
-      edit({ id: ++token.current, action });
-    });
-  }
-  function closeCommand() {
-    if (!command) return;
-    const label = feedbackName[command.action] + " visual";
-    edit(null);
-    explain("");
-    requestAnimationFrame(() => {
-      if (document.querySelector("input[data-command]")) return;
-      document
-        .querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')
-        ?.focus({ preventScroll: true });
-    });
-  }
-  async function submit(noteText: string) {
-    if (!command || !spec || !saved || pending.current) return;
-    const { action } = command,
-      revision = revise(action, noteText, spec, model, saved.rejected);
-    if (revision.problem) {
-      explain(revision.problem);
-      return;
-    }
-    if (action === "regenerate" && !revision.replacement) {
-      explain(
-        "Every available layout has been tried. Add a grouping or spacing instruction to choose a different layout.",
-      );
-      return;
-    }
-    const ctrl = new AbortController();
-    pending.current = ctrl;
-    lock(true);
-    explain("");
-    try {
-      await request(
-        "/meli/scenes/" + saved.key + "/feedback",
-        "POST",
-        {
-          scene: spec,
-          action,
-          ...(revision.replacement
-            ? { replacement: revision.replacement }
-            : {}),
-        },
-        ctrl.signal,
-      );
-      if (ctrl.signal.aborted) return;
-      const rejected =
-        action === "dislike"
-          ? [...saved.rejected, spec]
-          : action === "like"
-            ? saved.rejected.filter((s) => !sceneEquals(s, spec))
-            : saved.rejected;
-      save({ ...saved, rejected });
-      show(revision.replacement ?? (action === "dislike" ? null : spec));
-      setPage(0);
-      closeCommand();
-      notify(
-        action === "like"
-          ? "Visual preference saved."
-          : action === "dislike"
-            ? "Dislike saved."
-            : "New layout saved.",
-      );
-    } catch (e) {
-      if (!ctrl.signal.aborted)
-        explain(problem(e, "Meli couldn’t save your visual preference."));
-    } finally {
-      if (pending.current === ctrl) {
-        pending.current = null;
-        lock(false);
-      }
-    }
-  }
+  const visual = useGeneratedScene(
+    request,
+    place.tool + "/" + place.path,
+    place.schema,
+    model,
+    { resetOn: place },
+  );
+  const { page, setPage, spec } = visual;
   const drill: Drill = (label, data, path) =>
     open({ ...place, label, data, schema: {}, path: place.path + "/" + path });
   const entries = sections(model, spec, place, page, setPage, drill);
-  if (typeof failure === "string" && failure)
-    entries.unshift({ title: failure, kind: "section" });
+  if (visual.guidance)
+    entries.unshift({ title: visual.guidance, kind: "section" });
   return (
     <Canvas
       view={{
@@ -381,21 +257,9 @@ export function Result({
         trail: view.trail ?? title(place.app),
         subtitle: model.many ? model.rows.length + " records" : undefined,
         entries,
-        actions: (["like", "dislike", "regenerate"] as const).map((action) => ({
-          label: feedbackName[action] + " visual",
-          disabled: !saved || !spec || busy,
-          invoke: () => begin(action),
-        })),
-        command: command
-          ? {
-              id: command.id,
-              label: feedbackName[command.action],
-              busy,
-              submit: (text) => void submit(text),
-              cancel: closeCommand,
-            }
-          : undefined,
-        message: failure || note || view.message,
+        actions: visual.actions,
+        command: visual.command,
+        message: visual.message || view.message,
       }}
     />
   );

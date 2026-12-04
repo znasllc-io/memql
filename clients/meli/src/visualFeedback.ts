@@ -21,6 +21,23 @@ const normalize = (s: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+function asksForLayoutChange(clause: string) {
+  const instruction = clause.replace(
+    /^(?:i want|i need|i prefer|i would like|let s|try|instead) /,
+    "",
+  );
+  if (
+    /^(?:use|show|draw|display|change|switch|render|make|add|remove|hide|reorder|sort|move|put|group|cluster|organize|animate|create|replace|arrange|place|turn|increase|decrease|resize|align)\b/.test(
+      instruction,
+    )
+  )
+    return true;
+  // “Pie chart” requests a representation; “the grid is easy to read”
+  // describes the one already on screen.
+  return /^(?:only )?(?:a |an |the )?(?:(?:pie |bar |line |scatter )?(?:chart|graph)|diagram|table|grid|list|stack|cards?)(?:$| (?:only|first|last|above|below|instead|layout|view)\b)/.test(
+    instruction,
+  );
+}
 const order = (parts: Part[], type: Part["type"]) => [
   ...parts.filter((p) => p.type === type),
   ...parts.filter((p) => p.type !== type),
@@ -49,10 +66,31 @@ export function sceneEquals(a: Scene, b: Scene) {
     ])
   );
 }
+export function choiceLayout(scene: Scene | null) {
+  return scene?.parts?.find(
+    (part) => part.type === "records" || part.type === "summary",
+  )?.type === "summary"
+    ? "grid"
+    : "stack";
+}
+function choiceParts(scene: Scene, grid: boolean): Part[] {
+  const type = grid ? "summary" : "records";
+  const parts = scene.parts ?? [];
+  const first = parts.find((p) => p.type === "summary" || p.type === "records");
+  if (!first) return [...parts, { type, fields: scene.fields }];
+  return parts.flatMap((p): Part[] =>
+    p === first
+      ? [{ ...p, type }]
+      : p.type === "records" || p.type === "summary"
+        ? []
+        : [p],
+  );
+}
 function alternative(
   current: Scene,
   model: Content,
   rejected: Scene[],
+  choices: boolean,
 ): Scene | undefined {
   const parts = current.parts ?? [
     { type: model.many ? "records" : "summary", fields: current.fields },
@@ -62,6 +100,11 @@ function alternative(
     if (!sceneEquals(current, s) && !rejected.some((r) => sceneEquals(r, s)))
       variants.push(s);
   };
+  if (choices)
+    add({
+      ...current,
+      parts: choiceParts(current, choiceLayout(current) !== "grid"),
+    });
   if (
     parts.some((p) => p.type === "diagram") &&
     parts.some((p) => p.type === "records")
@@ -106,11 +149,12 @@ export function revise(
   current: Scene,
   model: Content,
   rejected: Scene[],
+  choices = false,
 ): Revision {
   const trimmed = raw.trim();
   if (!trimmed) {
     if (action === "like") return {};
-    return { replacement: alternative(current, model, rejected) };
+    return { replacement: alternative(current, model, rejected, choices) };
   }
   let next: Scene = {
     ...current,
@@ -136,7 +180,21 @@ export function revise(
     .map(normalize)
     .filter(Boolean);
   let prefersWhitespace = false;
+  let remarks = 0;
   for (const clause of clauses) {
+    if (choices) {
+      const layout =
+        /^(?:(?:use|show|make|display|switch to|change to) )?(?:a |the |as a |as )?(?:(?:card|tile) )?(grid|tiles|cards|stack|list|stacked rows|vertical list|vertical stack|single column)(?: layout| view| of (?:cards|choices))?$/.exec(
+          clause,
+        );
+      if (layout) {
+        next.parts = choiceParts(
+          next,
+          ["grid", "tiles", "cards"].includes(layout[1]!),
+        );
+        continue;
+      }
+    }
     const separator =
       /\b(?:dividers?|separators?|horizontal (?:rules?|lines?)|row (?:rules?|lines?)|lines?)\b/.test(
         clause,
@@ -172,7 +230,11 @@ export function revise(
         next.fields.push(field);
       }
       next.layout!.groupBy = field;
-      if (!next.parts!.some((p) => p.type === "records"))
+      if (
+        !next.parts!.some(
+          (p) => p.type === "records" || (choices && p.type === "summary"),
+        )
+      )
         next.parts!.push({ type: "records", fields: next.fields });
       continue;
     }
@@ -230,6 +292,7 @@ export function revise(
           problem:
             "A record list needs a collection. This result is a single record.",
         };
+      if (choices) next.parts = choiceParts(next, false);
       if (!next.parts!.some((p) => p.type === "records"))
         next.parts!.push({ type: "records", fields: next.fields });
       next.parts = order(
@@ -246,10 +309,22 @@ export function revise(
       next.parts = [{ type: "records", fields: next.fields }];
       continue;
     }
+    // A vote can explain how the design feels. Keep validation for requests
+    // that actually ask to change the visual, including unsupported charts.
+    if (action !== "regenerate" && !asksForLayoutChange(clause)) {
+      remarks++;
+      continue;
+    }
     return {
-      problem:
-        "I can apply a grouping field, diagram/list order, section spacing, or compact rows. Try “diagram first, group by role”.",
+      problem: choices
+        ? "Try a grid, a list, a grouping field, or more spacing."
+        : "I can apply a grouping field, diagram/list order, section spacing, or compact rows. Try “diagram first, group by role”.",
     };
+  }
+  if (remarks === clauses.length && action !== "regenerate") {
+    return action === "like"
+      ? {}
+      : { replacement: alternative(current, model, rejected, choices) };
   }
   const checked = checkedScene(next, model.fields);
   if (!checked)

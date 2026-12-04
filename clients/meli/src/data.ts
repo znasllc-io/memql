@@ -63,6 +63,7 @@ export async function fetchScene(
   const key = await shapeHash(scope, schema, content),
     path = "/meli/scenes/" + key;
   const data = await request(path, "GET", undefined, signal);
+  signal.throwIfAborted();
   const rejected =
     record(data) && Array.isArray(data.rejected)
       ? data.rejected.flatMap((s) => checkedScene(s, content.fields) ?? [])

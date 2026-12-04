@@ -78,6 +78,8 @@ export interface CanvasPosition {
   hiveCamera?: import("./hiveCamera").HivePose;
   hiveRow?: number;
   calendarRow?: number;
+  appSelection?: string;
+  appearanceDraft?: import("./appearance").Appearance;
   receipt?: { key: string; intro: number; offset: number };
 }
 export class Journey {
@@ -112,11 +114,11 @@ export class Journey {
     this.positions.splice(this.index + 1, Infinity, position);
     return ++this.index;
   }
-  replace(from: Place, next: Place) {
+  replace(from: Place, next: Place, preservePosition = false) {
     const at = this.entries.indexOf(from);
     if (at < 0) return false;
     this.entries[at] = next;
-    this.positions[at] = {};
+    if (!preservePosition) this.positions[at] = {};
     return at === this.index;
   }
   at(i: number) {
@@ -149,8 +151,8 @@ export function useJourney(start: Place) {
       history.pushState({ canvas: id.current, step }, "");
       set(next);
     },
-    replace: (from: Place, next: Place) => {
-      if (journey.replace(from, next)) set(next);
+    replace: (from: Place, next: Place, preservePosition = false) => {
+      if (journey.replace(from, next, preservePosition)) set(next);
     },
     back: () => {
       if (journey.index > 0) history.back();

@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Canvas, type CanvasView } from "../src/Canvas";
@@ -385,6 +386,133 @@ describe("Meli canvas scrolling", () => {
       expect(screen.getByText(/Work scheduled this month/)).toBeTruthy();
     },
   );
+  it.each([320, 1280])(
+    "renders generated choices with staged appearance and reachable feedback at %ipx",
+    (width) => {
+      vi.stubGlobal("innerWidth", width);
+      vi.stubGlobal("matchMedia", () => ({ matches: false }));
+      const ctx = document.createElement("canvas").getContext("2d")!;
+      ctx.createLinearGradient = () => ({ addColorStop() {} });
+      const option = vi.fn(),
+        headerToggle = vi.fn(),
+        feedback = vi.fn();
+      const view: CanvasView = {
+        key: "utility",
+        heading: "Workspace",
+        subtitle: "Select a preference.",
+        ask: vi.fn(),
+        appearance: { night: true, toggle: headerToggle },
+        receipt: { anchor: "options" },
+        entries: [
+          {
+            title: "Appearance",
+            anchor: "options",
+            choices: {
+              layout: "grid",
+              items: [
+                {
+                  id: "a",
+                  title: "Automatic",
+                  detail: "Follow the appearance of this device.",
+                  selected: true,
+                  action: option,
+                },
+                {
+                  id: "b",
+                  title: "Light",
+                  detail: "Use warm paper and dark ink.",
+                  selected: false,
+                  action: option,
+                },
+              ],
+            },
+          },
+        ],
+        actions: ["Save", "Cancel"].map((label) => ({
+          label,
+          invoke: vi.fn(),
+        })),
+        feedbackActions: ["like", "dislike", "regenerate"].map((glyph) => ({
+          glyph,
+          label: glyph + " visual",
+          invoke: feedback,
+        })),
+      };
+      render(<Canvas view={view} />);
+      const group = screen.getByRole("group", { name: "View feedback" });
+      const save = screen.getByRole("button", { name: "Save" }),
+        cancel = screen.getByRole("button", { name: "Cancel" });
+      if (width === 320) {
+        const primary = screen.getByRole("toolbar", { name: "Work actions" });
+        expect(
+          parseFloat(cancel.style.left) + parseFloat(cancel.style.width),
+        ).toBeLessThanOrEqual(parseFloat(primary.style.width));
+        const primaryRight =
+          parseFloat(primary.style.left) + parseFloat(primary.style.width);
+        for (const visual of within(group).getAllByRole("button")) {
+          expect(parseFloat(visual.style.left)).toBeGreaterThan(primaryRight);
+          expect(
+            parseFloat(visual.style.left) + parseFloat(visual.style.width),
+          ).toBeLessThanOrEqual(width);
+          expect(parseFloat(visual.style.top)).toBe(
+            parseFloat(primary.style.top),
+          );
+        }
+      }
+      expect(save).toBeTruthy();
+      fireEvent.click(
+        within(group).getByRole("button", { name: "regenerate visual" }),
+      );
+      expect(feedback).toHaveBeenCalledOnce();
+      expect(
+        screen
+          .getByRole("button", { name: "Automatic", pressed: true })
+          .getAttribute("aria-description"),
+      ).toContain("Follow the appearance");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Light", pressed: false }),
+      );
+      expect(option).toHaveBeenCalledOnce();
+      fireEvent.click(screen.getByRole("button", { name: "Light appearance" }));
+      expect(headerToggle).toHaveBeenCalledOnce();
+    },
+  );
+  it("keeps a generated relationship diagram interactive and separated from choices on the same receipt", () => {
+    const open = vi.fn();
+    render(
+      <Canvas
+        view={{
+          key: "work/diagram",
+          heading: "Work",
+          receipt: { anchor: "apps" },
+          entries: [
+            {
+              title: "By area",
+              anchor: "apps",
+              diagram: {
+                origin: "Apps",
+                branches: [{ label: "Work", count: 2, sample: "Ask", open }],
+              },
+            },
+            {
+              title: "",
+              choices: {
+                layout: "stack",
+                items: [{ id: "ask", title: "Ask", action: vi.fn() }],
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    const branch = screen.getByRole("button", { name: "Work · 2 records" });
+    const choice = screen.getByRole("button", { name: "Ask" });
+    expect(parseFloat(choice.style.top)).toBeGreaterThan(
+      parseFloat(branch.style.top) + parseFloat(branch.style.height),
+    );
+    fireEvent.click(branch);
+    expect(open).toHaveBeenCalledOnce();
+  });
   it("routes workspace incidents to the bell without a banner, geometry change or global detail action", () => {
     const reportNotice = vi.fn();
     const view: CanvasView = {

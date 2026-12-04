@@ -1,0 +1,229 @@
+import type { Entry } from "./Canvas";
+
+export interface WorkChoice {
+  id: string;
+  title: string;
+  detail?: string;
+  action?: () => void;
+  selected?: boolean;
+  group?: string;
+}
+export interface WorkChoices {
+  layout: "stack" | "grid";
+  density?: "comfortable" | "compact";
+  spacing?: "normal" | "wide";
+  items: WorkChoice[];
+}
+type Box = { x: number; y: number; w: number; h: number };
+type PlacedChoice = Box & {
+  item: WorkChoice;
+  title: string[];
+  detail: string[];
+};
+type Caption = { lines: string[]; y: number; size: number; subtitle?: boolean };
+export interface ChoicesLayout {
+  height: number;
+  cards: PlacedChoice[];
+  captions: Caption[];
+  inset: number;
+  grid: boolean;
+}
+
+const titleFont = "570 16px Inter, system-ui, sans-serif";
+const detailFont = "450 13px Inter, system-ui, sans-serif";
+const captionFont = (size: number) =>
+  "580 " + size + "px Inter, system-ui, sans-serif";
+
+export function layoutChoices(
+  c: CanvasRenderingContext2D,
+  entry: Entry,
+  width: number,
+  wrap: (c: CanvasRenderingContext2D, text: string, width: number) => string[],
+): ChoicesLayout {
+  const choices = entry.choices!;
+  const compact = choices.density === "compact";
+  const grid = choices.layout === "grid";
+  const wide = choices.spacing === "wide";
+  const gap = (compact ? 10 : 16) + (wide ? 12 : 0);
+  const outer = Math.max(
+    1,
+    Math.min(
+      width,
+      grid
+        ? Math.min(990, Math.max(1, choices.items.length) * (330 + gap) - gap)
+        : 620,
+    ),
+  );
+  const columns = grid
+    ? Math.min(
+        3,
+        choices.items.length || 1,
+        Math.max(1, Math.floor((outer + 16) / 244)),
+      )
+    : 1;
+  const cardW = (outer - (columns - 1) * gap) / columns;
+  const inset = grid ? (compact ? 13 : 17) : 12;
+  const cards: PlacedChoice[] = [],
+    captions: Caption[] = [];
+  let y = 2;
+  function caption(value: string, size: number, subtitle = false) {
+    c.font = subtitle ? detailFont : captionFont(size);
+    const lines = wrap(c, value, Math.max(1, outer - 10));
+    captions.push({ lines, y, size, subtitle });
+    y += lines.length * (size + 6) + 6;
+  }
+  c.save();
+  if (entry.title) caption(entry.title, 15);
+  if (entry.detail) caption(entry.detail, 13, true);
+  if (entry.title || entry.detail) y += compact ? 4 : 10;
+  let run: PlacedChoice[] = [];
+  function finishRow() {
+    if (!run.length) return;
+    const height = Math.max(...run.map((card) => card.h));
+    for (const card of run) {
+      card.h = height;
+      cards.push(card);
+    }
+    y += height + (grid ? gap : (compact ? 3 : 8) + (wide ? 12 : 0));
+    run = [];
+  }
+  let previousGroup: string | undefined;
+  for (const item of choices.items) {
+    if (item.group !== previousGroup) {
+      finishRow();
+      if (item.group) {
+        if (cards.length) y += wide ? 25 : 12;
+        caption(item.group, 13);
+      }
+      previousGroup = item.group;
+    }
+    const available = Math.max(
+      1,
+      cardW - 2 * inset - (item.action || item.selected !== undefined ? 36 : 0),
+    );
+    c.font = titleFont;
+    const title = wrap(c, item.title, available);
+    c.font = detailFont;
+    const detail = item.detail ? wrap(c, item.detail, available) : [];
+    const vpad = compact ? 10 : 14;
+    const height = Math.max(
+      46,
+      2 * vpad +
+        title.length * 21 +
+        (detail.length ? 5 + detail.length * 18 : 0),
+    );
+    run.push({
+      item,
+      x: run.length * (cardW + gap),
+      y,
+      w: cardW,
+      h: height,
+      title,
+      detail,
+    });
+    if (run.length === columns) finishRow();
+  }
+  finishRow();
+  c.restore();
+  return { cards, captions, height: y + 5, grid, inset };
+}
+
+type Ink = {
+  fg: string;
+  muted: string;
+  line: string;
+  panel: string;
+  accent: string;
+  tint: string;
+};
+export function drawChoices(
+  c: CanvasRenderingContext2D,
+  layout: ChoicesLayout,
+  x: number,
+  y: number,
+  top: number,
+  bottom: number,
+  ink: Ink,
+) {
+  c.save();
+  c.textAlign = "left";
+  c.textBaseline = "middle";
+  for (const caption of layout.captions) {
+    c.font = caption.subtitle ? detailFont : captionFont(caption.size);
+    c.fillStyle = caption.subtitle || caption.size === 13 ? ink.muted : ink.fg;
+    caption.lines.forEach((line, i) => {
+      const lineY = y + caption.y + caption.size / 2 + i * (caption.size + 6);
+      if (lineY >= top - 8 && lineY < bottom + 8)
+        c.fillText(line, x + 3, lineY);
+    });
+  }
+  for (const card of layout.cards) {
+    const left = x + card.x,
+      at = y + card.y;
+    if (at + card.h <= top || at >= bottom) continue;
+    const { item } = card,
+      selected = item.selected === true;
+    if (layout.grid || selected) {
+      c.beginPath();
+      c.roundRect(left + 1, at + 1, card.w - 2, card.h - 2, 12);
+      c.fillStyle = selected ? ink.tint : ink.panel;
+      c.fill();
+      if (layout.grid) {
+        c.strokeStyle = selected ? ink.accent : ink.line;
+        c.lineWidth = 1;
+        c.stroke();
+      }
+    }
+    const contentH =
+      card.title.length * 21 +
+      (card.detail.length ? 5 + card.detail.length * 18 : 0);
+    let baseline = at + (card.h - contentH) / 2 + 11;
+    c.font = titleFont;
+    c.fillStyle = ink.fg;
+    card.title.forEach((line) => {
+      c.fillText(line, left + layout.inset, baseline);
+      baseline += 21;
+    });
+    if (card.detail.length) {
+      baseline += 3;
+      c.font = detailFont;
+      c.fillStyle = ink.muted;
+      card.detail.forEach((line) => {
+        c.fillText(line, left + layout.inset, baseline);
+        baseline += 18;
+      });
+    }
+    const cx = left + card.w - layout.inset - 9,
+      cy = at + card.h / 2;
+    c.lineWidth = 1.5;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    if (item.selected !== undefined) {
+      c.beginPath();
+      c.arc(cx, cy, 8, 0, 2 * Math.PI);
+      if (selected) {
+        c.fillStyle = ink.accent;
+        c.fill();
+      } else {
+        c.strokeStyle = ink.muted;
+        c.stroke();
+      }
+      if (selected) {
+        c.beginPath();
+        c.moveTo(cx - 3.5, cy);
+        c.lineTo(cx - 1.2, cy + 2.4);
+        c.lineTo(cx + 3.8, cy - 2.8);
+        c.strokeStyle = ink.panel;
+        c.stroke();
+      }
+    } else if (item.action) {
+      c.beginPath();
+      c.moveTo(cx - 3, cy - 4);
+      c.lineTo(cx + 1, cy);
+      c.lineTo(cx - 3, cy + 4);
+      c.strokeStyle = ink.muted;
+      c.stroke();
+    }
+  }
+  c.restore();
+}

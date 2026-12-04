@@ -1,13 +1,16 @@
 import { act, cleanup, render } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import type { CanvasView } from "../src/Canvas";
+import { AppPicker } from "../src/AppPicker";
 import { Settings } from "../src/Settings";
+import type { GeneratedUtility } from "../src/GeneratedUtility";
 import { useAppearance } from "../src/appearance";
+import type { CanvasView } from "../src/Canvas";
 
-let surface: CanvasView;
-vi.mock("../src/Canvas", () => ({
-  Canvas: ({ view }: { view: CanvasView }) => {
-    surface = view;
+let visual: ComponentProps<typeof GeneratedUtility>;
+vi.mock("../src/GeneratedUtility", () => ({
+  GeneratedUtility: (props: ComponentProps<typeof GeneratedUtility>) => {
+    visual = props;
     return null;
   },
 }));
@@ -16,8 +19,18 @@ afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
 });
+const request = vi.fn();
+const option = (id: string) => visual.items.find((item) => item.id === id);
+const action = (label: string) =>
+  visual.view.actions!.find((item) => item.label === label)!;
+const view = (): CanvasView => ({
+  key: "utility",
+  heading: "",
+  back: { label: "Back", invoke: vi.fn() },
+  position: {},
+});
 
-it("shares the header appearance preference, follows device changes, and limits workspace settings to authorized users", () => {
+it("previews appearance without writing, saves explicitly, and restores the current preference on cancel", () => {
   let dark = false;
   const media = new EventTarget();
   Object.defineProperty(media, "matches", { get: () => dark });
@@ -26,38 +39,96 @@ it("shares the header appearance preference, follows device changes, and limits 
   function Header() {
     return <span>{useAppearance().night ? "Night" : "Day"}</span>;
   }
-  const base = { key: "settings", heading: "" };
+  const base = view(),
+    dismiss = vi.fn();
   const canvas = (workspaceSettings?: () => void) => (
     <>
       <Header />
-      <Settings view={base} workspaceSettings={workspaceSettings} />
+      <Settings
+        view={base}
+        request={request}
+        receiptId="hive"
+        dismiss={dismiss}
+        workspaceSettings={workspaceSettings}
+      />
     </>
   );
   const { rerender, getByText } = render(canvas());
-  const option = (name: string) =>
-    surface.entries!.find((entry) => entry.title === name);
-  expect(option("Workspace settings")).toBeUndefined();
-  expect(option("Dark")?.detail).toBe("Selected");
+  expect(visual.view.back).toBeUndefined();
+  expect(option("workspace")).toBeUndefined();
+  expect(option("dark")?.selected).toBe(true);
+  expect(action("Save").disabled).toBe(true);
+  act(() => option("system")!.open!());
+  expect(visual.view.appearance!.night).toBe(false);
+  expect(localStorage.getItem("contour.appearance")).toBe("dark");
   getByText("Night");
-  act(() => option("Follow device")!.action!());
-  expect(localStorage.getItem("contour.appearance")).toBeNull();
-  getByText("Day");
   act(() => {
     dark = true;
     media.dispatchEvent(new Event("change"));
   });
-  getByText("Night");
-  expect(option("Follow device")?.detail).toBe("Selected");
+  expect(visual.view.appearance!.night).toBe(true);
+  act(() => visual.view.appearance!.toggle());
+  expect(option("light")?.selected).toBe(true);
+  act(() => action("Cancel").invoke());
+  expect(dismiss).toHaveBeenCalledOnce();
+  expect(localStorage.getItem("contour.appearance")).toBe("dark");
+  expect(base.position?.appearanceDraft).toBeUndefined();
   const open = vi.fn();
   rerender(canvas(open));
-  act(() => option("Workspace settings")!.action!());
+  act(() => option("workspace")!.open!());
   expect(open).toHaveBeenCalledOnce();
+  act(() => option("system")!.open!());
+  act(() => action("Save").invoke());
+  expect(localStorage.getItem("contour.appearance")).toBeNull();
   act(() => {
-    localStorage.setItem("contour.appearance", "light");
+    dark = false;
+    media.dispatchEvent(new Event("change"));
+  });
+  getByText("Day");
+  act(() => {
+    localStorage.setItem("contour.appearance", "dark");
     window.dispatchEvent(
       new StorageEvent("storage", { key: "contour.appearance" }),
     );
   });
-  getByText("Day");
-  expect(option("Light")?.detail).toBe("Selected");
+  getByText("Night");
+  expect(option("dark")?.selected).toBe(true);
+});
+
+it("stages authorized app choices across filtering, drops revoked choices, and opens only on Save", () => {
+  const base = view(),
+    save = vi.fn(),
+    cancel = vi.fn();
+  const apps = new Map([
+    ["fleet", "Fleet"],
+    ["ask", "Ask"],
+  ]);
+  const picker = (available: Map<string, string>, ids: string[]) => (
+    <AppPicker
+      apps={available}
+      tools={[]}
+      batches={[{ anchor: "batch-0", title: "Apps", ids }]}
+      view={base}
+      request={request}
+      receiptId="hive"
+      save={save}
+      cancel={cancel}
+    />
+  );
+  const { rerender } = render(picker(apps, ["ask", "fleet"]));
+  expect(visual.view.back).toBeUndefined();
+  expect(action("Save").disabled).toBe(true);
+  act(() => option("fleet")!.open!());
+  expect(save).not.toHaveBeenCalled();
+  rerender(picker(apps, ["ask"]));
+  expect(visual.view.subtitle).toContain("Fleet selected");
+  act(() => action("Save").invoke());
+  expect(save).toHaveBeenCalledWith("fleet");
+  rerender(picker(new Map([["ask", "Ask"]]), ["ask"]));
+  expect(action("Save").disabled).toBe(true);
+  act(() => option("ask")!.open!());
+  act(() => action("Cancel").invoke());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(base.position?.appSelection).toBeUndefined();
+  expect(save).toHaveBeenCalledOnce();
 });

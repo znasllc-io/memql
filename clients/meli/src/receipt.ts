@@ -53,6 +53,7 @@ export function receiptLayout(
   entries: Entry[],
   small: boolean,
   wrap?: (s: string) => string[],
+  measureBlock?: (entry: Entry) => number | undefined,
 ): ReceiptLayout {
   let height = 0;
   const offsets: number[] = [],
@@ -65,7 +66,10 @@ export function receiptLayout(
       anchors.set(row.anchor, height);
       groups.push({ key: row.anchor, label: row.title, y: height });
     }
-    if (wrap && (row.kind === "answer" || row.kind === "utterance")) {
+    const measured = measureBlock?.(row);
+    if (measured !== undefined) {
+      height += measured;
+    } else if (wrap && (row.kind === "answer" || row.kind === "utterance")) {
       const words = wrap(row.title);
       lines.set(i, words);
       height += 24 + words.length * (small ? 20 : 22) + (row.detail ? 20 : 0);

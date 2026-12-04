@@ -25,6 +25,8 @@ const categorical =
   /(?:^|[ _-])(role|group|department|categor(?:y|ies)|type|status|state|team|parent|owner|client|account)s?(?:[ _-]?(?:id|name))?$/i;
 const categoryName = (key: string) =>
   categorical.test(key.replace(/([a-z])([A-Z])/g, "$1 $2"));
+export const categoricalField = (model: Content, key: string) =>
+  categoryName(key) || !!model.categories?.includes(key);
 const identifier =
   /^(?:id|name|title|label|description|statement|email|displayName)$|(?:Date|Time|At|Uuid)$/i;
 function values(v: unknown): string[] {
@@ -49,16 +51,13 @@ export function groupable(model: Content, key: string) {
   if (!groups.size) return false;
   // An arbitrary per-row identifier does not imply a meaningful membership.
   return (
-    categoryName(key) ||
-    !!model.categories?.includes(key) ||
+    categoricalField(model, key) ||
     (["string", "boolean"].includes(model.types[key] ?? "") &&
       groups.size < assignments)
   );
 }
 export function membershipKey(model: Content, keys: string[]) {
-  const known = keys.filter(
-    (k) => categoryName(k) || model.categories?.includes(k),
-  );
+  const known = keys.filter((k) => categoricalField(model, k));
   return [...known, ...keys.filter((k) => !known.includes(k))].find((k) =>
     groupable(model, k),
   );

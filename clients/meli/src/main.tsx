@@ -14,6 +14,7 @@ import {
 import { History, type HiveGoal } from "./runtime/history";
 import { CalendarItem, ScheduleWork } from "./WorkCalendar";
 import { Settings } from "./Settings";
+import { AppPicker } from "./AppPicker";
 import { createRoot } from "react-dom/client";
 import {
   useCallback,
@@ -493,10 +494,18 @@ function Workspace() {
   }
   const catalog =
     place.type === "apps" || place.type === "context"
-      ? buildCatalog(place, allApps, manual, push, (tool) => {
-          if (!browseTool(tool))
-            push({ type: "operation", app: tool.app, tool: tool.name });
-        })
+      ? buildCatalog(
+          place, allApps, manual,
+          (next) => {
+            if (place.type === "apps" && next.type === "apps")
+              journey.replace(place, next, true);
+            else push(next);
+          },
+          (tool) => {
+            if (!browseTool(tool))
+              push({ type: "operation", app: tool.app, tool: tool.name });
+          },
+        )
       : undefined;
   function input(words: string) {
     if (catalog?.input(words)) return;
@@ -1086,6 +1095,27 @@ function Workspace() {
         }}
       />
     );
+  const dismissUtility = () => {
+    if (journey.canGoBack) journey.back();
+    else journey.replace(place, { type: "time", path: [] });
+  };
+  if (place.type === "apps" && catalog)
+    return (
+      <AppPicker
+        key={base.key}
+        view={{ ...base, ...catalog.view, message: base.message || manualError }}
+        apps={allApps}
+        tools={manual}
+        batches={catalog.appBatches ?? []}
+        request={request}
+        receiptId={receiptId}
+        cancel={dismissUtility}
+        save={(app) => {
+          if (allApps.has(app))
+            journey.replace(place, { type: "context", app, receiptId });
+        }}
+      />
+    );
   if (catalog) {
     const startHere =
       place.type === "context" && historyAllowed && allApps.has(place.app)
@@ -1108,9 +1138,18 @@ function Workspace() {
     );
   }
   if (place.type === "settings")
-    return <Settings view={base} workspaceSettings={
-      allApps.has("settings") ? () => push({ type: "context", app: "settings" }) : undefined
-    } />;
+    return (
+      <Settings
+        key={base.key}
+        view={base}
+        request={request}
+        receiptId={receiptId}
+        dismiss={dismissUtility}
+        workspaceSettings={allApps.has("settings")
+          ? () => push({ type: "context", app: "settings" })
+          : undefined}
+      />
+    );
   if (place.type === "event" || place.type === "schedule") {
     if (!calendarAllowed || (place.type === "schedule" && !canSchedule))
       return (

@@ -1,10 +1,16 @@
 import type { Action, CanvasView, Entry } from "./Canvas";
 import type { Place } from "./navigation";
+import type { UtilityBatch } from "./GeneratedUtility";
 import { cleanWords } from "./collection";
 import { title, type Tool } from "./scene";
 
 type CatalogPlace = Extract<Place, { type: "apps" | "context" }>;
-type Choice = { title: string; detail?: string; action: () => void };
+type Choice = {
+  id: string;
+  title: string;
+  detail?: string;
+  action?: () => void;
+};
 const batchSize = 6;
 const topicsPerMap = 4;
 
@@ -55,7 +61,11 @@ export function buildCatalog(
   manual: Tool[],
   open: (place: Place) => void,
   select: (tool: Tool) => void,
-): { view: Partial<CanvasView>; input: (text: string) => boolean } {
+): {
+  view: Partial<CanvasView>;
+  appBatches?: UtilityBatch[];
+  input: (text: string) => boolean;
+} {
   const app = place.type === "context" ? place.app : undefined;
   const name = app === undefined ? "Available apps" : apps.get(app);
   if (!name)
@@ -82,11 +92,9 @@ export function buildCatalog(
     : tools;
   const choices: Choice[] =
     app === undefined
-      ? [...apps].map(([id, title]) => ({
-          title,
-          action: () => open({ type: "context", app: id }),
-        }))
+      ? [...apps].map(([id, title]) => ({ id, title }))
       : topicTools.map((tool) => ({
+          id: tool.name,
           title: title(tool.name),
           detail: operationMode(tool),
           action: () => select(tool),
@@ -123,6 +131,8 @@ export function buildCatalog(
     });
   if (needle) actions.push({ label: "Clear filter", invoke: () => filter("") });
   const entries: Entry[] = [];
+  const appBatches: UtilityBatch[] | undefined =
+    app === undefined ? [] : undefined;
   const view: Partial<CanvasView> = {
     heading: topic || name,
     subtitle: needle ? "Matches for “" + place.search + "”" : undefined,
@@ -177,23 +187,27 @@ export function buildCatalog(
     // Reveal only batches the person explicitly opened. Earlier groups remain
     // on the same receipt and are reachable through its scroll surface and rail.
     for (let i = 0; i <= page; i++) {
-      if (i) entries.push({ title: "", kind: "divider" });
       const start = i * size;
-      entries.push(
-        {
-          title:
-            title(noun) +
-            " " +
-            (start + 1) +
-            "–" +
-            Math.min(start + size, total) +
-            " of " +
-            total,
-          kind: "section",
-          anchor: "batch-" + i,
-        },
-        ...matches.slice(start, start + size),
-      );
+      const batch = matches.slice(start, start + size);
+      const label =
+        title(noun) +
+        " " +
+        (start + 1) +
+        "–" +
+        (start + batch.length) +
+        " of " +
+        total;
+      const anchor = "batch-" + i;
+      if (appBatches) {
+        appBatches.push({
+          anchor,
+          title: label,
+          ids: batch.map((row) => row.id),
+        });
+      } else {
+        if (i) entries.push({ title: "", kind: "divider" });
+        entries.push({ title: label, kind: "section", anchor }, ...batch);
+      }
     }
     view.receipt = { anchor: "batch-" + page };
   }
@@ -226,5 +240,5 @@ export function buildCatalog(
     }
     return false;
   }
-  return { view, input };
+  return { view, appBatches, input };
 }

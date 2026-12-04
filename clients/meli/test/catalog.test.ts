@@ -104,11 +104,15 @@ describe("browsing an authorized Meli catalog", () => {
       Array.from({ length: 17 }, (_, i) => ["new" + i, "New app " + i]),
     );
     const browser = visit({ type: "apps" }, [], registry);
-    expect(browser.render().view.entries!.filter((r) => r.action)).toHaveLength(
-      6,
-    );
+    expect(browser.render().appBatches?.[0]?.ids).toHaveLength(6);
+    expect(browser.render().view.entries).toEqual([]);
     expect(browser.render().input("find app new app 12")).toBe(true);
-    browser.render().view.entries!.at(-1)!.action!();
-    expect(browser.place()).toMatchObject({ type: "context", app: "new12" });
+    expect(browser.render().appBatches).toEqual([
+      { title: "Apps 1–1 of 1", anchor: "batch-0", ids: ["new12"] },
+    ]);
+    expect(browser.place()).toMatchObject({
+      type: "apps",
+      search: "new app 12",
+    });
   });
 });

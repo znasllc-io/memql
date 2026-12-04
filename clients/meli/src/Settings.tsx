@@ -1,31 +1,98 @@
-import { useAppearance, setAppearance } from "./appearance";
-import { Canvas, type CanvasView } from "./Canvas";
+import { useState } from "react";
+import { setAppearance, useAppearance, type Appearance } from "./appearance";
+import type { CanvasView } from "./Canvas";
+import type { Request } from "./data";
+import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
+
+const modes: { value: Appearance; name: string; description: string }[] = [
+  {
+    value: "system",
+    name: "Follow device",
+    description: "Match your device’s appearance.",
+  },
+  { value: "light", name: "Light", description: "Dark ink on warm paper." },
+  { value: "dark", name: "Dark", description: "Light ink on a dark canvas." },
+];
+const schema = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      name: { type: "string" },
+      description: { type: "string" },
+      category: { type: "string", enum: ["Appearance", "Workspace"] },
+    },
+  },
+};
 
 export function Settings({
   view,
+  request,
+  receiptId,
+  dismiss,
   workspaceSettings,
 }: {
   view: CanvasView;
+  request: Request;
+  receiptId: string;
+  dismiss: () => void;
   workspaceSettings?: () => void;
 }) {
-  const { preference } = useAppearance();
+  const current = useAppearance();
+  const [draft, setDraft] = useState<Appearance | undefined>(
+    view.position?.appearanceDraft,
+  );
+  const preview = useAppearance(draft);
+  function choose(value?: Appearance) {
+    if (view.position) view.position.appearanceDraft = value;
+    setDraft(value);
+  }
+  function close(save: boolean) {
+    if (save && draft !== undefined && draft !== current.preference)
+      setAppearance(draft);
+    choose(undefined);
+    dismiss();
+  }
+  const items: UtilityItem[] = modes.map(({ value, name, description }) => ({
+    id: value,
+    data: { name, description, category: "Appearance" },
+    selected: preview.preference === value,
+    open: () => choose(value),
+  }));
+  if (workspaceSettings)
+    items.push({
+      id: "workspace",
+      data: {
+        name: "Workspace settings",
+        description: "Open your workspace configuration.",
+        category: "Workspace",
+      },
+      open: workspaceSettings,
+    });
   return (
-    <Canvas
+    <GeneratedUtility
+      scope="settings"
+      items={items}
+      schema={schema}
+      request={request}
+      receiptId={receiptId}
       view={{
         ...view,
         heading: "Settings",
-        entries: [
-          { title: "Appearance", kind: "section" },
-          ...(["system", "light", "dark"] as const).map((value) => ({
-            title: { system: "Follow device", light: "Light", dark: "Dark" }[
-              value
-            ],
-            detail: preference === value ? "Selected" : undefined,
-            action: () => setAppearance(value),
-          })),
-          ...(workspaceSettings
-            ? [{ title: "Workspace settings", action: workspaceSettings }]
-            : []),
+        subtitle: "Choose an appearance for this device.",
+        back: undefined,
+        trail: undefined,
+        appearance: {
+          night: preview.night,
+          toggle: () => choose(preview.night ? "light" : "dark"),
+        },
+        actions: [
+          {
+            label: "Save",
+            disabled: draft === undefined || draft === current.preference,
+            invoke: () => close(true),
+          },
+          { label: "Cancel", invoke: () => close(false) },
         ],
       }}
     />

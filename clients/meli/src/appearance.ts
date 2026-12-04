@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from "react";
 
-type Appearance = "system" | "light" | "dark";
+export type Appearance = "system" | "light" | "dark";
 const storageKey = "contour.appearance";
 const changed = "meli-appearance-change";
 let transient: Appearance | undefined;
 
-function snapshot() {
-  let stored: string | null | undefined = transient;
+function snapshot(preview?: Appearance) {
+  let stored: string | null | undefined = preview ?? transient;
   try {
     stored ??= localStorage.getItem(storageKey);
   } catch {}
@@ -45,8 +45,11 @@ export function setAppearance(value: Appearance) {
   window.dispatchEvent(new Event(changed));
 }
 
-export function useAppearance() {
-  const value = useSyncExternalStore(subscribe, snapshot);
+export function useAppearance(preview?: Appearance): {
+  preference: Appearance;
+  night: boolean;
+} {
+  const value = useSyncExternalStore(subscribe, () => snapshot(preview));
   return {
     preference: value === "light" || value === "dark" ? value : "system",
     night: value === "dark" || value === "system-dark",
