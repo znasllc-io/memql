@@ -39,7 +39,7 @@ import { drawActionStrip, HiveActionStrip, stripLayout, type HiveToolbar } from 
 import { drawPeriodGrid, type PeriodGrid } from "./periodCalendar";
 import { drawWorkControls, layoutWorkControls, type WorkControls, type WorkControlsLayout } from "./workControls";
 import { drawFeedbackGlyph, feedbackButtons, feedbackHeader } from "./workFeedback";
-import { deckRail, railGeometry, type RailMemory } from "./deckRail";
+import { deckRail, railGeometry, type RailGeometry, type RailMemory } from "./deckRail";
 import { collectionHeading, drawCollectionHeading, type CollectionHeading } from "./collectionHeading";
 import { paragraphFont, paragraphLeading, paragraphLines } from "./paragraphPages";
 import { conversationMessages, paintConversation, paintConversationMessage, scrollInset, type SegmentLinks, type Speaker } from "./conversationLayout";
@@ -1310,7 +1310,7 @@ function CanvasSurface({
     let deckFrame: DeckFrame | undefined;
     const segmentRail = segment && (routeRail?.bind(segment.rail, view.heading) ?? segment.rail);
     let documentStops = singleStop(view.heading);
-    const markerHits = (rail: RailStops, indicator: ReturnType<typeof railGeometry>) => {
+    const markerHits = (rail: RailStops, indicator: RailGeometry) => {
       if (indicator.step <= 0 || menu || actionsOpen) return;
       const group = { key: "deck-pages", label: "Page navigation" };
       for (let rel = -indicator.neighbors; rel <= indicator.neighbors; rel++) {
@@ -1426,7 +1426,7 @@ function CanvasSurface({
       } };
       const rail = routeRail?.bind(local, view.heading) ?? local;
       const railTop = inlineDeckShelf && strip ? bodyEdge + strip.clip.h : box.y;
-      const indicator = (deck.choices.items.length || deck.sections?.length || deck.conversation || rail.count > 1 || deck.filtered) && middle.h > 0
+      const indicator = middle.h > 0
         ? railGeometry(markerX, routeRail ? railCenter : markerY, routeRail ? bodyEdge : railTop, box.y + box.h, rail.active, rail.count)
         : undefined;
       const pagesKey = JSON.stringify([
@@ -1455,9 +1455,11 @@ function CanvasSurface({
       introLimit.current = maxScroll.current = 0;
       if (introScroll || scroll) moveDocument(0);
       if (!menu && !actionsOpen) {
-        deckNavigation.current = conversationPage && conversationPage.height > middle.h
-          ? { middle: {x: box.railRight - 44, y:box.y, w:44, h:box.h}, rail, document:true }
-          : { middle: { ...middle, w: box.railRight - box.x }, rail };
+        if (indicator) {
+          deckNavigation.current = conversationPage && conversationPage.height > middle.h
+            ? { middle: {x: box.railRight - 44, y:box.y, w:44, h:box.h}, rail, document:true }
+            : { middle: { ...middle, w: box.railRight - box.x }, rail };
+        }
         if (middle.h > 0)
           deckFrame = {
             revision: deckRevision.current.revision,
@@ -2254,15 +2256,16 @@ function CanvasSurface({
       const box = { x: margin, y: top, w: documentWidth, h: Math.max(1, bottom - top) };
       const indicator = railGeometry(markerX, markerY, routeRail ? bodyEdge : top, bottom, rail.active, rail.count);
       if (!menu && !actionsOpen) {
-        markerHits(rail, indicator);
-        // Long documents retain their normal scrolling and native editors. Their
-        // right gutter always turns the rail, even beside a scrollable receipt.
-        const scrollable = reader ? reader.max > 0 : !!scrollHive.current || !!view.hive || maxScroll.current + introLimit.current > 0;
-        deckNavigation.current = {
-          middle: scrollable ? { x: railRight - 44, y: top, w: 44, h: box.h }
-            : { ...box, w: railRight - margin }, rail, document: scrollable,
-        };
-        deckFrame = { revision: 0, page: rail.active, box, rail: { ...indicator, ink: fg } };
+        if (indicator) {
+          markerHits(rail, indicator);
+          // A scrollable document turns between views only from the right gutter.
+          const scrollable = reader ? reader.max > 0 : !!scrollHive.current || !!view.hive || maxScroll.current + introLimit.current > 0;
+          deckNavigation.current = {
+            middle: scrollable ? { x: railRight - 44, y: top, w: 44, h: box.h }
+              : { ...box, w: railRight - margin }, rail, document: scrollable,
+          };
+        }
+        deckFrame = { revision: 0, page: rail.active, box, rail: indicator ? { ...indicator, ink: fg } : undefined };
       }
     }
     if (view.journeyRail) {

@@ -175,18 +175,25 @@ it.each([
   },
 );
 
-it("keeps a centered one-page marker and remeasures a replacement source with identical boundaries", () => {
+it("shows the page rail only while another page is reachable", () => {
   const onPages = vi.fn();
   const view = render(<Surface count={1} onPages={onPages} />);
   const revision = frame().revision;
-  const first = current();
-  expect(first.getAttribute("aria-label")).toBe("Current group 1 of 1");
+  const pageNavigation = () => screen.queryByRole("group", { name: "Page navigation" });
+  expect(pageNavigation()).toBeNull();
+  expect(frame().rail).toBeUndefined();
   expect(onPages).toHaveBeenLastCalledWith([0], 0);
   onPages.mockClear();
   view.rerender(<Surface count={1} source="new query" onPages={onPages} />);
   expect(frame().revision).not.toBe(revision);
   expect(onPages).toHaveBeenCalledTimes(1);
-  expect(rect(current())).toEqual(rect(first));
+  expect(pageNavigation()).toBeNull();
+  view.rerender(<Surface count={6} onPages={onPages} />);
+  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 2");
+  expect(frame().rail?.count).toBe(2);
+  view.rerender(<Surface count={1} onPages={onPages} />);
+  expect(pageNavigation()).toBeNull();
+  expect(frame().rail).toBeUndefined();
 });
 
 it("fits a section caption and full setting target above the footer on a landscape phone", () => {
@@ -212,8 +219,8 @@ it("fits a section caption and full setting target above the footer on a landsca
   expect(choice.h).toBeGreaterThanOrEqual(44);
   expect(choice.y - body.y).toBeGreaterThanOrEqual(19);
   expect(choice.y + choice.h).toBeLessThanOrEqual(rect(card("Cancel")).y);
-  const marker = rect(current());
-  expect(marker.y + marker.h / 2).toBeCloseTo(frame().rail!.y);
+  expect(screen.queryByRole("group", { name: "Page navigation" })).toBeNull();
+  expect(frame().rail).toBeUndefined();
 });
 
 it("returns from a generated result through the same rail as its originating work", () => {
@@ -624,7 +631,7 @@ it("keeps exact conversation text available to readers with a left scrollbar and
   expect(conversation.querySelectorAll("p")[0]!.textContent).toBe(request);
   expect(conversation.querySelectorAll("p")[1]!.textContent).toBe(reply);
   const action = rect(card("Generate layout"));
-  const oldGroup = current().getAttribute("aria-label");
+  expect(screen.queryByRole("group", { name: "Page navigation" })).toBeNull();
   const slider = screen.getByRole("scrollbar", {name:"Conversation position"});
   expect(slider.getAttribute("aria-valuenow")).toBe(slider.getAttribute("aria-valuemax"));
   expect(rect(slider).w).toBe(44);
@@ -648,7 +655,7 @@ it("keeps exact conversation text available to readers with a left scrollbar and
   scrub("pointermove", r.y+r.h-1);
   expect(slider.getAttribute("aria-valuenow")).toBe(slider.getAttribute("aria-valuemax"));
   scrub("pointerup",r.y+r.h-1);
-  expect(current().getAttribute("aria-label")).toBe(oldGroup);
+  expect(screen.queryByRole("group", { name: "Page navigation" })).toBeNull();
   expect(rect(card("Generate layout"))).toEqual(action);
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(card("Generate layout"));
@@ -745,7 +752,8 @@ it("follows the newest generated exchange only when already at the end or explic
   fireEvent.keyDown(reader,{key:"Home"});
   rerender(<Canvas view={transcript(16)}/>);
   expect(reader.getAttribute("aria-valuenow")).toBe("0");
-  expect(current().getAttribute("aria-label")).toBe("Current group 1 of 1");
+  expect(screen.queryByRole("group", { name:"Page navigation" })).toBeNull();
+  expect(frame().rail).toBeUndefined();
   rerender(<Canvas view={transcript(18,"explicit")}/>);
   expect(atEnd()).toBe(true);
 });

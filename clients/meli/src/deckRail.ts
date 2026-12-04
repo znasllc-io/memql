@@ -105,7 +105,8 @@ export interface RailGeometry {
 export function railGeometry(
   x: number, y: number, top: number, bottom: number,
   active: number, count: number,
-): RailGeometry {
+): RailGeometry | undefined {
+  if (count < 2) return undefined;
   const room = Math.max(0, Math.min(y - top, bottom - y));
   // Each visible stop owns a complete touch target. A short viewport can
   // show fewer neighbors while the gutter extends beside the footer.
