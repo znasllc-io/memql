@@ -40,6 +40,26 @@ func settingsLayoutAnswer() meliLayoutAnswer {
 	return meliLayoutAnswer{Status: "apply", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
 }
 
+func TestMeliLayoutRecoveryEnvelope(t *testing.T) {
+	now := time.Date(2026, 12, 3, 23, 59, 57, 200000000, time.UTC)
+	reset := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	w := httptest.NewRecorder()
+	meliGenerationWait(w, http.StatusTooManyRequests, "daily_layout_limit", "Daily limit reached.", reset, now)
+	var problem meliLayoutProblem
+	if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || w.Code != 429 || w.Header().Get("Retry-After") != "3" ||
+		problem.Code != "daily_layout_limit" || problem.Recovery.Kind != "retryAfter" ||
+		problem.Recovery.RetryAt != reset.Format(time.RFC3339Nano) || problem.Recovery.ServerTime != now.Format(time.RFC3339Nano) {
+		t.Fatalf("incorrect reset receipt: %v %s %v", w.Header(), w.Body.String(), err)
+	}
+	for status, kind := range map[int]string{400: "none", 403: "none", 410: "newAttempt", 422: "revise"} {
+		w := httptest.NewRecorder()
+		meliGenerationProblem(w, status, "Request guidance")
+		if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil || problem.Recovery.Kind != kind {
+			t.Fatalf("HTTP %d has incorrect recovery: %s", status, w.Body.String())
+		}
+	}
+}
+
 func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 	q := settingsGenerationRequest()
 	parse := func(d meliLayoutAnswer, prefs []contourPreference) (contourScene, string, error) {
@@ -311,4 +331,28 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	}
 	q.Instruction = "reuse id with a different instruction"
 	post("/regenerate", q, 400)
+
+	// Fill the remaining slots using only this isolated test owner. A quota
+	// refusal has no paid receipt, so the same UUID can be tried after reset.
+	var reset time.Time
+	for i := p.calls; i < contourDailyLimit; i++ {
+		_, reset, err = claimContourGeneration(ctx, pool, owner, "other", "shape", fmt.Sprintf("48919b1c-76a6-4c40-8742-%012d", i), "sample")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	q = settingsGenerationRequest()
+	q.RequestID = "70575e48-2003-43a7-88d6-8f682e900992"
+	var limited meliLayoutProblem
+	if err := json.Unmarshal(post("/regenerate", q, 429), &limited); err != nil || limited.Code != "daily_layout_limit" ||
+		limited.Recovery.RetryAt != reset.UTC().Format(time.RFC3339Nano) || p.calls != 3 {
+		t.Fatalf("quota crossed Fleet dispatch or lost the DB reset: %+v, calls=%d, err=%v", limited, p.calls, err)
+	}
+	if _, err := pool.ExecContext(ctx, "UPDATE memql_meli_scene_generations SET started_at=started_at-interval '1 day' WHERE owner_id=$1", owner); err != nil {
+		t.Fatal(err)
+	}
+	post("/regenerate", q, 200)
+	if p.calls != 4 {
+		t.Fatalf("explicit retry after reset called Fleet %d times", p.calls)
+	}
 }

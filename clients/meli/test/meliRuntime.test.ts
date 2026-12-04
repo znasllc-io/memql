@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/data";
+import { failureRecovery } from "../src/generationRecovery";
 import { catalog, ScopedIdentity } from "../src/runtime/access";
 import {
   approvalFromRow,
@@ -91,6 +92,23 @@ describe("Meli's authenticated transport", () => {
       message: "The request failed.",
       errorId: "ERR-a123ef",
     });
+  });
+  it("shares only the signed-in layout budget and keeps other retry deadlines local", async () => {
+    const path = "/meli/scenes/" + "0".repeat(64) + "/regenerate";
+    const request = api({ bearer: async () => "test", refresh: async () => null });
+    for (const code of [undefined, "daily_layout_limit"]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code }), {
+        status: 429, headers: { "Retry-After": "90" },
+      })));
+      await expect(request(path)).rejects.toMatchObject({
+        dailyLimit: code === "daily_layout_limit",
+        recovery: { kind: "retryAfter" },
+      });
+    }
+    const expired = api({ bearer: async () => null, refresh: async () => null });
+    const failure = await expired(path).catch((error) => error);
+    expect(failure.status).toBe(401);
+    expect(failureRecovery(failure).kind).toBe("none");
   });
   it("consumes independent PKCE pending records exactly once across tabs", async () => {
     const state = "a".repeat(43),

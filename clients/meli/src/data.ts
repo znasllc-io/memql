@@ -1,3 +1,4 @@
+import { LayoutRequestHint, readLayoutRecovery } from "./generationRecovery";
 import { MeliFailure, InputHint, supportId } from "./problems";
 import type { CredentialSource } from "./runtime/identity";
 import {
@@ -19,7 +20,7 @@ export function api(source: CredentialSource) {
   ): Promise<unknown> => {
     let bearer = await source.bearer();
     if (!bearer)
-      throw new InputHint("Your session has changed. Reconnect to continue.");
+      throw Object.assign(new InputHint("Your session has changed. Reconnect to continue."), { status: 401 });
     const request = () =>
       fetch(path, {
         method,
@@ -59,11 +60,14 @@ export function api(source: CredentialSource) {
             : "";
         const hints: Record<number, string> = {
           409: "This layout request is already running.",
+          410: "The previous layout attempt did not finish.",
           422: "This layout request could not be applied to the view.",
           429: "You’ve reached your daily layout generation limit. Your saved layouts are available.",
         };
-        const failure = hints[response.status]
-          ? new InputHint(text || hints[response.status])
+        const hint = hints[response.status];
+        const failure = hint
+          ? new LayoutRequestHint(text || hint, response.status, readLayoutRecovery(response, data),
+              response.status === 429 && record(data) && data.code === "daily_layout_limit")
           : new MeliFailure(
               text || "Codex could not finish this layout request.",
               data,
@@ -111,56 +115,59 @@ export async function fetchScene(
   const path = "/meli/scenes/" + key;
   const checked = (raw: unknown) =>
     checkedScene(raw, content.fields, content.segmented);
-  const rejected = Array.isArray(data.rejected)
-    ? data.rejected.flatMap((s) => checked(s) ?? [])
-    : [];
-  const starred = checked(data.starred);
-  const liked = Array.isArray(data.liked)
-    ? data.liked.flatMap((s) => checked(s) ?? [])
-    : [];
-  const cached = starred ?? checked(data.scene) ?? liked[0];
-  let proposal = content.proposed;
-  if (legacy) {
-    // Old receipts automatically saved 4 for long rows or 6 for short cards.
-    // Only that historical default is ambiguous; keep custom counts.
-    const initial = checked(content.proposed);
-    const first = initial?.parts?.find(
-      (part) => part.type === "records" || part.type === "summary",
-    );
-    const automatic = first?.type === "records" ? 4 : 6;
-    const migrate = (raw: unknown) => {
-      const scene = checked(raw);
-      if (!scene?.layout || scene.layout.pageSize !== automatic) return scene;
-      const layout = { ...scene.layout };
-      delete layout.pageSize;
-      return { ...scene, layout };
-    };
-    if (!cached && !rejected.length)
-      proposal = migrate(legacy.data.scene) ?? proposal;
-    const seen = new Set(rejected.map(sceneKey));
-    // Respect a newer current preference even if the corresponding legacy
-    // visual appears in the old rejection list.
-    if (cached) seen.add(sceneKey(cached));
-    if (Array.isArray(legacy.data.rejected))
+  // Old receipts automatically saved 4 for long rows or 6 for short cards.
+  // Only that historical default is ambiguous; keep custom counts.
+  const first = checked(content.proposed)?.parts?.find(
+    (part) => part.type === "records" || part.type === "summary",
+  );
+  const automatic = first?.type === "records" ? 4 : 6;
+  function migrate(raw: unknown) {
+    const scene = checked(raw);
+    if (!scene?.layout || scene.layout.pageSize !== automatic) return scene;
+    const layout = { ...scene.layout };
+    delete layout.pageSize;
+    return { ...scene, layout };
+  }
+  function snapshot(data: Data) {
+    const rejected = Array.isArray(data.rejected)
+      ? data.rejected.flatMap((s) => checked(s) ?? [])
+      : [];
+    const starred = checked(data.starred);
+    const liked = Array.isArray(data.liked)
+      ? data.liked.flatMap((s) => checked(s) ?? [])
+      : [];
+    const spec = starred ?? checked(data.scene) ?? liked[0] ?? null;
+    // Respect a newer selection in the deck even if it was excluded in the
+    // previous scope. Carry all other legacy exclusions over without voting.
+    if (Array.isArray(legacy?.data.rejected)) {
+      const seen = new Set(rejected.map(sceneKey));
+      if (spec) seen.add(sceneKey(spec));
       for (const raw of legacy.data.rejected) {
         const prior = migrate(raw);
-        if (!prior) continue;
-        const id = sceneKey(prior);
-        if (!seen.has(id)) {
-          seen.add(id);
+        if (prior && !seen.has(sceneKey(prior))) {
+          seen.add(sceneKey(prior));
           rejected.push(prior);
         }
       }
+    }
+    return { key, spec, rejected, liked, starred };
   }
-  if (cached) return { key, spec: cached, rejected, liked, starred };
-  const spec = compose(content, rejected, proposal);
-  if (!spec) return { key, spec: null, rejected, liked, starred };
-  const saved = await request(path, "PUT", { scene: spec }, signal);
-  return {
-    key,
-    spec: (record(saved) && checked(saved.scene)) || spec,
-    rejected,
-    liked,
-    starred,
-  };
+  const state = snapshot(data);
+  if (state.spec) return state;
+  const prior = legacy && !(Array.isArray(data.rejected) && data.rejected.some(checked))
+    ? migrate(legacy.data.scene)
+    : null;
+  const spec = compose(content, state.rejected, prior ?? content.proposed);
+  if (!spec) return state;
+  const saved = await request(path, "PUT", {
+    scene: spec,
+    ...(legacy ? { previousShape: legacy.key } : {}),
+  }, signal);
+  signal.throwIfAborted();
+  if (!record(saved)) return { ...state, spec };
+  // Another client may have registered its own first layout, cleared its
+  // favorite, or disliked this proposal while our initial GET was in flight.
+  const registered = snapshot(saved);
+  registered.spec ??= compose(content, registered.rejected, spec);
+  return registered;
 }

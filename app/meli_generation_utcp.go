@@ -76,10 +76,41 @@ func (q meliGenerationRequest) valid() bool {
 	return true
 }
 
-func meliGenerationProblem(w http.ResponseWriter, status int, message string) {
+type meliLayoutRecovery struct {
+	Kind       string `json:"kind"`
+	RetryAt    string `json:"retryAt,omitempty"`
+	ServerTime string `json:"serverTime,omitempty"`
+}
+
+type meliLayoutProblem struct {
+	Message  string             `json:"message"`
+	Code     string             `json:"code,omitempty"`
+	Recovery meliLayoutRecovery `json:"recovery"`
+}
+
+func writeMeliLayoutProblem(w http.ResponseWriter, status int, problem meliLayoutProblem) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"message": message})
+	_ = json.NewEncoder(w).Encode(problem)
+}
+
+func meliGenerationProblem(w http.ResponseWriter, status int, message string) {
+	kind := "none"
+	switch status {
+	case http.StatusGone:
+		kind = "newAttempt"
+	case http.StatusUnprocessableEntity:
+		kind = "revise"
+	}
+	writeMeliLayoutProblem(w, status, meliLayoutProblem{Message: message, Recovery: meliLayoutRecovery{Kind: kind}})
+}
+
+func meliGenerationWait(w http.ResponseWriter, status int, code, message string, retryAt, now time.Time) {
+	seconds := max(0, int(math.Ceil(retryAt.Sub(now).Seconds())))
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeMeliLayoutProblem(w, status, meliLayoutProblem{Code: code, Message: message, Recovery: meliLayoutRecovery{
+		Kind: "retryAfter", RetryAt: retryAt.UTC().Format(time.RFC3339Nano), ServerTime: now.UTC().Format(time.RFC3339Nano),
+	}})
 }
 
 func writeMeliGeneratedScene(w http.ResponseWriter, scene *contourScene) {
@@ -90,12 +121,10 @@ func writeMeliGeneratedScene(w http.ResponseWriter, scene *contourScene) {
 func (a *App) meliClaimProblem(w http.ResponseWriter, r *http.Request, err error, reset time.Time) {
 	switch {
 	case errors.Is(err, errContourDailyLimit):
-		seconds := max(1, int(math.Ceil(time.Until(reset).Seconds())))
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		meliGenerationProblem(w, 429, "You’ve reached your daily layout generation limit. You can continue using your saved layouts.")
+		meliGenerationWait(w, http.StatusTooManyRequests, "daily_layout_limit", "You’ve reached your daily layout generation limit. You can continue using your saved layouts.", reset, time.Now())
 	case errors.Is(err, errContourGenerationPending):
-		w.Header().Set("Retry-After", "2")
-		meliGenerationProblem(w, 409, "This layout request is already running.")
+		now := time.Now()
+		meliGenerationWait(w, http.StatusConflict, "layout_pending", "This layout request is already running.", now.Add(2*time.Second), now)
 	case errors.Is(err, errContourGenerationFailed):
 		meliGenerationProblem(w, 410, "The previous layout request did not finish. Try again to start a new one.")
 	case errors.Is(err, errContourGenerationConflict):

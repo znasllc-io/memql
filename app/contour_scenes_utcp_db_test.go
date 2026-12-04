@@ -64,7 +64,10 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 		}
 		return result
 	}
-	req("PUT", key, "{"+scene+"}", claims, 204)
+	initial := req("PUT", key, "{"+scene+"}", claims, 200)
+	if initial["starred"] == nil || len(initial["liked"].([]any)) != 1 {
+		t.Fatalf("first registration should immediately return its liked favorite: %v", initial)
+	}
 	if req("GET", key, "", claims, 200)["scene"] == nil {
 		t.Fatal("saved scene missing")
 	}
@@ -79,7 +82,7 @@ func TestContourSceneIsolationAndFeedback(t *testing.T) {
 		t.Fatal("another account received a saved view")
 	}
 	req("POST", key+"/feedback", "{"+scene+`,"liked":false}`, claims, 204)
-	req("PUT", key, "{"+scene+"}", claims, 204)
+	req("PUT", key, "{"+scene+"}", claims, 200)
 	state := req("GET", key, "", claims, 200)
 	if state["scene"] != nil || len(state["rejected"].([]any)) != 1 {
 		t.Fatalf("stale registration replaced feedback: %v", state)
@@ -265,5 +268,119 @@ func TestContourGenerationQuotaAndRetry(t *testing.T) {
 	}
 	if _, _, err = claimContourGeneration(ctx, pool, owner, "one", "shape-a", id(30), hash); err != nil {
 		t.Fatalf("yesterday's requests blocked today: %v", err)
+	}
+}
+
+func TestContourFirstFavorite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	reachable, err := dbtest.EnsureSchema(ctx)
+	if !reachable {
+		dbtest.Unreachable(t, "first favorite", dbtest.DSN(), err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN())))
+	defer pool.Close()
+	a := newAppWithDB(bun.NewDB(pool, pgdialect.New()), nil)
+	mux := http.NewServeMux()
+	a.registerMeliRoutes(mux)
+	owner := fmt.Sprintf("first-favorite-%d", time.Now().UnixNano())
+	defer pool.Exec("DELETE FROM memql_contour_scenes WHERE owner_id=$1", owner)
+	actor := verifier.AttachToContext(ctx, &verifier.VerifiedClaims{UserId: owner, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT})
+	scope := contourDigest([]byte("{}"))
+	type state struct {
+		Scene, Starred  *contourScene
+		Liked, Rejected []contourScene
+	}
+	put := func(shape string, f contourFeedback) (state, error) {
+		raw, err := json.Marshal(f)
+		if err != nil {
+			return state{}, err
+		}
+		r := httptest.NewRequest(http.MethodPut, "/meli/scenes/"+shape, strings.NewReader(string(raw))).WithContext(actor)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != 200 {
+			return state{}, fmt.Errorf("HTTP %d: %s", w.Code, w.Body.String())
+		}
+		var got state
+		err = json.Unmarshal(w.Body.Bytes(), &got)
+		return got, err
+	}
+	base := settingsGenerationRequest().Scene
+	key := contourDigest([]byte("concurrent"))
+	type result struct {
+		state state
+		err   error
+	}
+	responses := make(chan result, 8)
+	for i := 1; i <= 8; i++ {
+		go func(size int) {
+			proposed := base
+			proposed.Layout = &contourLayout{PageSize: &size}
+			got, err := put(key, contourFeedback{Scene: proposed})
+			responses <- result{got, err}
+		}(i)
+	}
+	var winner *contourScene
+	for range 8 {
+		r := <-responses
+		if r.err != nil || r.state.Starred == nil || r.state.Scene == nil || len(r.state.Liked) != 1 ||
+			!equivalentMeliLayout(*r.state.Scene, *r.state.Starred) || !equivalentMeliLayout(r.state.Liked[0], *r.state.Starred) {
+			t.Fatalf("concurrent registration: %+v", r)
+		}
+		if winner != nil && !equivalentMeliLayout(*winner, *r.state.Starred) {
+			t.Fatal("concurrent clients received different favorites")
+		}
+		winner = r.state.Starred
+	}
+	for _, action := range []string{"unstar", "dislike"} {
+		if err := (contourFeedback{Scene: *winner, Action: action}).persist(ctx, pool, owner, scope, key); err != nil {
+			t.Fatal(err)
+		}
+		got, err := put(key, contourFeedback{Scene: *winner})
+		if err != nil || got.Starred != nil || (action == "unstar" && len(got.Liked) != 1) || (action == "dislike" && (len(got.Rejected) != 1 || len(got.Liked) != 0)) {
+			t.Fatalf("registration replay after %s restored the initial state: %+v %v", action, got, err)
+		}
+	}
+	// The previous receipt scope used an explicit default page size. Opening the
+	// fitted deck must carry a real favorite, and never invent one for a user
+	// who unstarred, disliked, or simply had a neutral pre-upgrade descriptor.
+	for _, tc := range []struct {
+		name string
+		vote int
+		star bool
+	}{
+		{"favorite", 1, true}, {"unstarred", 1, false}, {"neutral", 0, false}, {"rejected", -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := contourDigest([]byte("old/" + tc.name))
+			old := base
+			count := 4
+			old.Layout = &contourLayout{PageSize: &count}
+			raw, _ := json.Marshal(old)
+			if _, err := pool.ExecContext(ctx, `INSERT INTO memql_contour_scenes(owner_id,account_scope,schema_hash,scene_hash,descriptor,preference,starred,reasons)
+				VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,'["My note"]'::jsonb)`, owner, scope, previous, contourDigest(raw), string(raw), tc.vote, tc.star); err != nil {
+				t.Fatal(err)
+			}
+			proposed := base
+			if tc.vote < 0 {
+				proposed.Accent = "blue"
+			}
+			newKey := contourDigest([]byte("new/" + tc.name))
+			got, err := put(newKey, contourFeedback{Scene: proposed, PreviousShape: previous})
+			if err != nil || got.Scene == nil || (got.Starred != nil) != tc.star || (len(got.Liked) == 1) != (tc.vote > 0) {
+				t.Fatalf("migrated preferences: %+v %v", got, err)
+			}
+			if tc.vote > 0 {
+				prefs, err := readContourPreferences(ctx, pool, owner, scope, newKey)
+				if err != nil || len(prefs) != 1 || len(prefs[0].Reasons) != 1 || prefs[0].Reasons[0] != "My note" {
+					t.Fatalf("migrated favorite lost reasoning: %+v, %v", prefs, err)
+				}
+			}
+		})
 	}
 }

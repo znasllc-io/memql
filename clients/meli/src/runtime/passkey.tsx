@@ -137,7 +137,7 @@ export function PlanPasskeyButton({
       width="179"
       height="46"
       style={{ border: 0, maxWidth: "100%" }}
-      title="Approve with passkey"
+      aria-label="Approve with passkey"
       allow={`publickey-credentials-get ${origin}`}
       referrerPolicy="no-referrer"
       onLoad={() =>

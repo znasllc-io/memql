@@ -13,6 +13,8 @@ import { fetchScene, type Request } from "./data";
 import type { Action } from "./Canvas";
 import type { ChoiceDeck } from "./choiceDeck";
 import { VisualHistory, type VisualRevision } from "./visualHistory";
+import { failureRecovery, LayoutRequestHint, remainingWait, useRecoveryCountdown } from "./generationRecovery";
+
 import {
   messageText,
   problem,
@@ -36,6 +38,10 @@ import {
   type FeedbackAction,
   type UtilityCapabilities,
 } from "./visualFeedback";
+
+// The verified API client belongs to one signed-in Meli. The same UTC budget
+// covers its utility and result views. A completed receipt may still be replayed.
+const knownDailyLimit = new WeakMap<Request, LayoutRequestHint>();
 
 export function useGeneratedScene(
   request: Request,
@@ -199,7 +205,7 @@ export function useGeneratedScene(
           state: "error",
           message: "This layout request was interrupted.",
         };
-        job.revision.retryable = true;
+        job.revision.recovery = { kind: "retry" };
       }
     }
     feedbackJob.current = null;
@@ -227,8 +233,8 @@ export function useGeneratedScene(
   }
   async function regenerate(noteText: string, retry?: VisualRevision) {
     if (!spec || !saved || !ready || pending.current) return;
-    const ctrl = new AbortController();
-    pending.current = ctrl;
+    if (retry && (retry !== activeRevision || !retry.recovery || remainingWait(retry.recovery) > 0)) return;
+    const previousRecovery = retry?.recovery;
     const revision =
       retry ??
       history.add(
@@ -239,8 +245,20 @@ export function useGeneratedScene(
         noteText,
         searchTurn,
       );
+    if (previousRecovery?.kind === "newAttempt") revision.requestId = crypto.randomUUID();
+    const limit = knownDailyLimit.get(request);
+    if (limit && remainingWait(limit.recovery) <= 0) knownDailyLimit.delete(request);
+    else if (limit && (!retry || previousRecovery?.kind === "newAttempt")) {
+      revision.recovery = limit.recovery;
+      revision.progress = { id: revision.id, state: "error", message: limit.message };
+      edit(null);
+      repaint();
+      return;
+    }
+    const ctrl = new AbortController();
+    pending.current = ctrl;
     feedbackJob.current = { revision };
-    revision.retryable = false;
+    revision.recovery = undefined;
     const began = performance.now();
     const progress = (state: "loading" | "error", message: string) => {
       revision.progress = { id: revision.id, state, message };
@@ -277,6 +295,7 @@ export function useGeneratedScene(
         saved.rejected,
       );
       if (!next) {
+        revision.recovery = { kind: "revise" };
         progress(
           "error",
           "The proposed layout doesn’t fit this view. You can revise your request.",
@@ -308,21 +327,10 @@ export function useGeneratedScene(
       repaint();
     } catch (e) {
       if (!ctrl.signal.aborted) {
-        const status =
-          record(e) && typeof e.status === "number" ? e.status : undefined;
-        const error = problem(
-          e,
-          "Meli couldn’t reach Codex to generate this layout.",
-        );
-        revision.retryable =
-          status === undefined ||
-          status === 409 ||
-          status === 410 ||
-          status === 429 ||
-          status >= 500;
-        // An interrupted response can still have been generated and billed. A
-        // replay with the same ID can recover that result without another call.
-        if (status === 410) revision.requestId = crypto.randomUUID();
+        const error = problem(e, "Meli couldn’t reach Codex to generate this layout.");
+        revision.recovery = failureRecovery(e);
+        if (e instanceof LayoutRequestHint && e.dailyLimit && e.recovery.kind === "retryAfter")
+          knownDailyLimit.set(request, e);
         progress("error", messageText(error));
         if (typeof error !== "string") reportNotice?.(error);
       }
@@ -391,6 +399,20 @@ export function useGeneratedScene(
     if (command.action === "regenerate") return regenerate(noteText);
     return vote(command.action, noteText);
   }
+  const recovery = activeRevision?.progress?.state === "error" ? activeRevision.recovery : undefined;
+  const duration = useRecoveryCountdown(recovery);
+  const recoveryActions: Action[] = [];
+  if (recovery?.kind === "revise") {
+    recoveryActions.push({ label: "Revise request", invoke: () => begin("regenerate") });
+  } else if (activeRevision && recovery && recovery.kind !== "none") {
+    recoveryActions.push({
+      label: "Try again",
+      detailLabel: duration,
+      description: duration ? "Available in " + duration : undefined,
+      disabled: !!duration || !ready || busy,
+      invoke: () => void regenerate(activeRevision.note, activeRevision),
+    });
+  }
   const disabled =
     !enabled || !ready || !spec || busy || !!activeRevision?.progress;
   const actions: Action[] = (["like", "dislike", "regenerate"] as const).map(
@@ -431,20 +453,7 @@ export function useGeneratedScene(
           explain("");
           repaint();
         },
-        activeRevision?.progress?.state === "error"
-          ? [
-              ...(activeRevision.retryable
-                ? [
-                    {
-                      label: "Try again",
-                      invoke: () =>
-                        void regenerate(activeRevision.note, activeRevision),
-                    },
-                  ]
-                : []),
-              { label: "Revise request", invoke: () => begin("regenerate") },
-            ]
-          : [],
+        recoveryActions,
       ),
     groupId: activeRevision?.id ?? historyOwner,
     ready,

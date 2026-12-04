@@ -157,3 +157,24 @@ describe("generated work controls", () => {
     expect(narrow.divider).toBeUndefined();
   });
 });
+
+it("fits a retry label, filled ink dot and live time inside a single 44px action", () => {
+  const paint = context(), c = paint as unknown as CanvasRenderingContext2D;
+  const retry = { label: "Try again", detailLabel: "10h 42m", disabled: true, invoke: vi.fn() };
+  const layout = layoutWorkControls(c, { actions: [retry] }, 212, true);
+  const box = layout.buttons[0]!;
+  expect(box.h).toBe(44);
+  expect(layout.buttons).toHaveLength(1);
+  expect(layout.divider).toBeUndefined();
+  drawWorkControls(c, layout, 0, 0, 0, 200, ink);
+  const texts = paint.fillText.mock.calls as unknown as [string, number, number, number][];
+  const [label, time] = texts;
+  const [x, y, radius] = paint.arc.mock.calls[0]!;
+  expect(texts.map((t) => t[0])).toEqual(["Try again", "10h 42m"]);
+  expect(paint.arc).toHaveBeenCalledTimes(1);
+  expect([y, radius]).toEqual([box.y + box.h / 2, 2]);
+  expect(label![1] - label![3] / 2).toBeGreaterThan(box.x);
+  expect(label![1] + label![3] / 2).toBeLessThan(x - radius);
+  expect(time![1] - time![3] / 2).toBeGreaterThan(x + radius);
+  expect(time![1] + time![3] / 2).toBeLessThan(box.x + box.w);
+});

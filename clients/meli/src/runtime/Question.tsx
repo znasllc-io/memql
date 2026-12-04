@@ -131,7 +131,6 @@ export function AskQuestion({
         <button
           type="submit"
           className="meli-submit"
-          title={question.resumeAnswer ? resumeLabel : "Send answer"}
           aria-label={
             busy
               ? "Sending answer"

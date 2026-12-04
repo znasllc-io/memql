@@ -7,6 +7,7 @@ export interface WorkControls {
 
 const font = "560 13px Inter, system-ui, sans-serif";
 const targetHeight = 44;
+const detailGap = 18;
 const topInset = 3, bottomInset = 6;
 export const workControlRowHeight = topInset + targetHeight + bottomInset;
 export const isPagingGlyph = (
@@ -30,7 +31,8 @@ export function layoutWorkControls(
           width,
           Math.max(
             compact ? 44 : 56,
-            Math.ceil(c.measureText(action.label).width) + (compact ? 15 : 30),
+            Math.ceil(c.measureText(action.label).width +
+              (action.detailLabel ? detailGap + c.measureText(action.detailLabel).width : 0)) + (compact ? 15 : 30),
           ),
         ),
   );
@@ -117,13 +119,16 @@ export function drawWorkControls(
   c.textAlign = "center";
   c.textBaseline = "middle";
   c.font = font;
+  const dot = (x: number, y: number) => {
+    c.beginPath();
+    c.arc(x, y, 2, 0, Math.PI * 2);
+    c.fillStyle = ink.muted;
+    c.fill();
+  };
   if (layout.divider) {
     const { x, y } = layout.divider;
     if (top + y >= viewportTop && top + y < viewportBottom) {
-      c.beginPath();
-      c.arc(left + x, top + y, 2, 0, Math.PI * 2);
-      c.fillStyle = ink.muted;
-      c.fill();
+      dot(left + x, top + y);
     }
   }
   for (const { action, x, y, w, h } of layout.buttons) {
@@ -142,6 +147,16 @@ export function drawWorkControls(
       cy = at + h / 2;
     if (isPagingGlyph(action.glyph)) {
       drawPagingArrow(c, action.glyph, cx, cy, color);
+    } else if (action.detailLabel) {
+      const labelWidth = c.measureText(action.label).width;
+      const detailWidth = c.measureText(action.detailLabel).width;
+      const scale = Math.min(1, (w - 12) / Math.max(1, labelWidth + detailGap + detailWidth));
+      const edge = cx - (labelWidth + detailGap + detailWidth) * scale / 2;
+      c.fillStyle = color;
+      c.fillText(action.label, edge + labelWidth * scale / 2, cy, labelWidth * scale);
+      dot(edge + (labelWidth + detailGap / 2) * scale, cy);
+      c.fillStyle = ink.muted;
+      c.fillText(action.detailLabel, edge + (labelWidth + detailGap + detailWidth / 2) * scale, cy, detailWidth * scale);
     } else {
       c.fillStyle = color;
       c.fillText(action.label, cx, cy, w - 16);

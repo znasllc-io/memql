@@ -247,7 +247,6 @@ export function HiveActionStrip({
           aria-haspopup={
             item.action.expanded === undefined ? undefined : "menu"
           }
-          title={item.action.label}
           style={boxStyle({
             x: item.x - offset,
             y: 0,

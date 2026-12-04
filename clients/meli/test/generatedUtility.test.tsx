@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GeneratedUtility, type UtilityItem } from "../src/GeneratedUtility";
 import type { CanvasView } from "../src/Canvas";
 import { InputHint } from "../src/problems";
+import { api } from "../src/data";
+import { Result } from "../src/Result";
 import { contentOf, sceneKey, shapeHash, type Scene } from "../src/scene";
 
 let surface: CanvasView;
@@ -115,6 +117,42 @@ const items = (): UtilityItem[] => [
   { id: "three", data: { name: "Unavailable", category: "Operators" } },
 ];
 describe("generated utility views", () => {
+  it("shows the first registration winner immediately and honors un-favorite on reopen", async () => {
+    let winner: Scene | null = null;
+    let favorite = true;
+    const request = vi.fn(async (_path: string, method = "GET", raw?: unknown) => {
+      const body = raw as { scene: Scene; action?: string };
+      if (method === "PUT") {
+        // Another device registered its list before this device proposed cards.
+        expect(body.scene.parts?.[0]?.type).toBe("summary");
+        winner = { ...body.scene, parts: [{ type: "records", fields: body.scene.fields }] };
+      }
+      if (method === "POST") {
+        expect(body.action).toBe("unstar");
+        favorite = false;
+        return null;
+      }
+      return { scene: winner, liked: winner ? [winner] : [], rejected: [], starred: favorite ? winner : null };
+    });
+    const ui = <GeneratedUtility scope="apps" items={items()} schema={schema} view={view} request={request} />;
+    const star = () => surface.feedbackActions!.find((a) => a.glyph === "star")!;
+    const like = () => surface.feedbackActions!.find((a) => a.glyph === "like")!;
+    const first = render(ui);
+    await waitFor(() => expect(star().pressed).toBe(true));
+    expect(like().pressed).toBe(true);
+    expect(layout()).toBe("stack");
+    act(() => star().invoke());
+    await waitFor(() => expect(star().pressed).toBe(false));
+    expect(like().pressed).toBe(true);
+    first.unmount();
+    render(ui);
+    await waitFor(() => expect(star().disabled).toBe(false));
+    expect(star().pressed).toBe(false);
+    expect(like().pressed).toBe(true);
+    expect(layout()).toBe("stack");
+    expect(request.mock.calls.filter(([,method]) => method === "PUT")).toHaveLength(1);
+  });
+
   it("loads and persists only a layout descriptor; stable item IDs stay bound to live authorized actions", async () => {
     const { request } = scenes(),
       rows = items();
@@ -1027,4 +1065,60 @@ describe("generated utility views", () => {
     const gets = request.mock.calls.filter(([, m]) => m === "GET");
     expect(gets[0]![0]).not.toBe(gets[1]![0]);
   });
+});
+
+it("shares a quota receipt across Settings, Apps and results, then retries the original ID only on request", async () => {
+  const saves = scenes(), attempts: string[] = [];
+  const serverTime = "2026-12-03T23:56:00.000Z", retryAt = "2026-12-04T00:00:00.000Z";
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+    code: "daily_layout_limit", message: "Daily limit reached.",
+    recovery: { kind: "retryAfter", serverTime, retryAt },
+  }), { status: 429 })));
+  const remote = api({ bearer: async () => "test", refresh: async () => null });
+  let localTime = Date.parse("2032-06-01T09:00:00Z");
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => localTime);
+  const request = (path: string, method = "GET", body?: unknown) => {
+    if (path.endsWith("/regenerate")) {
+      attempts.push((body as { requestId: string }).requestId);
+      if (attempts.length === 1) return remote(path, method, body);
+    }
+    return saves.request(path, method, body);
+  };
+  const ui = (scope: string) => <GeneratedUtility scope={scope} view={view} schema={schema}
+    items={items()} request={request} />;
+  const ask = async () => {
+    const action = () => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!;
+    await waitFor(() => expect(action().disabled).toBe(false));
+    act(() => action().invoke());
+    await act(async () => surface.command!.submit("Another view please"));
+    expect(surface.deck!.controls.map((a) => a.label)).toEqual(["Try again"]);
+    const retry = surface.deck!.controls[0]!;
+    expect(retry).toMatchObject({ disabled: true, detailLabel: "4m 00s" });
+    act(() => retry.invoke());
+    expect(attempts).toHaveLength(1);
+  };
+  try {
+    const settings = render(ui("settings"));
+    await ask();
+    const original = surface.deck!.progress!.id;
+    const apps = render(ui("apps"));
+    await ask();
+    apps.unmount();
+    const rows = render(<Result place={{ type: "result", app: "directory", tool: "records",
+      path: "root", label: "Records", data: [{ name: "Record" }], schema }} request={request} view={view} open={vi.fn()} />);
+    await ask();
+    rows.unmount();
+    settings.rerender(ui("settings"));
+    expect(surface.deck!.progress!.id).toBe(original);
+    localTime += 240000;
+    act(() => window.dispatchEvent(new Event("pageshow")));
+    expect(surface.deck!.controls[0]).toMatchObject({ label: "Try again", disabled: false });
+    expect(surface.deck!.controls[0]!.detailLabel).toBeUndefined();
+    expect(attempts).toHaveLength(1);
+    act(() => surface.deck!.controls[0]!.invoke());
+    await waitFor(() => expect(surface.deck!.progress).toBeUndefined());
+    expect(attempts).toEqual([attempts[0], attempts[0]]);
+  } finally {
+    clock.mockRestore();
+  }
 });

@@ -312,7 +312,6 @@ export function HivePlot({
           className="hit"
           data-camera-tool={button.id}
           aria-label={button.label}
-          title={button.label}
           style={{
             left: button.x - plot.x,
             top: button.y - plot.y,

@@ -113,7 +113,7 @@ it("discloses destructive targets, requires first-use consent and submits the bo
   fireEvent.click(approve);
   expect(calls).toEqual(["review"]);
   fireEvent.click(screen.getByRole("checkbox"));
-  const frame = (await screen.findByTitle(
+  const frame = (await screen.findByLabelText(
     "Approve with passkey",
   )) as HTMLIFrameElement;
   const origin = fixture.runtime.config.identityUrl;

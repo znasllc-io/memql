@@ -700,6 +700,7 @@ describe("Meli canvas scrolling", () => {
     fireEvent.click(options, { detail: 0 });
     expect(vote).not.toHaveBeenCalled();
     const group = screen.getByRole("group", { name: "View feedback" });
+    expect(surface.querySelector("[title], svg title, [role=tooltip]")).toBeNull();
     const actions = within(group).getAllByRole("button");
     expect(actions.map(a => a.textContent)).toEqual(["Favorite", "Like visual", "Dislike visual", "Regenerate visual"]);
     for (const [i, button] of actions.entries()) {

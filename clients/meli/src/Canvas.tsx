@@ -60,6 +60,7 @@ import { drawProductMark, productName } from "./identity";
 import { MeliFailure, type MeliMessage } from "./problems";
 export interface Action {
   label: string;
+  detailLabel?: string;
   invoke: () => void;
   glyph?: string;
   pressed?: boolean;
@@ -2491,7 +2492,6 @@ function CanvasSurface({
       aria-expanded={a.expanded}
       aria-controls={a.identity === "feedback-options" && a.expanded ? feedbackId : undefined}
       aria-haspopup={a.expanded === undefined || a.identity === "feedback-options" ? undefined : "menu"}
-      title={a.description && (a.controlGroup?.key === "deck-pages" || a.controlGroup?.key === "visual-feedback") ? a.label + " · " + a.description : a.label}
       style={{ ...rectStyle(a), ...(a.hiddenTarget ? { pointerEvents: "none" } : {}) }}
       disabled={a.disabled}
       onPointerEnter={(e) => {

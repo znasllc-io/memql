@@ -1,5 +1,6 @@
 import type { ChoiceDeck, ChoiceDeckTrail } from "./choiceDeck";
 import type { Scene } from "./scene";
+import type { LayoutRecovery } from "./generationRecovery";
 
 export interface VisualRevision {
   requestId: string;
@@ -9,7 +10,7 @@ export interface VisualRevision {
   start: number;
   progress?: ChoiceDeck["progress"];
   note: string;
-  retryable?: boolean;
+  recovery?: LayoutRecovery;
 }
 
 interface LayoutGroup {
