@@ -47,7 +47,7 @@ var gateInputs = []struct {
 	{"VERSION", ".", "TestEmbeddedFileCountsAreStable"},
 	{"component/database/memory-nodes/migrations/20260324000000_initial_setup.up.sql", ".", "TestEmbeddedFileCountsAreStable"},
 	{"component/identity/web/static/app.js", ".", "TestEmbeddedFileCountsAreStable"},
-	{"component/utcp/icon.svg", ".", "TestEmbeddedFileCountsAreStable"},
+	{"integrations/library/file_kinds.json", ".", "TestEmbeddedFileCountsAreStable"},
 	{"dsl/agents/prompts/plannerAgent.tmpl", ".", "TestEmbeddedFileCountsAreStable"},
 	{"examples/referencepack/dsl/namespace.pin", ".", "TestEmbeddedFileCountsAreStable"},
 	{"packs/reviewspack/dsl/namespace.pin", ".", "TestEmbeddedFileCountsAreStable"},

@@ -1407,7 +1407,17 @@ function kustomize_host_overrides() {
               value: utcp.${DOMAIN}
         - target:
             kind: Ingress
-            name: meli(-stream)?-front-door
+            name: meli-front-door
+          patch: |-
+            - op: replace
+              path: /spec/rules/0/host
+              value: meli.${DOMAIN}
+            - op: replace
+              path: /spec/tls/0/hosts/0
+              value: meli.${DOMAIN}
+        - target:
+            kind: Ingress
+            name: meli-stream-front-door
           patch: |-
             - op: replace
               path: /spec/rules/0/host
