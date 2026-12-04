@@ -169,7 +169,7 @@ func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, reque
 		var busy, completed, canceled bool
 		err := tx.QueryRowContext(ctx, `SELECT s.canceled,s.result_hash IS NOT NULL,`+meliPendingLayoutAttempt+`
 			FROM memql_meli_session_layouts s WHERE s.owner_id=$1 AND s.account_scope=$2 AND s.schema_hash=$3
-			AND s.goal_id=$4 AND s.stop_id=$5 AND s.group_key=$6 AND s.eligible AND s.superseded_by IS NULL FOR UPDATE`, owner, scope, shape, stop.Goal, stop.ID, stop.Group).Scan(&canceled, &completed, &busy)
+			AND s.goal_id=$4 AND s.stop_id=$5 AND s.group_key=$6 AND s.eligible AND s.next_stop_id IS NULL FOR UPDATE`, owner, scope, shape, stop.Goal, stop.ID, stop.Group).Scan(&canceled, &completed, &busy)
 		if errors.Is(err, sql.ErrNoRows) || completed {
 			return nil, reset, errMeliStopConflict
 		}
