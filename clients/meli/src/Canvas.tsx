@@ -71,6 +71,8 @@ export interface Action {
   pressed?: boolean;
   description?: string;
   emphasis?: "primary" | "secondary";
+  /** Override the footer's default ink dot at this action boundary. */
+  separatorBefore?: boolean;
   currentStep?: boolean;
   expanded?: boolean;
   disabled?: boolean;

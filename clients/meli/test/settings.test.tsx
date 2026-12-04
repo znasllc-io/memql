@@ -11,7 +11,8 @@ import { singleStop } from "../src/journeyRail";
 import type { CanvasView } from "../src/Canvas";
 
 let visual: ComponentProps<typeof GeneratedUtility>;
-vi.mock("../src/GeneratedUtility", () => ({
+vi.mock(import("../src/GeneratedUtility"), async (importOriginal) => ({
+  ...await importOriginal(),
   GeneratedUtility: (props: ComponentProps<typeof GeneratedUtility>) => {
     visual = props;
     return null;
@@ -72,7 +73,7 @@ it("previews appearance without writing, saves explicitly, and restores the curr
   expect(visual.view.appearance!.night).toBe(true);
   act(() => visual.view.appearance!.toggle());
   expect(option("light")?.selected).toBe(true);
-  expect(draft().changes).toEqual(["Appearance: Dark → Light"]);
+  expect(draft().changes).toEqual(["Appearance would change from Dark to Light."]);
   act(() => draft().close(false));
   expect(dismiss).toHaveBeenCalledOnce();
   expect(localStorage.getItem("contour.appearance")).toBe("dark");
@@ -127,7 +128,7 @@ it("stages authorized app choices across filtering, drops revoked choices, and o
   expect(save).not.toHaveBeenCalled();
   rerender(picker(apps, ["ask"]));
   expect(visual.view.subtitle).toContain("Fleet selected");
-  expect(draft().changes).toEqual(["App selection: None → Fleet"]);
+  expect(draft().changes).toEqual(["App selection would change from None to Fleet."]);
   act(() => draft().close(true));
   expect(base.position?.appSelection).toBeUndefined();
   expect(draft().changes).toEqual([]);
@@ -206,7 +207,7 @@ it("searches current settings locally while preserving the staged appearance thr
     "Search “workspace”",
   ]);
   expect(trail()).toMatchObject({ active: 2, authorityKey: authorized });
-  expect(draft().changes).toEqual(["Appearance: Follow device → Dark"]);
+  expect(draft().changes).toEqual(["Appearance would change from Follow device to Dark."]);
   rerender(canvas(true));
   expect(trail().authorityKey).not.toBe(authorized);
   expect(visual.items.map((item) => item.id)).toEqual(["workspace"]);

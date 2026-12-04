@@ -20,7 +20,7 @@ import {
   type Data,
   type Scene,
 } from "./scene";
-import { useGeneratedScene } from "./useGeneratedScene";
+import { useGeneratedScene, type EditorDraft } from "./useGeneratedScene";
 import { choiceLayout, choicePart } from "./visualFeedback";
 import type { DirectoryPageStep, PageRequest } from "./catalog";
 import type { WorkChoice, WorkChoices } from "./workChoices";
@@ -30,6 +30,10 @@ import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 
 export function fieldSubtitle(value?: string, required?: boolean, description?: string) {
   return [value || "Set value", required && "Required", description].filter(Boolean).join(" · ");
+}
+
+export function describeDraftChange(label: string, saved: string, proposed: string) {
+  return `${label} would change from ${saved} to ${proposed}.`;
 }
 
 export interface UtilityItem {
@@ -57,8 +61,7 @@ export interface UtilityPagination extends PageRequest {
   register?: (step: DirectoryPageStep | null) => void;
 }
 export interface UtilityControls {
-  /** Only display-safe change descriptions belong in this local review. */
-  draft?: { changes: readonly string[]; close: (save: boolean) => void };
+  draft?: EditorDraft;
   save?: Action;
   cancel?: Action;
   clearFilter?: Action;
@@ -205,7 +208,7 @@ export function GeneratedUtility({
     model,
     {
       choices: true,
-      discardReview: draft && dirty ? { changes: draft.changes, discard: () => draft.close(false) } : undefined,
+      discardReview: dirty ? draft : undefined,
       workGoalId,
       directory: directoryGoal && (scope === "settings" || scope === "apps") ? { goal: directoryGoal, surface: scope } : undefined,
       enabled: live.size > 0,

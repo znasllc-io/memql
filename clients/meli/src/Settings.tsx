@@ -4,7 +4,7 @@ import type { CanvasView } from "./Canvas";
 import { operationLabel, operationMode, operationPurpose, type DirectoryPageStep, type DirectorySearch } from "./catalog";
 import { type Tool } from "./scene";
 import type { Request } from "./data";
-import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
+import { describeDraftChange, GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 
 const modes: {
   value: Appearance;
@@ -190,7 +190,7 @@ export function Settings({
         clearFilter: search.clear,
         draft: {
           changes: draft !== undefined && draft !== current.preference
-            ? [`Appearance: ${appearanceName(current.preference)} → ${appearanceName(draft)}`] : [],
+            ? [describeDraftChange("Appearance", appearanceName(current.preference), appearanceName(draft))] : [],
           close,
         },
       }}

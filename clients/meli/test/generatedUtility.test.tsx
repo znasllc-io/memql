@@ -7,6 +7,7 @@ import { InputHint } from "../src/problems";
 import { api } from "../src/data";
 import { Result } from "../src/Result";
 import { Settings, workspaceDestinations } from "../src/Settings";
+import { AppPicker } from "../src/AppPicker";
 import { directorySearch } from "../src/catalog";
 import { Journey } from "../src/navigation";
 import { contentOf, sceneKey, shapeHash, type Scene } from "../src/scene";
@@ -182,9 +183,9 @@ describe("generated utility views", () => {
     expect(control("Save").disabled).toBe(true);
     choose("dark");
     act(() => control("Cancel").invoke());
-    expect(surface.deck!.controls.map(action => action.label)).toEqual(["Keep editing", "Discard changes"]);
+    expect(surface.deck!.controls.map(action => action.label)).toEqual(["Discard changes", "Keep editing", "Save changes"]);
     expect(surface.deck!.conversation?.messages?.at(-1)).toMatchObject({
-      speaker: "Meli", text: expect.stringContaining("Appearance: Follow device → Dark"),
+      speaker: "Meli", text: "You have unsaved changes.\n\nAppearance would change from Follow device to Dark.",
     });
     expect(dismiss).not.toHaveBeenCalled();
     const staleDiscard = control("Discard changes");
@@ -195,7 +196,7 @@ describe("generated utility views", () => {
     expect(dismiss).not.toHaveBeenCalled();
     choose("light");
     act(() => control("Cancel").invoke());
-    expect(surface.deck!.conversation?.messages?.at(-1)?.text).toContain("Appearance: Follow device → Light");
+    expect(surface.deck!.conversation?.messages?.at(-1)?.text).toContain("Appearance would change from Follow device to Light.");
     act(() => control("Discard changes").invoke());
     expect(dismiss.mock.calls).toEqual([[false]]);
     expect(position.appearanceDraft).toBeUndefined();
@@ -203,11 +204,47 @@ describe("generated utility views", () => {
     expect(design).not.toHaveBeenCalled();
     expect(request.mock.calls.filter(([path]) => /preview|regenerate/.test(path))).toEqual([]);
   });
+  it("saves the reviewed appearance directly with the editor's existing save behavior", async () => {
+    const {request, design} = scenes();
+    const dismiss = vi.fn(), position: NonNullable<CanvasView["position"]> = {};
+    localStorage.setItem("contour.appearance", "light");
+    render(<Settings accessKey="account" view={{...view, position}} request={request} receiptId="settings"
+      dismiss={dismiss} register={vi.fn()} search={directorySearch({type:"settings"}, vi.fn())} />);
+    await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
+    const control = (label: string) => surface.deck!.controls.find(action => action.label === label)!;
+    act(() => choices().find(choice => choice.id === "system")!.action!());
+    act(() => control("Cancel").invoke());
+    expect(surface.deck!.conversation?.announcement).toContain("Appearance would change from Light to Follow device.");
+    expect(localStorage.getItem("contour.appearance")).toBe("light");
+    act(() => control("Save changes").invoke());
+    expect(dismiss).toHaveBeenCalledExactlyOnceWith(true);
+    expect(position.appearanceDraft).toBeUndefined();
+    expect(localStorage.getItem("contour.appearance")).toBeNull();
+    expect(design).not.toHaveBeenCalled();
+  });
+  it("opens the staged app directly when its review is saved", async () => {
+    const {request, design} = scenes();
+    const save = vi.fn(), cancel = vi.fn(), position: NonNullable<CanvasView["position"]> = {};
+    render(<AppPicker accessKey="account" view={{...view, position}} request={request} receiptId="apps"
+      apps={new Map([["fleet", "Fleet"]])} tools={[]} save={save} cancel={cancel} register={vi.fn()}
+      directory={{ ids:["fleet"], start:0, sourceKey:"", selectStart:vi.fn() }} />);
+    await waitFor(() => expect(surface.feedbackActions?.[0]?.disabled).toBe(false));
+    const control = (label: string) => surface.deck!.controls.find(action => action.label === label)!;
+    act(() => choices().find(choice => choice.id === "fleet")!.action!());
+    act(() => control("Cancel").invoke());
+    expect(surface.deck!.conversation?.announcement).toContain("App selection would change from None to Fleet.");
+    expect(save).not.toHaveBeenCalled();
+    act(() => control("Save changes").invoke());
+    expect(save).toHaveBeenCalledExactlyOnceWith("fleet");
+    expect(cancel).not.toHaveBeenCalled();
+    expect(position.appSelection).toBeUndefined();
+    expect(design).not.toHaveBeenCalled();
+  });
   it("reviews the complete draft from an empty filtered editor, then invalidates an outdated confirmation", () => {
     const {request} = scenes(), close = vi.fn(), position = {};
     const ui = (changes: string[]) => <GeneratedUtility scope="empty-editor" view={{...view, position}}
       request={request} items={[]} schema={schema} controls={{draft:{changes, close}}} />;
-    const changes = ["Appearance: Light → Dark", "Start view: Day → Week"];
+    const changes = ["Appearance would change from Light to Dark.", "Start view would change from Day to Week."];
     const mounted = render(ui(changes));
     const action = (label: string) => surface.deck!.controls.find(control => control.label === label)!;
     act(() => action("Cancel").invoke());

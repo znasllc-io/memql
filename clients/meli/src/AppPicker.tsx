@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CanvasView } from "./Canvas";
-import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
+import { describeDraftChange, GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 import type { AppDirectory, DirectoryPageStep } from "./catalog";
 import type { Request } from "./data";
 import type { Tool } from "./scene";
@@ -108,7 +108,7 @@ export function AppPicker({
       }}
       controls={{
         draft: {
-          changes: selectedName ? [`App selection: None → ${selectedName}`] : [],
+          changes: selectedName ? [describeDraftChange("App selection", "None", selectedName)] : [],
           close(commit) {
             if (commit && (!selected || !apps.has(selected))) return;
             choose(undefined);

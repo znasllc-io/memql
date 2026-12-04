@@ -163,6 +163,37 @@ describe("generated work controls", () => {
     expect(stacked.buttons[1]!.y).toBeGreaterThan(stacked.buttons[0]!.y);
     expect(stacked.dividers).toHaveLength(0);
   });
+  it.each([140, 239, 720])("keeps the review separator between Keep editing and Save changes at %ipx", width => {
+    const c = context() as unknown as CanvasRenderingContext2D;
+    const actions: Action[] = [
+      { label: "Discard changes", invoke: vi.fn() },
+      { label: "Keep editing", emphasis: "secondary", separatorBefore: false, invoke: vi.fn() },
+      { label: "Save changes", emphasis: "primary", separatorBefore: true, invoke: vi.fn() },
+    ];
+    const { buttons, dividers } = layoutFeedbackFooter(c, actions, width, 0);
+    const [discard, keep, commit] = buttons;
+    expect(buttons.map(b => b.action.label)).toEqual(actions.map(a => a.label));
+    expect(dividers).toHaveLength(1);
+    const [dot] = dividers;
+    if (keep!.y === commit!.y) {
+      expect(dot!.x).toBe((keep!.x + keep!.w + commit!.x) / 2);
+      expect(dot!.y).toBe(keep!.y + keep!.h / 2);
+    } else {
+      expect(dot!.y).toBe((keep!.y + keep!.h + commit!.y) / 2);
+      expect(dot!.x).toBeGreaterThan(keep!.x);
+      expect(dot!.x).toBeLessThan(keep!.x + keep!.w);
+    }
+    if (discard!.y !== keep!.y) expect(keep!.x).toBe(0);
+    if (width >= 239) expect(keep!.y).toBe(commit!.y);
+    for (const [i, target] of buttons.entries()) {
+      expect(target.w).toBeGreaterThanOrEqual(44);
+      expect(target.h).toBeGreaterThanOrEqual(44);
+      expect(target.x + target.w).toBeLessThanOrEqual(width);
+      for (const next of buttons.slice(i + 1)) {
+        expect(next.x >= target.x + target.w || next.y >= target.y + target.h).toBe(true);
+      }
+    }
+  });
 });
 
 it("fits a retry label, filled ink dot and live time inside a single 44px action", () => {

@@ -7,15 +7,15 @@ import { useGeneratedScene } from "../src/useGeneratedScene";
 import { VisualHistory } from "../src/visualHistory";
 
 const deck: ChoiceDeck = {noun: "Settings", choices: {layout: "stack", items: []}, controls: [], start: 0, selectStart: vi.fn()};
-const changes = ["Appearance: Follow device → Dark", "App selection: None → Fleet"];
+const changes = ["Appearance would change from Follow device to Dark.", "App selection would change from None to Fleet."];
 
 it("opens a local review on an empty filtered view and revokes its controls after editing, navigation or a changed draft", () => {
   const request = vi.fn(async () => ({}));
-  const discard = vi.fn();
+  const close = vi.fn();
   const model = contentOf([], {});
   const {result, rerender} = renderHook(({authorityKey, changes}) =>
     useGeneratedScene(request, "test", {}, model, {
-      authorityKey, enabled: false, discardReview: {changes, discard},
+      authorityKey, enabled: false, discardReview: {changes, close},
     }), {initialProps: {authorityKey: "a", changes}});
   const frame = () => result.current.withHistory(deck);
   const open = () => {
@@ -27,9 +27,13 @@ it("opens a local review on an empty filtered view and revokes its controls afte
   expect(first.trail!.transition).toMatchObject({from: "original", to: first.sourceKey, direction: "forward"});
   expect(conversationMessages(first.conversation!)).toEqual([{speaker: "Meli", text: expect.stringContaining(changes.join("\n"))}]);
   expect(first.conversation!.announcement).toContain(changes.join("\n"));
-  expect(first.controls.map(a => a.label)).toEqual(["Keep editing", "Discard changes"]);
+  expect(first.controls.map(a => [a.label, a.emphasis, a.separatorBefore])).toEqual([
+    ["Discard changes", undefined, undefined],
+    ["Keep editing", "secondary", false],
+    ["Save changes", "primary", true],
+  ]);
   expect(result.current.layoutVersions).toEqual([]);
-  act(() => first.controls[0]!.invoke());
+  act(() => first.controls[1]!.invoke());
   expect(frame().trail!.groups).toHaveLength(1);
   expect(frame().trail!.transition).toMatchObject({from: first.sourceKey, to: "original", direction: "backward"});
 
@@ -38,17 +42,24 @@ it("opens a local review on an empty filtered view and revokes its controls afte
   expect(moved.conversation!.submission).not.toBe(first.conversation!.submission);
   act(() => moved.trail!.groups[0]!.open());
   const changed = open();
-  rerender({authorityKey: "a", changes: ["Appearance: Follow device → Light"]});
+  rerender({authorityKey: "a", changes: ["Appearance would change from Follow device to Light."]});
   expect(frame().conversation).toBeUndefined();
   const otherAccount = open();
   rerender({authorityKey: "b", changes});
   expect(frame().conversation).toBeUndefined();
-  act(() => [first, moved, changed, otherAccount].forEach(frame => frame.controls[1]!.invoke()));
-  expect(discard).not.toHaveBeenCalled();
+  act(() => [first, moved, changed, otherAccount].forEach(frame => {
+    frame.controls[0]!.invoke();
+    frame.controls[2]!.invoke();
+  }));
+  expect(close).not.toHaveBeenCalled();
 
   const current = open();
-  act(() => { current.controls[1]!.invoke(); current.controls[1]!.invoke(); });
-  expect(discard).toHaveBeenCalledTimes(1);
+  act(() => {
+    current.controls[2]!.invoke();
+    current.controls[2]!.invoke();
+    current.controls[0]!.invoke();
+  });
+  expect(close).toHaveBeenCalledExactlyOnceWith(true);
   expect(request).not.toHaveBeenCalled();
 });
 

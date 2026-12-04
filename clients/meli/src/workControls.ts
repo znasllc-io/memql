@@ -43,13 +43,13 @@ export function layoutWorkControls(
     commitStart--;
   const gaps = controls.actions.map((action, i) => {
     const betweenPair = action.emphasis === "primary" && controls.actions[i - 1]?.emphasis === "secondary";
-    if (betweenPair) {
+    const dot = i > 0 && (action.separatorBefore ?? (betweenPair || i === commitStart));
+    if (betweenPair && dot) {
       // Keep the pair on one line when a smaller gap still clears the 4px dot.
       const available = width - widths[i - 1]! - widths[i]!;
       return { width: Math.min(groupGap, Math.max(6, available)), dot: true };
     }
-    const startsGroup = i > 0 && i === commitStart;
-    return { width: startsGroup ? groupGap : gap, dot: startsGroup };
+    return { width: dot ? groupGap : gap, dot };
   });
   const commitWidth = widths.slice(commitStart).reduce(
     (total, w, i) => total + w + (i ? gaps[commitStart + i]!.width : 0), 0,
@@ -66,15 +66,16 @@ export function layoutWorkControls(
     let space = x ? gaps[i]!.width : 0;
     if (x && x + space + required > width) {
       x = 0;
-      const stackedPair = separateStackedPair && action.emphasis === "primary" &&
-        controls.actions[i - 1]?.emphasis === "secondary";
-      if (stackedPair) {
-        dividers.push({ x: Math.min(widths[i - 1]!, w) / 2, y: y + targetHeight + 4 });
+      const stackedDot = gaps[i]!.dot && (action.separatorBefore === true || (separateStackedPair &&
+        action.emphasis === "primary" && controls.actions[i - 1]?.emphasis === "secondary"));
+      if (stackedDot) {
+        const previous = buttons[i - 1]!;
+        dividers.push({ x: previous.x + Math.min(previous.w, w) / 2, y: y + targetHeight + 4 });
       }
-      y += targetHeight + (stackedPair ? 8 : 2);
+      y += targetHeight + (stackedDot ? 8 : 2);
       // Carry the dot with the pair when wrapping. On very narrow surfaces
       // give the commit buttons the full line.
-      space = separates && required + 6 <= width ? Math.min(groupGap, width - required) : 0;
+      space = gaps[i]!.dot && !stackedDot && separates && required + 6 <= width ? Math.min(groupGap, width - required) : 0;
     }
     if (gaps[i]!.dot && space)
       dividers.push({ x: x + space / 2, y: y + targetHeight / 2 });

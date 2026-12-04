@@ -461,7 +461,7 @@ export class VisualHistory {
       };
     }
     if (review) {
-      const text = "Leaving will discard the following changes.\n\n" + review.changes.join("\n");
+      const text = "You have unsaved changes.\n\n" + review.changes.join("\n");
       transcript = {
         ...transcript, submission: review.submission, announcement: text,
         messages: [...(transcript ? conversationMessages(transcript) : []), {speaker: "Meli", text}],

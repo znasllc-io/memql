@@ -73,12 +73,13 @@ function followsLayout(text: string, awaitingReply: boolean) {
 
 const knownDailyLimit = new WeakMap<Request, LayoutRequestHint>();
 
-interface DraftDiscard {
+export interface EditorDraft {
+  /** Display-safe descriptions of the differences from the saved values. */
   changes: readonly string[];
-  discard: () => void;
+  close: (save: boolean) => void;
 }
 
-function sameChanges(changes: readonly string[], draft?: DraftDiscard) {
+function sameChanges(changes: readonly string[], draft?: EditorDraft) {
   return !!draft && draft.changes.length === changes.length && changes.every((change, i) => change === draft.changes[i]);
 }
 
@@ -105,7 +106,7 @@ export function useGeneratedScene(
     start,
     discardReview,
   }: {
-    discardReview?: DraftDiscard;
+    discardReview?: EditorDraft;
     searchTurn?: number;
     reportNotice?: (failure: MeliFailure) => void;
     rememberSearch?: boolean;
@@ -619,17 +620,18 @@ export function useGeneratedScene(
   const duration = useRecoveryCountdown(recovery);
   const openingWait = useRecoveryCountdown(openRecovery);
   const recoveryActions: Action[] = [];
-  function finishDiscard(discard: boolean) {
+  function finishReview(decision: "keep" | "discard" | "save") {
     const current = draft.current;
     if (!review || !current || !sameChanges(review.changes, current) || activeHistory.current !== history ||
         owner.current !== historyOwner || currentSignature.current !== signature || !history.endDiscardReview(review, currentSearchTurn.current)) return;
     repaint();
-    if (discard) current.discard();
+    if (decision !== "keep") current.close(decision === "save");
   }
   if (review) {
     recoveryActions.push(
-      {label: "Keep editing", invoke: () => finishDiscard(false)},
-      {label: "Discard changes", invoke: () => finishDiscard(true)},
+      {label: "Discard changes", invoke: () => finishReview("discard")},
+      {label: "Keep editing", emphasis: "secondary", separatorBefore: false, invoke: () => finishReview("keep")},
+      {label: "Save changes", emphasis: "primary", separatorBefore: true, invoke: () => finishReview("save")},
     );
   } else if (conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status) {
     if (conversation.conversation.eligible !== undefined) {

@@ -880,7 +880,7 @@ it("keeps the ordinary transcript at its reading position on append and jumps di
 });
 
 it("announces the current discard review and clears its announcement on return", () => {
-  const review = "Leaving will discard the following changes.\n\nAppearance: Light → Dark";
+  const review = "You have unsaved changes.\n\nAppearance from Light to Dark.";
   const view: CanvasView = { key: "settings", heading: "Settings", deck: {
     ...makeDeck(0), start: 0, selectStart: vi.fn(),
   } };
