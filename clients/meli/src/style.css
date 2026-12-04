@@ -56,6 +56,18 @@ html:has(.contour.night),
   cursor: pointer;
   font-size: 0;
 }
+.contour .hit[data-deck-marker][aria-current="page"]:focus-visible::before {
+  content: "";
+  position: absolute;
+  right: calc(50% + 8px);
+  top: calc(50% - 1px);
+  width: 7px;
+  border-top: 2px solid #535782;
+  pointer-events: none;
+}
+.contour.night .hit[data-deck-marker]:focus-visible::before {
+  border-color: #b4b9e0;
+}
 /* One keyboard action with two visible pointer targets: the hexagon and its caption. */
 .contour .first-cell-hit {
   overflow: visible;

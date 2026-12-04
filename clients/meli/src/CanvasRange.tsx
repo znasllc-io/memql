@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, type PointerEvent } from "react";
 import type { Plot } from "./hiveCamera";
 
 const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
@@ -37,6 +37,10 @@ export function CanvasRange({
 }) {
   const touch = useRef<number | null>(null);
   const index = clamp(preview ?? active, max);
+  useLayoutEffect(() => {
+    // A removed scrollbar may never receive blur. Its replacement starts unfocused.
+    if (vertical) return () => setFocus(false);
+  }, [vertical, setFocus]);
   function stopAt(e: PointerEvent<HTMLInputElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
     const length = vertical ? rect.height : rect.width;

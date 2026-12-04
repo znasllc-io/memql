@@ -69,7 +69,6 @@ export interface Action {
   pressed?: boolean;
   description?: string;
   emphasis?: "primary" | "secondary";
-  circle?: boolean;
   currentStep?: boolean;
   expanded?: boolean;
   disabled?: boolean;
@@ -731,6 +730,13 @@ function CanvasSurface({
     const r = deckNavigation.current?.middle;
     return !!r && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
   }
+  function clearRailFocusForPointer() {
+    setListFocused(false);
+    const active = document.activeElement;
+    if (active instanceof HTMLButtonElement && active.hasAttribute("data-deck-marker") && surface.current?.contains(active)) {
+      active.blur();
+    }
+  }
   function jumpDeck(index: number, keepFocus = false) {
     const rail = deckNavigation.current?.rail;
     if (!rail || index < 0 || index >= rail.count || index === rail.active) return;
@@ -989,9 +995,9 @@ function CanvasSurface({
       if (focused === (a.identity ?? a.label)) {
         c.strokeStyle = accent;
         c.lineWidth = 2;
-        if (a.circle || a.controlGroup?.key === "visual-feedback" || a.identity === "feedback-options") {
+        if (a.controlGroup?.key === "visual-feedback" || a.identity === "feedback-options") {
           c.beginPath();
-          c.arc(x + bw / 2, y + bh / 2, a.circle ? 9 : 16, 0, Math.PI * 2);
+          c.arc(x + bw / 2, y + bh / 2, 16, 0, Math.PI * 2);
           c.stroke();
         } else c.strokeRect(x + 1, y + 1, bw - 2, bh - 2);
       }
@@ -1314,7 +1320,7 @@ function CanvasSurface({
         hit({
           label: (rel === 0 ? "Current group " : "Go to group ") + (page + 1) + " of " + rail.count,
           description: stop.description, identity: "deck-page/" + stop.key,
-          circle: true, currentPage: rel === 0, controlGroup: group, invoke: stop.open,
+          currentPage: rel === 0, controlGroup: group, invoke: stop.open,
         }, indicator.x - 22, indicator.y + rel * indicator.step - 22, 44, 44);
       }
     };
@@ -2487,6 +2493,7 @@ function CanvasSurface({
     // wheel even at its boundaries, including when it has nothing to scroll.
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || (e.target as Element).closest(".device-error, .hive-action-strip[data-fixed-hive], .hive-view-switch")) return;
+      clearRailFocusForPointer();
       if (e.cancelable) e.preventDefault();
       const unit =
         e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientHeight : 1;
@@ -2599,7 +2606,7 @@ function CanvasSurface({
       data-visual-action={a.controlGroup?.key === "visual-feedback" || undefined}
       data-feedback-disclosure={a.identity === "feedback-options" || undefined}
       role={a.controlGroup?.radio ? "radio" : undefined}
-      tabIndex={radioTabIndex}
+      tabIndex={a.currentPage === undefined ? radioTabIndex : a.currentPage ? 0 : -1}
       aria-label={a.label}
       aria-current={a.currentPage ? "page" : a.currentStep ? "step" : undefined}
       aria-description={a.description}
@@ -2621,7 +2628,8 @@ function CanvasSurface({
       }}
       onFocus={(e) => {
         if (e.currentTarget.matches(":focus-visible")) {
-          focus(a.identity ?? a.label);
+          // Rail focus belongs to its DOM button, outside the turning canvas frame.
+          focus(a.currentPage === undefined ? a.identity ?? a.label : "");
           a.reveal?.();
         }
         if (a.hiveGroup) engine.current?.highlightHive(a.hiveGroup);
@@ -2710,6 +2718,7 @@ function CanvasSurface({
           setFeedbackOpen(false);
       }}
       onPointerDownCapture={(e) => {
+        clearRailFocusForPointer();
         drag.current = false;
         if (
           !e.isPrimary ||
@@ -2766,7 +2775,7 @@ function CanvasSurface({
     >
       <canvas ref={canvas} aria-hidden="true" />
       {reading && reading.max > 0 && reading.track.h > 2 * workRailInset && !failure &&
-        <CanvasRange label="Conversation position" controls={readingId}
+        <CanvasRange key={reading.key} label="Conversation position" controls={readingId}
           box={reading.track} active={reading.offset} max={reading.max} vertical live
           inset={workRailInset} preview={null} setPreview={() => {}} setFocus={setListFocused}
           arrowStep={paragraphLeading} pageStep={Math.max(1, Math.round(reading.box.h*.85))}

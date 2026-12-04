@@ -410,6 +410,28 @@ it("announces the visible revision step and keeps its previous-group target avai
   expect(prior).toHaveBeenCalledWith(0);
 });
 
+it("tabs into the current rail dot and clears its focus when a wheel turn takes over", () => {
+  const ctx = document.createElement("canvas").getContext("2d")!;
+  const arc = vi.fn<CanvasRenderingContext2D["arc"]>();
+  ctx.arc = arc;
+  render(<Surface />);
+  const tabStops = () => within(group("Page navigation")).getAllByRole("button").filter(dot => dot.tabIndex === 0);
+  const first = current();
+  expect(tabStops()).toEqual([first]);
+  act(() => first.focus());
+  fireEvent.keyDown(first, {key:"ArrowDown"});
+  const second = current();
+  expect(second).not.toBe(first);
+  expect(document.activeElement).toBe(second);
+  expect(tabStops()).toEqual([second]);
+  const box = rect(second);
+  expect(arc).not.toHaveBeenCalledWith(box.x + box.w / 2, box.y + box.h / 2, 9, 0, Math.PI * 2);
+  fireEvent.wheel(second, {deltaY:100, clientX:box.x + 22, clientY:box.y + 22});
+  expect(current()).not.toBe(second);
+  expect(document.activeElement).not.toBe(second);
+  expect(tabStops()).toEqual([current()]);
+});
+
 it.each(["keyboard", "pointer"])(
   "announces a %s-submitted revision without focusing the active dot at dispatch or completion",
   (method) => {

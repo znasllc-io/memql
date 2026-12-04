@@ -288,6 +288,13 @@ describe("Meli canvas scrolling", () => {
     };
     const { container, rerender } = render(<Canvas view={view} />);
     const marker = screen.getByRole("scrollbar", { name: "Work list position" });
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const rect = vi.fn<CanvasRenderingContext2D["fillRect"]>();
+    const arc = vi.fn<CanvasRenderingContext2D["arc"]>();
+    ctx.fillRect = rect;
+    ctx.arc = arc;
+    const center = parseFloat(marker.style.left) + parseFloat(marker.style.width) / 2;
+    const hasFocusTick = () => rect.mock.calls.some(([x, , w, h]) => x === center - 15 && w === 7 && h === 2);
     expect(
       screen.queryByRole("button", { name: /Next page|Previous page/i }),
     ).toBeNull();
@@ -310,8 +317,11 @@ describe("Meli canvas scrolling", () => {
       wheel(marker, 100);
     });
     expect(marker.getAttribute("aria-valuenow")).toBe("1");
+    expect(hasFocusTick()).toBe(false);
     expect(plot.style.cssText).toBe(bounds);
     fireEvent.keyDown(marker, { key: "End" });
+    expect(hasFocusTick()).toBe(true);
+    expect(arc.mock.calls.filter(([x]) => x === center).every(([, , r]) => r <= 4)).toBe(true);
     expect(marker.getAttribute("aria-valuetext")).toMatch(/127 of 127$/);
     expect(
       screen.getByRole("button", { name: "Work 127 · Open" }),
@@ -328,6 +338,10 @@ describe("Meli canvas scrolling", () => {
     expect(
       screen.queryByRole("scrollbar", { name: "Work list position" }),
     ).toBeNull();
+    rect.mockClear();
+    rerender(<Canvas view={view} />);
+    expect(screen.getByRole("scrollbar", { name: "Work list position" })).toBeTruthy();
+    expect(hasFocusTick()).toBe(false);
   });
 
   it.each([

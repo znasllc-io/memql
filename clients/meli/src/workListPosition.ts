@@ -55,12 +55,7 @@ export function drawScrollPosition(c: CanvasRenderingContext2D, rail: Plot, rati
   c.arc(x, y, 4, 0, Math.PI * 2);
   c.fillStyle = ink;
   c.fill();
-  if (focused) {
-    c.beginPath();
-    c.arc(x, y, 8, 0, Math.PI * 2);
-    c.strokeStyle = ink;
-    c.stroke();
-  }
+  if (focused) c.fillRect(x - 15, y - 1, 7, 2);
   c.restore();
 }
 
