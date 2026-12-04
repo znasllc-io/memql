@@ -378,28 +378,51 @@ it("announces the visible revision step and keeps its previous-group target avai
   expect(prior).toHaveBeenCalledWith(0);
 });
 
-it("hands keyboard focus from a submitted command to its new progress group", () => {
-  const groups = [
-    { id: "original", label: "All settings", start: 0, open: vi.fn() },
-    { id: "revision", label: "Another layout", start: 0, open: vi.fn() },
-  ];
-  const deck: ChoiceDeck = {
-    ...makeDeck(1), start: 0, selectStart: vi.fn(),
-    trail: { authorityKey: "owner", active: 0, groups: groups.slice(0, 1) },
-  };
-  const view: CanvasView = { key: "settings", heading: "Settings", deck, ask: vi.fn() };
-  const command = { label: "Regenerate", id: 1, busy: false, submit: vi.fn(), cancel: vi.fn() };
-  const ui = render(<Canvas view={{ ...view, command }} />);
-  expect(document.activeElement).toBe(screen.getByRole("textbox"));
-  ui.rerender(<Canvas view={{
-    ...view,
-    deck: {
-      ...deck, trail: { authorityKey: "owner", active: 1, groups },
-      progress: { id: "revision", state: "loading", message: "Saving your layout…" },
-    },
-  }} />);
-  expect(document.activeElement).toBe(card("Current group 2 of 2"));
-});
+it.each(["keyboard", "pointer"])(
+  "announces a %s-submitted revision without focusing the active dot at dispatch or completion",
+  (method) => {
+    const groups = [
+      { id: "original", label: "All settings", start: 0, open: vi.fn() },
+      { id: "revision", label: "Another layout", start: 0, open: vi.fn() },
+    ];
+    let finish!: () => void;
+    function Settings() {
+      const [stage, setStage] = useState<"editing" | "loading" | "complete">("editing");
+      finish = () => setStage("complete");
+      return <Canvas view={{
+        key: "settings", heading: "Settings", ask: vi.fn(),
+        command: stage === "editing" ? {
+          label: "Regenerate", id: 1, busy: false, cancel: vi.fn(),
+          submit: () => setStage("loading"),
+        } : undefined,
+        deck: {
+          ...makeDeck(stage === "loading" ? 0 : 1), noun: "Settings", start: 0, selectStart: vi.fn(),
+          progress: stage === "loading" ? { id: "revision", state: "loading", message: "Saving your layout…" } : undefined,
+          trail: { authorityKey: "owner", active: stage === "editing" ? 0 : 1,
+            groups: stage === "editing" ? groups.slice(0, 1) : groups },
+        },
+      }} />;
+    }
+    render(<Settings />);
+    const composer = screen.getByRole("textbox", { name: "Regenerate feedback note" });
+    expect(document.activeElement).toBe(composer);
+    fireEvent.change(composer, { target: { value: "Give me another view" } });
+    if (method === "keyboard") fireEvent.keyDown(composer, { key: "Enter" });
+    else {
+      const submit = card("Submit Regenerate feedback");
+      act(() => submit.focus());
+      fireEvent.click(submit, { detail: 1 });
+    }
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Saving your layout…");
+    expect(document.activeElement).toBe(status);
+    expect(current().matches(":focus-visible")).toBe(false);
+    act(() => finish());
+    expect(status.textContent).toContain("Settings, 1 total");
+    expect(document.activeElement).toBe(status);
+    expect(current().matches(":focus-visible")).toBe(false);
+  },
+);
 
 it("uses one tab stop and keyboard selection within a segmented setting, leaving its workspace action independent", () => {
   vi.stubGlobal("innerWidth", 320);

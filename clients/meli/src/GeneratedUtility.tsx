@@ -25,12 +25,12 @@ import { choiceLayout, choicePart } from "./visualFeedback";
 import type { DirectoryPageStep, PageRequest } from "./catalog";
 import type { WorkChoice, WorkChoices } from "./workChoices";
 import { maxSegments } from "./segmentedChoices";
-import type { ChoiceDeck } from "./choiceDeck";
+import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 
 export interface UtilityItem {
   id: string;
   data: Data;
-  open?: () => void;
+  open?: (origin?: DeckAnchor) => void;
   selected?: boolean;
   icon?: WorkChoice["icon"];
 }
@@ -193,13 +193,14 @@ export function GeneratedUtility({
         deck: paged,
         controls: hasControls,
         segmented,
-        viewLabel: scope,
+        viewLabel: pagination?.noun ?? scope,
       },
       historyOwner:
         pagination?.trail?.groups[pagination.trail.active]?.id ??
         (pagination?.sourceKey || "original"),
       authorityKey: JSON.stringify([windowKey, authorityKey]),
       rememberSearch: !!pagination?.trail,
+      historyPosition: pagination?.trail ? view.position : undefined,
       searchTurn: pagination?.trail?.transition?.serial,
       reportNotice: view.reportNotice,
       start: pagination?.start,
@@ -475,7 +476,10 @@ export function GeneratedUtility({
           group: label || undefined,
           ...(item.selected !== undefined ? { selected: item.selected } : {}),
           ...(item.open
-            ? { action: () => latest.current.get(id)?.open?.() }
+            ? { action: () => latest.current.get(id)?.open?.({
+                group: visual.groupId,
+                start: pages.current?.starts[pages.current.active] ?? pagination?.start,
+              }) }
             : {}),
         };
       }),

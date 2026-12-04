@@ -17,12 +17,17 @@ import {
 import { layoutWorkControls, workControlRowHeight } from "./workControls";
 import { feedbackHeight } from "./workFeedback";
 
+export interface DeckAnchor {
+  group: string;
+  start?: number; // Omit to follow the whole group.
+}
 export interface ChoiceDeckTrail {
   active: number;
   groups: {
     id: string;
     label: string;
     start: number;
+    after?: DeckAnchor;
     open: (start?: number) => void;
   }[];
   authorityKey: string;
@@ -31,7 +36,7 @@ export interface ChoiceDeckTrail {
     serial: number;
     from: string;
     to: string;
-    visualRevision?: boolean;
+    allowLayoutChange?: boolean;
     direction: "forward" | "backward";
   };
 }

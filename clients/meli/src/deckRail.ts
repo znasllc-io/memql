@@ -36,29 +36,49 @@ export function deckRail(
   const existing = new Set(trail.groups.map((group) => group.id));
   for (const id of memory.pages.keys())
     if (!existing.has(id)) memory.pages.delete(id);
-  const parts = trail.groups.map((group) => ({
-    group,
-    starts: memory.pages.get(group.id) ?? [group.start],
-  }));
-  const position =
-    active +
-    parts
-      .slice(0, trail.active)
-      .reduce((sum, part) => sum + part.starts.length, 0);
+  // Split only the range that contains a drill-in source. A large directory
+  // still stores one range per group plus one per insertion, not one per row.
+  type Part = { group: typeof current; starts: number[]; from: number; to: number };
+  const parts: Part[] = [];
+  for (const group of trail.groups) {
+    const pages = memory.pages.get(group.id) ?? [group.start];
+    const part = { group, starts: pages, from: 0, to: pages.length };
+    const after = group.after;
+    if (after) {
+      const parent = parts.find((p) => p.group.id === after.group);
+      if (parent) {
+        const next = parent.starts.findIndex((start) => start > (after.start ?? Infinity));
+        const page = Math.max(0, (next < 0 ? parent.starts.length : next) - 1);
+        const at = parts.findIndex((p) => p.group === parent.group && p.from <= page && page < p.to);
+        const split = parts[at]!;
+        parts.splice(at, 1, { ...split, to: page + 1 }, part,
+          ...(page + 1 < split.to ? [{ ...split, from: page + 1 }] : []));
+        continue;
+      }
+    }
+    parts.push(part);
+  }
+  let position = 0, count = 0;
+  for (const part of parts) {
+    if (part.group.id === current.id && part.from <= active && active < part.to)
+      position = count + active - part.from;
+    count += part.to - part.from;
+  }
   return {
     active: position,
-    count: parts.reduce((sum, part) => sum + part.starts.length, 0),
+    count,
     at: (i: number) => {
       let offset = i;
       for (const part of parts) {
-        if (offset < part.starts.length) {
-          const start = part.starts[offset]!;
+        if (offset < part.to - part.from) {
+          const index = part.from + offset;
+          const start = part.starts[index]!;
           return {
             key: part.group.id + "/" + start,
             description:
               part.group.label +
               (part.starts.length > 1
-                ? " · Page " + (offset + 1) + " of " + part.starts.length
+                ? " · Page " + (index + 1) + " of " + part.starts.length
                 : ""),
             open: () => {
               if (current.id !== part.group.id) part.group.open(start);
@@ -66,7 +86,7 @@ export function deckRail(
             },
           };
         }
-        offset -= part.starts.length;
+        offset -= part.to - part.from;
       }
       throw new RangeError("Page indicator outside the collection history");
     },

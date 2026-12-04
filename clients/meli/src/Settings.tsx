@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { setAppearance, useAppearance, type Appearance } from "./appearance";
 import type { CanvasView } from "./Canvas";
-import type { DirectoryPageStep, DirectorySearch } from "./catalog";
+import { operationMode, operationPurpose, type DirectoryPageStep, type DirectorySearch } from "./catalog";
+import { title, type Tool } from "./scene";
 import type { Request } from "./data";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 
@@ -42,12 +43,27 @@ const schema = {
   },
 };
 
+export const workspaceDestinations = new Map([
+  ["workspace", { label: "Workspace settings", noun: "operations" }],
+]);
+const operationSchema = {
+  type: "array",
+  items: {
+    type: "object",
+    properties: {
+      name: { type: "string" },
+      description: { type: "string" },
+      category: { type: "string", enum: ["Read from cluster", "Plan with agent"] },
+    },
+  },
+};
+
 export function Settings({
   view,
   request,
   receiptId,
   dismiss,
-  workspaceSettings,
+  workspace,
   search,
   accessKey,
   register,
@@ -56,7 +72,11 @@ export function Settings({
   request: Request;
   receiptId: string;
   dismiss: () => void;
-  workspaceSettings?: () => void;
+  workspace?: {
+    tools: Tool[];
+    select: (tool: Tool) => void;
+    startWork?: () => void;
+  };
   search: DirectorySearch;
   accessKey: string;
   register: (step: DirectoryPageStep | null) => void;
@@ -85,7 +105,7 @@ export function Settings({
       open: () => choose(value),
     }),
   );
-  if (workspaceSettings)
+  if (workspace)
     items.push({
       id: "workspace",
       data: {
@@ -93,14 +113,27 @@ export function Settings({
         description: "Open your workspace configuration.",
         category: "Workspace",
       },
-      open: workspaceSettings,
+      open: (origin) => search.openDestination?.("workspace", origin),
     });
   // Search a name first: “Dark” names one mode, even though the Light
   // description also mentions dark ink. Broader terms can match category or copy.
-  const named = items.filter((item) => search.matches(String(item.data.name)));
+  const tools = workspace?.tools.filter((tool) => tool.app === "settings") ?? [];
+  const inWorkspace = !!workspace && search.destination === "workspace";
+  const choices: UtilityItem[] = inWorkspace
+    ? tools.map((tool) => ({
+        id: tool.name,
+        data: {
+          name: title(tool.name),
+          description: operationPurpose(tool) ?? "",
+          category: operationMode(tool),
+        },
+        open: () => workspace.select(tool),
+      })).sort((a, b) => a.data.name.localeCompare(b.data.name))
+    : items;
+  const named = choices.filter((item) => search.matches(String(item.data.name)));
   const matches = named.length
     ? named
-    : items.filter((item) =>
+    : choices.filter((item) =>
         search.matches(
           String(item.data.description),
           String(item.data.category),
@@ -111,24 +144,25 @@ export function Settings({
   const authorityKey = JSON.stringify([
     accessKey,
     items.map((item) => item.id),
+    tools.map((tool) => [tool.name, tool.kind, tool.subject, tool.collection, tool.description]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   ]);
   const pagination = search.pagination;
   return (
     <GeneratedUtility
       scope="settings"
       sectionField="category"
-      exclusiveGroup="Appearance"
+      exclusiveGroup={inWorkspace ? undefined : "Appearance"}
       items={matches}
       pagination={
         pagination && {
           ...pagination,
-          noun: "Settings",
+          noun: inWorkspace ? "Workspace settings" : "Settings",
           filtered: !!search.clear,
           trail: { ...pagination.trail, authorityKey },
           register,
         }
       }
-      schema={schema}
+      schema={inWorkspace ? operationSchema : schema}
       request={request}
       receiptId={receiptId}
       controls={{
@@ -143,11 +177,16 @@ export function Settings({
       view={{
         ...view,
         ...search.view,
-        actions: [search.action],
+        actions: [
+          search.action,
+          ...(inWorkspace && workspace.startWork ? [{ label: "Start work here", invoke: workspace.startWork }] : []),
+        ],
         heading: "Settings",
         subtitle:
           search.status(matches.length) ??
-          "Choose an appearance for this device.",
+          (inWorkspace
+            ? tools.length ? "Choose a workspace operation." : "No workspace operations available."
+            : "Choose an appearance for this device."),
         back: undefined,
         trail: undefined,
         appearance: {

@@ -59,7 +59,7 @@ it("turns across different fitted layouts only for an explicit visual revision i
   pending.progress = working;
   pending.trail!.turn = { serial: 1, from: "first", to: "second", direction: "forward" };
   expect(turnDirection(original, pending)).toBe(0);
-  pending.trail!.turn.visualRevision = true;
+  pending.trail!.turn.allowLayoutChange = true;
   expect(turnDirection(original, pending)).toBe(1);
   expect(revealsRevision(pending, final)).toBe(true);
   expect(revealsRevision(pending, original)).toBe(false);

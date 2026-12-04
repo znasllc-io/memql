@@ -268,10 +268,10 @@ describe("generated utility views", () => {
     };
     render(<GeneratedUtility {...props} request={request} />);
     await waitFor(() =>
-      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
     );
     const original = layout();
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     const note = "Just select a different view for Settings please";
     let completion: unknown;
     act(() => {
@@ -336,9 +336,9 @@ describe("generated utility views", () => {
         />,
       );
       await waitFor(() =>
-        expect(surface.feedbackActions![2]?.disabled).toBe(false),
+        expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
       );
-      act(() => surface.feedbackActions![2]!.invoke());
+      act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
       await act(async () => surface.command!.submit("use a vertical list"));
       expect(surface.deck!.progress).toMatchObject({ state: "error" });
       const id = surface.deck!.progress!.id;
@@ -396,11 +396,11 @@ describe("generated utility views", () => {
     );
     const { rerender } = render(ui(0));
     await waitFor(() =>
-      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
     );
     const original = layout();
     rerender(ui(1));
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     let completion: unknown;
     act(() => {
       completion = surface.command!.submit("use a list");
@@ -418,6 +418,49 @@ describe("generated utility views", () => {
     expect(surface.deck!.trail!.active).toBe(2);
   });
 
+  it("finishes a revision in its originating shape and restores it after returning from an operation", async () => {
+    const saved = scenes();
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    const request = async (path: string, method = "GET", body?: unknown, signal?: AbortSignal) => {
+      if (path.endsWith("/regenerate")) {
+        await gate;
+        expect(signal!.aborted).toBe(false);
+      }
+      return saved.request(path, method, body);
+    };
+    const position = {};
+    const groups = ["Settings", "Workspace settings"].map((label, index) => ({
+      id: "group-" + index, label, start: 0, open: vi.fn(),
+    }));
+    const ui = (active: number) => (
+      <GeneratedUtility scope="settings" items={items()} request={request} view={{ ...view, position }}
+        schema={active ? { ...schema, title: "Workspace operations" } : schema}
+        pagination={{ noun: groups[active]!.label, start: 0, selectStart: vi.fn(),
+          sourceKey: groups[active]!.id, trail: { groups, active, authorityKey: "allowed" } }}
+      />
+    );
+    const mounted = render(ui(0));
+    const regenerate = () => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!;
+    await waitFor(() => expect(regenerate().disabled).toBe(false));
+    act(() => regenerate().invoke());
+    let completion: unknown;
+    act(() => { completion = surface.command!.submit("A different view please"); });
+    mounted.rerender(ui(1));
+    expect(surface.deck!.progress).toBeUndefined();
+    await act(async () => { finish(); await completion; });
+    expect(layout()).toBe("grid");
+    expect(surface.deck!.trail!.groups[surface.deck!.trail!.active]!.id).toBe("group-1");
+    mounted.unmount();
+    const returned = render(ui(1));
+    returned.rerender(ui(0));
+    await waitFor(() => expect(regenerate().disabled).toBe(false));
+    expect(layout()).toBe("stack");
+    const rail = surface.deck!.trail!;
+    expect(rail.groups[rail.active]!.id).toContain("group-0/layout-");
+    expect(saved.design).toHaveBeenCalledOnce();
+  });
+
   it("fits legacy receipt batches into the revision rail when one is regenerated", async () => {
     const { request } = scenes();
     render(
@@ -433,10 +476,10 @@ describe("generated utility views", () => {
       />,
     );
     await waitFor(() =>
-      expect(surface.feedbackActions![2]?.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
     );
     expect(surface.deck).toBeUndefined();
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await act(async () => surface.command!.submit("use a list"));
     const deck = surface.deck!;
     expect(deck.trail!.groups).toHaveLength(2);
@@ -457,10 +500,10 @@ describe("generated utility views", () => {
     const first = render(<GeneratedUtility {...props} />);
     const button = (label: string) =>
       surface.feedbackActions!.find((action) => action.label === label)!;
-    await waitFor(() => expect(button("Default layout").disabled).toBe(false));
+    await waitFor(() => expect(button("Favorite").disabled).toBe(false));
     const original = layout();
-    act(() => button("Default layout").invoke());
-    await waitFor(() => expect(button("Default layout").pressed).toBe(true));
+    act(() => button("Favorite").invoke());
+    await waitFor(() => expect(button("Favorite").pressed).toBe(true));
     expect(button("Like visual").pressed).toBe(true);
     expect(surface.command).toBeUndefined();
     act(() => button("Like visual").invoke());
@@ -476,15 +519,15 @@ describe("generated utility views", () => {
       surface.command!.submit("just come up with something different"),
     );
     expect(layout()).not.toBe(original);
-    expect(button("Default layout").pressed).toBe(false);
+    expect(button("Favorite").pressed).toBe(false);
     expect(design).toHaveBeenCalledOnce();
     first.unmount();
     render(<GeneratedUtility {...props} />);
-    await waitFor(() => expect(button("Default layout").pressed).toBe(true));
+    await waitFor(() => expect(button("Favorite").pressed).toBe(true));
     expect(layout()).toBe(original);
     expect(design).toHaveBeenCalledOnce();
-    act(() => button("Default layout").invoke());
-    await waitFor(() => expect(button("Default layout").pressed).toBe(false));
+    act(() => button("Favorite").invoke());
+    await waitFor(() => expect(button("Favorite").pressed).toBe(false));
     expect(button("Like visual").pressed).toBe(true);
     act(() => button("Dislike visual").invoke());
     await act(async () =>
@@ -586,10 +629,10 @@ describe("generated utility views", () => {
     );
     const { rerender } = render(ui([]));
     expect(surface.feedbackActions?.map((a) => [a.label, a.disabled])).toEqual([
+      ["Favorite", true],
       ["Like visual", true],
       ["Dislike visual", true],
       ["Regenerate visual", true],
-      ["Default layout", true],
     ]);
     expect(request).not.toHaveBeenCalled();
     rerender(ui(options));
@@ -652,7 +695,7 @@ describe("generated utility views", () => {
     );
     const { rerender } = render(ui(options, 0));
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     expect(surface.entries).toEqual([]);
     expect(surface.receipt).toBeUndefined();
@@ -693,7 +736,7 @@ describe("generated utility views", () => {
       parts: [{ type: "records", fields: s.fields }],
       layout: { ...s.layout, pageSize: 3, rowDividers: "line" },
     }));
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await act(async () =>
       surface.command!.submit("put actions above the choices"),
     );
@@ -751,13 +794,13 @@ describe("generated utility views", () => {
     );
     const { rerender, unmount } = render(ui(rows, ""));
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     const original = surface.deck!.fitKey;
     expect(original).toBeTruthy();
     rerender(ui(rows.slice(0, 1), "one", 2));
     expect(surface.deck!.fitKey).toBe(original);
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await act(async () =>
       surface.command!.submit("use a vertical list and compact rows"),
     );
@@ -770,16 +813,16 @@ describe("generated utility views", () => {
     rerender(ui(rows, ""));
     expect(surface.deck!.fitKey).toBe(revised);
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     expect(surface.deck!.fitKey).toBe(revised);
     unmount();
     render(ui(rows, ""));
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     expect(surface.deck!.fitKey).toBe(revised);
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await act(async () => surface.command!.submit("show 4 per page"));
     expect(surface.deck!.fitKey).not.toBe(revised);
   });
@@ -810,7 +853,7 @@ describe("generated utility views", () => {
     );
     const { rerender } = render(ui(""));
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     surface.deck!.onPages!([0, 14, 26, 40], 0);
     rerender(ui("new"));
@@ -818,7 +861,7 @@ describe("generated utility views", () => {
     surface.deck!.onPages!([0, 12, 24, 36, 48], 0);
     expect(register.mock.calls.at(-1)![0]!("next")).toBe(true);
     expect(selectStart).toHaveBeenLastCalledWith(12);
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     design.mockImplementationOnce(async (s) => ({
       ...s,
       layout: { ...s.layout, pageSize: 3 },
@@ -856,7 +899,7 @@ describe("generated utility views", () => {
     );
     const { unmount } = render(ui);
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     expect(surface.deck?.limit).toBeUndefined();
     expect(surface.deck?.choices).toMatchObject({
@@ -864,7 +907,7 @@ describe("generated utility views", () => {
       density: "compact",
       dividers: "line",
     });
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     design.mockImplementationOnce(async (s) => ({
       ...s,
       layout: { ...s.layout, pageSize: 6 },
@@ -875,7 +918,7 @@ describe("generated utility views", () => {
     unmount();
     render(ui);
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     expect(surface.deck?.limit).toBe(6);
     expect(surface.deck?.choices.dividers).toBe("line");
@@ -915,15 +958,15 @@ describe("generated utility views", () => {
     );
     const first = render(ui);
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
     expect(current.has(active)).toBe(true);
     first.unmount();
     const second = render(ui);
     await waitFor(() =>
-      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+      expect(surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.disabled).toBe(false),
     );
-    act(() => surface.feedbackActions![2]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
     await act(async () => surface.command!.submit("use a list"));
     expect(surface.deck?.progress?.message).toMatch(/doesn’t fit this view/);
     expect(request.mock.calls.some(([, method]) => method === "POST")).toBe(
@@ -937,9 +980,9 @@ describe("generated utility views", () => {
       expect(surface.feedbackActions![0]!.disabled).toBe(false),
     );
     expect(surface.deck?.choices.layout).toBe("stack");
-    act(() => surface.feedbackActions![0]!.invoke());
+    act(() => surface.feedbackActions!.find((a) => a.glyph === "like")!.invoke());
     await act(async () => surface.command!.submit("list"));
-    expect(surface.feedbackActions![0]?.pressed).toBe(true);
+    expect(surface.feedbackActions!.find((a) => a.glyph === "like")?.pressed).toBe(true);
     expect(
       request.mock.calls.filter(([, method]) => method === "POST"),
     ).toHaveLength(2);

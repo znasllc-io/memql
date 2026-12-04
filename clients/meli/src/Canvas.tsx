@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -147,7 +148,6 @@ type HitAction = Action & {
   movingChoice?: boolean;
   reveal?: () => void;
   hiddenTarget?: boolean;
-  inertPointer?: boolean;
   inContent?: boolean;
   controlGroup?: {key:string; label:string; radio?: boolean};
 };
@@ -446,23 +446,13 @@ function CanvasSurface({
       : null;
   const [stripOffset, scrollStrip] = useState(0);
   const [bodyStripY, setBodyStripY] = useState(0);
-  const feedbackArea = useRef<Rect | null>(null);
-  const touchDisclosure = useRef(false);
-  const [feedbackHover, setFeedbackHover] = useState(false);
-  const [feedbackFocus, setFeedbackFocus] = useState(false);
-  const [touchMode, setTouchMode] = useState(
-    () => window.matchMedia?.("(hover: none)").matches ?? false,
-  );
-  const [touchFeedback, setTouchFeedback] = useState(false);
-  const feedbackVisible =
-    feedbackHover ||
-    feedbackFocus ||
-    touchFeedback ||
-    (!!view.command && view.command.purpose !== "filter");
-  function inFeedbackArea(x: number, y: number) {
-    const r = feedbackArea.current;
-    return !!r && x >= r.x && x <= r.x + r.w && y >= r.y && y < r.y + r.h;
-  }
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const feedbackId = useId();
+  const feedbackAvailable = !!view.feedbackActions?.length;
+  const feedbackOwner = view.deck?.trail?.groups[view.deck.trail.active]?.id;
+  useLayoutEffect(() => {
+    setFeedbackOpen(false);
+  }, [view.key, feedbackOwner, feedbackAvailable]);
   const stripY = Math.max(
     overviewSubtitleY + overviewActionGap,
     depthBox ? depthBox.y + depthBox.h + (short ? 10 : 16) : 0,
@@ -581,16 +571,24 @@ function CanvasSurface({
         );
     return layouts;
   }, [view.entries, !!view.receipt, w, margin]);
-  const railMemory = useRef<RailMemory>({ signature: "", pages: new Map() });
+  const railMemory = useMemo<RailMemory>(() => {
+    const memory = view.position?.deckRail ?? { signature: "", pages: new Map() };
+    if (view.position) view.position.deckRail = memory;
+    return memory;
+  }, [view.position, view.key]);
   const focusMarker = useRef<string | null>(null);
+  const status = useRef<HTMLDivElement>(null);
+  const submittedCommand = useRef(false);
   const progressId = view.deck?.progress?.id;
   useLayoutEffect(() => {
-    if (progressId && !command && input.current && document.activeElement === input.current) {
-      // Submitting by keyboard reuses the same input for Ask. Dismiss its
-      // keyboard and hand focus to the new revision once its dot is painted.
-      input.current.blur();
-      focusMarker.current = "deck-page/" + progressId + "/0";
+    if (submittedCommand.current && progressId && !command) {
+      // Dismiss the composer keyboard at the live revision announcement.
+      // Only intentional keyboard navigation transfers focus to a rail dot.
+      focusMarker.current = null;
+      focus("");
+      status.current?.focus({ preventScroll: true });
     }
+    submittedCommand.current = false;
   }, [progressId, command?.id]);
   useLayoutEffect(() => {
     if (!focusMarker.current || !surface.current) return;
@@ -752,9 +750,6 @@ function CanvasSurface({
     };
   }, []);
   useLayoutEffect(() => {
-    setTouchFeedback(false);
-    setFeedbackHover(false);
-    setFeedbackFocus(false);
     previousReceipt.current = null;
     reportedPages.current = null;
     const saved = view.position?.receipt;
@@ -790,7 +785,10 @@ function CanvasSurface({
   };
   const send = () => {
     if (command) {
-      if (!command.busy) command.submit(annotation.trim());
+      if (!command.busy) {
+        submittedCommand.current = true;
+        command.submit(annotation.trim());
+      }
       return;
     }
     if (!draft.trim() || view.locked || !view.ask) return;
@@ -898,7 +896,7 @@ function CanvasSurface({
       if (focused === (a.identity ?? a.label)) {
         c.strokeStyle = accent;
         c.lineWidth = 2;
-        if (a.circle || a.controlGroup?.key === "visual-feedback") {
+        if (a.circle || a.controlGroup?.key === "visual-feedback" || a.identity === "feedback-options") {
           c.beginPath();
           c.arc(x + bw / 2, y + bh / 2, a.circle ? 9 : 16, 0, Math.PI * 2);
           c.stroke();
@@ -1125,7 +1123,6 @@ function CanvasSurface({
       if (introScroll > intro) setIntroScroll(intro);
     }
     inBody = true;
-    feedbackArea.current = null;
     function documentHit(
       action: HitAction,
       x: number,
@@ -1196,53 +1193,25 @@ function CanvasSurface({
       const actions = view.feedbackActions;
       if (!actions?.length) return 0;
       const right = view.deck ? width : feedbackWidth ?? width;
-      const areaBottom = Math.min(bottom, y + feedbackHeight);
-      feedbackArea.current = {
-        x: margin,
-        y: top,
-        w: right,
-        h: Math.max(0, areaBottom - top),
+      const disclosure: Action = {
+        label: "Layout feedback options", glyph: "more", expanded: feedbackOpen,
+        invoke: () => setFeedbackOpen(open => !open),
       };
-      const controlGroup = { key: "visual-feedback", label: "View feedback" };
-      const buttons = feedbackButtons(actions, margin, y, right);
-      for (const { action, x, y: at, w, h } of buttons) {
-        if (feedbackVisible && at + h > top && at < bottom)
-          drawFeedbackGlyph(
-            c,
-            action.glyph ?? "",
-            x + w / 2,
-            at + h / 2,
-            action.disabled ? muted : action.pressed ? blue : fg,
-            action.pressed,
-          );
-        documentHit(
-          {
-            ...action,
-            controlGroup,
-            identity: "visual-feedback/" + action.label,
-            inertPointer: !feedbackVisible,
-          },
-          x,
-          at,
-          w,
-          h,
-        );
-      }
-      if (touchMode && !feedbackVisible) {
-        const { x, y: at, w, h } = buttons.at(-1)!;
+      const buttons = feedbackButtons(feedbackOpen ? [...actions, disclosure] : [disclosure], margin, y, right);
+      const options = buttons.pop()!;
+      // Keep the disclosure in place and first in the tab order. The actions
+      // open to its left, in reading order, and only exist while expanded.
+      for (const { action, x, y: at, w, h } of [options, ...buttons]) {
+        const toggle = action === disclosure;
         if (at + h > top && at < bottom)
-          drawFeedbackGlyph(c, "more", x + w / 2, at + h / 2, muted);
-        documentHit(
-          {
-            label: "Show visual feedback",
-            identity: "show-feedback",
-            invoke: () => setTouchFeedback(true),
-          },
-          x,
-          at,
-          w,
-          h,
-        );
+          drawFeedbackGlyph(c, action.glyph ?? "", x + w / 2, at + h / 2,
+            action.disabled ? muted : (action.pressed || (toggle && feedbackOpen)) ? blue : fg,
+            action.pressed);
+        documentHit({
+          ...action,
+          controlGroup: toggle ? undefined : { key: "visual-feedback", label: "View feedback" },
+          identity: toggle ? "feedback-options" : "visual-feedback/" + action.label,
+        }, x, at, w, h);
       }
       return feedbackHeight;
     }
@@ -1289,7 +1258,7 @@ function CanvasSurface({
     if (!view.deck) {
       focusMarker.current = null;
       deckLayout.current = null;
-      railMemory.current.pages.clear();
+      railMemory.pages.clear();
       reportedPages.current = null;
     }
     if (deckDataset !== deckRevision.current.dataset) {
@@ -1313,7 +1282,7 @@ function CanvasSurface({
         h: Math.max(0, bottom - top),
         railRight: w - (small ? 6 : 12),
       };
-      const count = view.feedbackActions?.length ?? 0;
+      const count = view.feedbackActions?.length ? view.feedbackActions.length + 1 : 0;
       const signature = [box.x, box.y, box.w, box.h, count].join("/");
       if (
         !deckLayout.current ||
@@ -1348,13 +1317,13 @@ function CanvasSurface({
         h,
         dpr,
       ]);
-      if (railMemory.current.signature !== railSignature)
+      if (railMemory.signature !== railSignature)
         focusMarker.current = null;
       const rail = deckRail(
         deck,
         starts,
         active,
-        railMemory.current,
+        railMemory,
         railSignature,
       );
       const railTop = inlineDeckShelf && strip ? bodyEdge + strip.clip.h : box.y;
@@ -1494,7 +1463,6 @@ function CanvasSurface({
       feedbackFooter(feedbackY, right);
       c.restore();
       top = box.y;
-      if (view.feedbackActions?.length) feedbackArea.current = box;
       c.restore();
       if (indicator && indicator.step > 0 && !menu && !actionsOpen) {
         const { neighbors, step } = indicator;
@@ -2387,7 +2355,7 @@ function CanvasSurface({
     view, deckDataset,
     strip,
     stripPosition,
-    choiceLayouts, controlLayouts, feedbackWidth, feedbackVisible, touchMode,
+    choiceLayouts, controlLayouts, feedbackWidth, feedbackOpen,
     draft,
     annotation,
     offset,
@@ -2512,18 +2480,19 @@ function CanvasSurface({
       data-deck-marker={a.controlGroup?.key === "deck-pages" ? a.identity : undefined}
       data-deck-choice={a.movingChoice || undefined}
       data-visual-action={a.controlGroup?.key === "visual-feedback" || undefined}
-      data-feedback-disclosure={a.identity === "show-feedback" || undefined}
+      data-feedback-disclosure={a.identity === "feedback-options" || undefined}
       role={a.controlGroup?.radio ? "radio" : undefined}
-      tabIndex={a.identity === "show-feedback" ? -1 : radioTabIndex}
+      tabIndex={radioTabIndex}
       aria-label={a.label}
       aria-current={a.currentPage ? "page" : a.currentStep ? "step" : undefined}
       aria-description={a.description}
       aria-checked={a.controlGroup?.radio ? !!a.pressed : undefined}
       aria-pressed={a.controlGroup?.radio ? undefined : a.pressed}
       aria-expanded={a.expanded}
-      aria-haspopup={a.expanded === undefined ? undefined : "menu"}
+      aria-controls={a.identity === "feedback-options" && a.expanded ? feedbackId : undefined}
+      aria-haspopup={a.expanded === undefined || a.identity === "feedback-options" ? undefined : "menu"}
       title={a.description && (a.controlGroup?.key === "deck-pages" || a.controlGroup?.key === "visual-feedback") ? a.label + " · " + a.description : a.label}
-      style={{ ...rectStyle(a), ...(a.hiddenTarget || a.inertPointer ? { pointerEvents: "none" } : {}) }}
+      style={{ ...rectStyle(a), ...(a.hiddenTarget ? { pointerEvents: "none" } : {}) }}
       disabled={a.disabled}
       onPointerEnter={(e) => {
         if (e.pointerType === "touch") return;
@@ -2576,34 +2545,19 @@ function CanvasSurface({
         "contour" + (night ? " night" : "") + (zoomed ? " zoomed" : "")
       }
       style={{ height: h }}
-      onFocusCapture={e => {
-        const target = e.target as Element;
-        setFeedbackFocus(target.matches("[data-work-content]:focus-visible:not([data-feedback-disclosure])"));
+      onKeyDown={e => {
+        if (feedbackOpen && e.key === "Escape" && !e.defaultPrevented) {
+          e.preventDefault();
+          setFeedbackOpen(false);
+          surface.current?.querySelector<HTMLButtonElement>("[data-feedback-disclosure]")?.focus({ preventScroll: true });
+        }
       }}
       onClickCapture={e => {
-        // Touch browsers can retarget a synthesized click to a button revealed
-        // under the finger. The disclosure gesture only reveals the icons.
-        const justOpened = touchDisclosure.current;
-        touchDisclosure.current = false;
-        if (justOpened && e.detail > 0 && (e.target as Element).closest("[data-visual-action]")) {
-          e.preventDefault();
-          e.stopPropagation();
-        }
+        if (feedbackOpen && !(e.target as Element).closest("[data-visual-action], [data-feedback-disclosure], [data-command]"))
+          setFeedbackOpen(false);
       }}
-      onBlurCapture={e => {
-        if (!(e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-work-content]")))
-          setFeedbackFocus(false);
-      }}
-      onPointerLeave={() => setFeedbackHover(false)}
       onPointerDownCapture={(e) => {
         drag.current = false;
-        touchDisclosure.current = false;
-        if (view.feedbackActions?.length && e.pointerType === "touch") {
-          touchDisclosure.current = !feedbackVisible && inFeedbackArea(e.clientX, e.clientY);
-          setTouchMode(true);
-          setFeedbackHover(false);
-          if (!inFeedbackArea(e.clientX, e.clientY)) setTouchFeedback(false);
-        }
         if (
           !e.isPrimary ||
           e.pointerType === "mouse" ||
@@ -2624,14 +2578,6 @@ function CanvasSurface({
         };
       }}
       onPointerMove={(e) => {
-        if (e.pointerType === "mouse" || e.pointerType === "pen") {
-          if (view.feedbackActions?.length)
-            setFeedbackHover(inFeedbackArea(e.clientX, e.clientY));
-          if (touchMode) {
-            setTouchMode(false);
-            setTouchFeedback(false);
-          }
-        }
         const start = swipe.current;
         if (!start || start.id !== e.pointerId) return;
         const dy = start.y - e.clientY;
@@ -2649,10 +2595,6 @@ function CanvasSurface({
         const start = swipe.current;
         if (start?.id !== e.pointerId) return;
         const dy = start.y - e.clientY;
-        if (view.feedbackActions?.length && e.pointerType === "touch" && !drag.current &&
-            !(e.target as Element).closest("[data-feedback-disclosure]") &&
-            Math.hypot(e.clientX - start.x, dy) <= 8 && inFeedbackArea(e.clientX, e.clientY))
-          setTouchFeedback(true);
         if (drag.current && Math.abs(dy) > 25) {
           if (deckNavigation.current && insideDeck(start.x,start.y))
             jumpDeck(deckNavigation.current.rail.active+Math.sign(dy));
@@ -2736,7 +2678,7 @@ function CanvasSurface({
       )}
       {!failure && (
         <>
-          <div className="sr" role="status" aria-live="polite">
+          <div ref={status} className="sr" role="status" aria-live="polite" tabIndex={-1}>
             {view.heading}. {view.subtitle}. {view.deck && deckAnnouncement}. {view.message}
           </div>
           <div className="sr">
@@ -2812,7 +2754,7 @@ function CanvasSurface({
             </div>
           )}
           {hitSections.map((section, i) => section.group ? (
-            <div key={section.group.key} role={section.group.radio ? "radiogroup" : "group"}
+            <div key={section.group.key} id={section.group.key === "visual-feedback" ? feedbackId : undefined} role={section.group.radio ? "radiogroup" : "group"}
               aria-label={section.group.label} onKeyDown={section.group.radio ? segmentKeys : undefined}>
               {section.hits.map((a, index) => renderHit(a, index, section.group?.radio
                 ? (index === Math.max(0, section.hits.findIndex((option) => option.pressed)) ? 0 : -1)

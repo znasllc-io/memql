@@ -106,7 +106,7 @@ export class VisualHistory {
       to,
       direction: forward ? "forward" : "backward",
       serial: ++this.serial,
-      visualRevision: true,
+      allowLayoutChange: true,
     };
   }
   // Insert revisions next to their originating search in the same dot rail.
@@ -118,16 +118,19 @@ export class VisualHistory {
     recovery: ChoiceDeck["controls"],
   ): ChoiceDeck {
     const parent = deck.trail;
-    const base = parent?.groups ?? [
+    const base: ChoiceDeckTrail["groups"] = parent?.groups ?? [
       {
         id: owner,
         label: deck.noun,
         start: deck.start,
-        open: deck.selectStart,
+        open: (start = deck.start) => deck.selectStart(start),
       },
     ];
     const current = this.selected(owner);
     const currentId = current?.id ?? owner;
+    const origin = this.groups.get(owner);
+    if (current && !current.progress) current.start = deck.start;
+    else if (!current && origin) origin.start = deck.start;
     const groups: ChoiceDeckTrail["groups"] = base.flatMap((entry) => {
       const group = this.groups.get(entry.id);
       const open = (id: string, start: number) => {
@@ -151,8 +154,9 @@ export class VisualHistory {
           open: (start?: number) =>
             open(entry.id, start ?? group?.start ?? entry.start),
         },
-        ...(group?.revisions ?? []).map((r) => ({
+        ...(group?.revisions ?? []).map((r, index) => ({
           id: r.id,
+          after: entry.after ? { group: group!.revisions[index - 1]?.id ?? entry.id } : undefined,
           label: r.label,
           start: r.start,
           open: (start?: number) => open(r.id, start ?? r.start),
@@ -171,7 +175,7 @@ export class VisualHistory {
       from: this.groups.get(outerTurn.from)?.selected ?? outerTurn.from,
       to: this.groups.get(outerTurn.to)?.selected ?? outerTurn.to,
       serial: this.serial + outerTurn.serial,
-      visualRevision:
+      allowLayoutChange: outerTurn.allowLayoutChange ||
         !!this.selected(outerTurn.from) || !!this.selected(outerTurn.to),
     };
     const turn = own

@@ -13,7 +13,7 @@ import {
 } from "./Suggestions";
 import { History, type HiveGoal } from "./runtime/history";
 import { CalendarItem, ScheduleWork } from "./WorkCalendar";
-import { Settings } from "./Settings";
+import { Settings, workspaceDestinations } from "./Settings";
 import { AppPicker } from "./AppPicker";
 import { createRoot } from "react-dom/client";
 import {
@@ -325,12 +325,17 @@ function Workspace() {
         activeSubmission.current === activeTurn.id)
       inbox.record(activeTurn.error, "work");
   }, [activeTurn?.id, activeTurn?.error, inbox]);
+  const settingsSearch = place.type === "settings" ? directorySearch(
+    place, (next) => journey.replace(place, next, true),
+    allApps.has("settings") ? workspaceDestinations : undefined,
+  ) : undefined;
   const context =
     place.type === "context" ||
     place.type === "operation" ||
     place.type === "collection" ||
     place.type === "result"
       ? place.app
+      : settingsSearch?.destination === "workspace" ? "settings"
       : place.type === "session"
         ? agentApp || place.context
         : undefined;
@@ -506,6 +511,9 @@ function Workspace() {
   const registerDirectoryPager = useCallback((step: DirectoryPageStep | null) => {
     directoryPager.current = step;
   }, []);
+  function openOperation(tool: Tool) {
+    if (!browseTool(tool)) push({ type: "operation", app: tool.app, tool: tool.name });
+  }
   const catalog =
     place.type === "apps" || place.type === "context"
       ? buildCatalog(
@@ -515,16 +523,9 @@ function Workspace() {
               journey.replace(place, next, true);
             else push(next);
           },
-          (tool) => {
-            if (!browseTool(tool))
-              push({ type: "operation", app: tool.app, tool: tool.name });
-          },
+          openOperation,
           (direction, count) => directoryPager.current?.(direction, count) ?? false,
         )
-      : undefined;
-  const settingsSearch =
-    place.type === "settings"
-      ? directorySearch(place, (next) => journey.replace(place, next, true))
       : undefined;
   function input(words: string) {
     if (catalog?.input(words)) return;
@@ -1188,6 +1189,7 @@ function Workspace() {
         view={{
           ...base,
           secondaryActions: [{ label: "Apps", invoke: () => push({ type: "apps" }) }],
+          message: base.message || (settingsSearch.destination ? manualError : ""),
         }}
         search={settingsSearch}
         accessKey={JSON.stringify([scope.userId, accessEpoch])}
@@ -1195,9 +1197,11 @@ function Workspace() {
         request={request}
         receiptId={receiptId}
         dismiss={dismissUtility}
-        workspaceSettings={allApps.has("settings")
-          ? () => push({ type: "context", app: "settings" })
-          : undefined}
+        workspace={allApps.has("settings") ? {
+          tools: manual,
+          select: openOperation,
+          startWork: historyAllowed ? () => fresh({ context: "settings" }) : undefined,
+        } : undefined}
       />
     );
   if (place.type === "event" || place.type === "schedule") {

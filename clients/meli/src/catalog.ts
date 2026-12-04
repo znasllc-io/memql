@@ -1,6 +1,6 @@
 import type { Action, CanvasView, Entry } from "./Canvas";
 import type { DirectorySearchGroup, Place } from "./navigation";
-import type { ChoiceDeckTrail } from "./choiceDeck";
+import type { ChoiceDeckTrail, DeckAnchor } from "./choiceDeck";
 import { cleanWords } from "./collection";
 import { collectionHeading } from "./collectionHeading";
 import { title, type Tool } from "./scene";
@@ -73,31 +73,46 @@ function topics(tools: Tool[]) {
 }
 
 type DirectoryPlace = Extract<Place, { type: "apps" | "settings" }>;
-function directoryHistory(place: DirectoryPlace, open: (p: Place) => void) {
+export interface DirectoryDestination {
+  label: string;
+  noun: string;
+}
+function directoryHistory(
+  place: DirectoryPlace,
+  open: (p: Place) => void,
+  destinations: ReadonlyMap<string, DirectoryDestination>,
+) {
   const current: DirectorySearchGroup = {
     query: place.search ?? "",
     start: place.start ?? (place.page ?? 0) * batchSize,
     limit: place.limit,
     origin: place.origin,
   };
-  const full = { query: "", start: 0 };
+  const full: DirectorySearchGroup = { query: "", start: 0 };
   // Older journeys contain only the active query and offset. Recreate its
   // parent as the full directory; all choices still come from the live catalog.
   const groups =
     place.searches?.groups.slice() ??
     (cleanWords(current.query) ? [full, current] : [current]);
-  const active = place.searches?.active ?? groups.length - 1;
-  groups[active] = current;
+  const requested = place.searches?.active ?? groups.length - 1;
+  current.destination = groups[requested]?.destination;
+  current.after = groups[requested]?.after;
+  current.root = groups[requested]?.root;
+  groups[requested] = current;
+  const allowed = (g: DirectorySearchGroup) => !g.destination || destinations.has(g.destination);
+  const active = allowed(current) ? requested : 0;
+  const selected = groups[active]!;
   const id = (index: number) => "search-" + index;
   function visit(next: DirectorySearchGroup[], index: number, start?: number) {
     const group = next[index];
-    if (!group) return;
+    if (!group || !allowed(group)) return;
     const saved = start === undefined ? group : { ...group, start };
     const transition: ChoiceDeckTrail["transition"] =
       active === index
         ? place.searches?.transition
         : {
             serial: (place.searches?.transition?.serial ?? 0) + 1,
+            ...(selected.destination !== group.destination ? { allowLayoutChange: true } : {}),
             from: id(active),
             to: id(index),
             direction: index > active ? "forward" : "backward",
@@ -120,39 +135,51 @@ function directoryHistory(place: DirectoryPlace, open: (p: Place) => void) {
   function submit(raw: string) {
     const query = raw.trim(),
       needle = cleanWords(query);
-    if (!needle) return visit(groups, 0);
-    if (needle === cleanWords(current.query)) return visit(groups, active);
+    const root = selected.root ?? (selected.query ? 0 : active);
+    if (!needle) return visit(groups, root);
+    if (needle === cleanWords(selected.query)) return visit(groups, active);
     visit(
-      [...groups, { query, start: 0, limit: current.limit }],
+      [...groups, { query, destination: selected.destination, root, start: 0, limit: selected.limit }],
       groups.length,
     );
   }
   function selectStart(start: number, request?: PageRequest) {
     const next = groups.slice();
     next[active] = request
-      ? { ...current, start, limit: request.limit, origin: request.origin }
-      : { ...current, start };
+      ? { ...selected, start, limit: request.limit, origin: request.origin }
+      : { ...selected, start };
     visit(next, active);
   }
+  const visible = groups.map((group, index) => ({ group, index })).filter(({ group }) => allowed(group));
   const trail: Omit<ChoiceDeckTrail, "authorityKey"> = {
-    active,
+    active: visible.findIndex((entry) => entry.index === active),
     transition: place.searches?.transition,
-    groups: groups.map((group, index) => ({
+    groups: visible.map(({ group, index }) => ({
       id: id(index),
-      label: group.query ? "Search “" + group.query + "”" : "All " + place.type,
+      after: group.after,
+      label: group.query ? "Search “" + group.query + "”"
+        : (group.destination && destinations.get(group.destination)?.label) || "All " + place.type,
       start: group.start,
       open: (start) => visit(groups, index, start),
     })),
   };
+  function openDestination(destination: string, source?: DeckAnchor) {
+    if (!destinations.has(destination)) return;
+    const after = source ?? { group: id(active), start: selected.start };
+    const index = groups.findIndex((group) => group.destination === destination && !group.query &&
+      group.after?.group === after.group && group.after.start === after.start);
+    if (index >= 0) visit(groups, index, 0);
+    else visit([...groups, { destination, after, query: "", start: 0 }], groups.length);
+  }
   return {
-    submit,
+    submit, selected, openDestination,
     pagination: {
       trail,
       selectStart,
-      start: current.start,
-      limit: current.limit,
-      origin: current.origin,
-      sourceKey: trail.groups[active]!.id,
+      start: selected.start,
+      limit: selected.limit,
+      origin: selected.origin,
+      sourceKey: id(active),
     },
   };
 }
@@ -163,12 +190,15 @@ type SearchPlace = Extract<Place, { type: "apps" | "settings" | "context" }>;
 export function directorySearch(
   place: SearchPlace,
   open: (place: Place) => void,
+  destinations: ReadonlyMap<string, DirectoryDestination> = new Map(),
 ) {
   const history =
-    place.type === "context" ? undefined : directoryHistory(place, open);
-  const scope = place.type === "context" ? "operations" : place.type;
+    place.type === "context" ? undefined : directoryHistory(place, open, destinations);
+  const destination = history?.selected.destination;
+  const scope = (destination && destinations.get(destination)?.noun) ||
+    (place.type === "context" ? "operations" : place.type);
   const label = place.type === "context" ? "Find operation" : "Search";
-  const query = place.search?.trim() ?? "";
+  const query = (history?.selected.query ?? place.search ?? "").trim();
   const needle = cleanWords(query);
   const filter =
     history?.submit ??
@@ -266,6 +296,8 @@ export function directorySearch(
   }
   return {
     pagination: history?.pagination,
+    openDestination: history?.openDestination,
+    destination,
     action,
     clear,
     view,

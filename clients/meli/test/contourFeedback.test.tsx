@@ -206,15 +206,15 @@ it("queues feedback, preserves canceled and invalid edits, and saves one atomic 
     />,
   );
   await waitFor(() =>
-    expect(rendered.feedbackActions?.[2]?.disabled).toBe(false),
+    expect(rendered.feedbackActions?.find((a) => a.glyph === "regenerate")?.disabled).toBe(false),
   );
   const post = () => request.mock.calls.filter((call) => call[1] === "POST");
-  act(() => rendered.feedbackActions![2]!.invoke());
+  act(() => rendered.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
   expect(rendered.command?.label).toBe("Regenerate");
   expect(post()).toHaveLength(0);
   act(() => rendered.command!.cancel());
   expect(post()).toHaveLength(0);
-  act(() => rendered.feedbackActions![2]!.invoke());
+  act(() => rendered.feedbackActions!.find((a) => a.glyph === "regenerate")!.invoke());
   await act(async () => rendered.command!.submit("group by missing"));
   expect(rendered.deck?.progress?.message).toMatch(/no groupable/i);
   expect(rendered.command).toBeUndefined();

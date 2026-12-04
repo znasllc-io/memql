@@ -25,7 +25,7 @@ export interface DeckFrame {
     fit?: string;
     turn?: {
       serial: number;
-      visualRevision?: boolean;
+      allowLayoutChange?: boolean;
       from: string;
       to: string;
       direction: "forward" | "backward";

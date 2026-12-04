@@ -563,7 +563,7 @@ describe("Meli canvas scrolling", () => {
         })),
       };
       render(<Canvas view={view} />);
-      const group = screen.getByRole("group", { name: "View feedback" });
+      const options = screen.getByRole("button", { name: "Layout feedback options", expanded: false });
       const controls = screen.getByRole("group", { name: "Work controls" });
       const save = within(controls).getByRole("button", { name: "Save" });
       const cancel = within(controls).getByRole("button", { name: "Cancel" });
@@ -572,13 +572,15 @@ describe("Meli canvas scrolling", () => {
       expect(parseFloat(cancel.style.left)).toBeGreaterThan(
         parseFloat(save.style.left),
       );
-      const regen = within(group).getByRole("button", {
-        name: "regenerate visual",
-      });
-      expect(regen.style.pointerEvents).toBe("none");
       const savedBounds = save.getAttribute("style");
-      act(() => regen.focus());
-      expect(regen.style.pointerEvents).not.toBe("none");
+      const optionsBounds = options.getAttribute("style");
+      act(() => options.focus());
+      expect(screen.queryByRole("group", { name: "View feedback" })).toBeNull();
+      fireEvent.click(options);
+      const group = screen.getByRole("group", { name: "View feedback" });
+      const regen = within(group).getByRole("button", { name: "regenerate visual" });
+      expect(options.getAttribute("style")).toBe(optionsBounds);
+      expect(options.getAttribute("aria-controls")).toBe(group.id);
       expect(parseFloat(regen.style.top)).toBeGreaterThanOrEqual(
         parseFloat(save.style.top) + 44,
       );
@@ -645,8 +647,6 @@ describe("Meli canvas scrolling", () => {
       }));
       render(<Canvas view={view} />);
       const pager = screen.getByRole("button", { name: "Next 10" });
-      const group = screen.getByRole("group", { name: "View feedback" });
-      const like = within(group).getByRole("button", { name: "like" });
       expect(pager.style.width).toBe("1px");
       act(() => pager.focus());
       expect(parseFloat(pager.style.width)).toBeGreaterThan(44);
@@ -656,20 +656,20 @@ describe("Meli canvas scrolling", () => {
       act(() => pager.blur());
       act(() => wheel(document.querySelector(".contour")!, 10000));
       const expand = screen.getByRole("button", {
-        name: "Show visual feedback",
+        name: "Layout feedback options",
       });
       expect(parseFloat(expand.style.height)).toBe(44);
-      expect(like.style.pointerEvents).toBe("none");
+      expect(screen.queryByRole("button", { name: "like" })).toBeNull();
       const bounds = pager.getAttribute("style");
       const touchY = parseFloat(expand.style.top) + 22;
       pointer(expand, "pointerdown", touchY);
       pointer(expand, "pointerup", touchY);
-      expect(screen.getByRole("button", { name: "Show visual feedback" })).toBe(
+      expect(screen.getByRole("button", { name: "Layout feedback options" })).toBe(
         expand,
       );
       fireEvent.click(expand, { detail: 1 });
       expect(feedback).not.toHaveBeenCalled();
-      expect(like.style.pointerEvents).not.toBe("none");
+      const like = screen.getByRole("button", { name: "like" });
       expect(parseFloat(like.style.top)).toBeGreaterThan(
         parseFloat(pager.style.top),
       );
@@ -678,33 +678,46 @@ describe("Meli canvas scrolling", () => {
       expect(feedback).toHaveBeenCalledOnce();
     },
   );
-  it("consumes a touch disclosure click retargeted by the browser to the newly revealed glyph", () => {
+  it("opens the options only by activation, preserves their order and restores focus on Escape", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const ctx = document.createElement("canvas").getContext("2d")!;
     ctx.createLinearGradient = () => ({ addColorStop() {} });
-    const action = vi.fn();
+    const vote = vi.fn();
     const view: CanvasView = {
-      key: "results",
-      heading: "Work",
-      entries: [{ title: "Release", action: vi.fn() }],
-      feedbackActions: [
-        { label: "Regenerate visual", glyph: "regenerate", invoke: action },
-      ],
+      key: "results", heading: "Work", entries: [{ title: "Release", action: vi.fn() }],
+      feedbackActions: ["star", "like", "dislike", "regenerate"].map((glyph, i) => ({
+        label: ["Favorite", "Like visual", "Dislike visual", "Regenerate visual"][i]!,
+        glyph, invoke: vote,
+      })),
     };
     render(<Canvas view={view} />);
     const surface = document.querySelector(".contour")!;
-    const regen = screen.getByRole("button", { name: "Regenerate visual" });
-    const at = parseFloat(regen.style.top) + 20;
-    expect(regen.style.pointerEvents).toBe("none");
-    pointer(surface, "pointerdown", at);
-    pointer(surface, "pointerup", at);
-    expect(regen.style.pointerEvents).not.toBe("none");
-    fireEvent.click(regen, { detail: 1 });
-    expect(action).not.toHaveBeenCalled();
-    pointer(regen, "pointerdown", at);
-    pointer(regen, "pointerup", at);
-    fireEvent.click(regen, { detail: 1 });
-    expect(action).toHaveBeenCalledOnce();
+    const options = screen.getByRole("button", { name: "Layout feedback options" });
+    const favorite = () => screen.queryByRole("button", { name: "Favorite" });
+    fireEvent.pointerMove(options, { pointerType: "mouse" });
+    act(() => options.focus());
+    expect(favorite()).toBeNull();
+    fireEvent.click(options, { detail: 0 });
+    expect(vote).not.toHaveBeenCalled();
+    const group = screen.getByRole("group", { name: "View feedback" });
+    const actions = within(group).getAllByRole("button");
+    expect(actions.map(a => a.textContent)).toEqual(["Favorite", "Like visual", "Dislike visual", "Regenerate visual"]);
+    for (const [i, button] of actions.entries()) {
+      expect(parseFloat(button.style.width)).toBeGreaterThanOrEqual(44);
+      expect(parseFloat(button.style.height)).toBeGreaterThanOrEqual(44);
+      if (i) expect(parseFloat(button.style.left)).toBeGreaterThan(parseFloat(actions[i - 1]!.style.left));
+    }
+    act(() => actions[0]!.focus());
+    fireEvent.keyDown(actions[0]!, { key: "Escape" });
+    expect(favorite()).toBeNull();
+    expect(document.activeElement).toBe(options);
+    fireEvent.click(options);
+    fireEvent.click(options);
+    expect(favorite()).toBeNull();
+    fireEvent.click(options);
+    fireEvent.click(surface);
+    expect(favorite()).toBeNull();
+    expect(vote).not.toHaveBeenCalled();
   });
   it.each(["Apps","Settings"])("places Search, Your Hive and the peer in one ordered content shelf on %s", (name) => {
     vi.stubGlobal("innerWidth",350);

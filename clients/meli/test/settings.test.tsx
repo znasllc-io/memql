@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { directorySearch } from "../src/catalog";
 import { AppPicker } from "../src/AppPicker";
-import { Settings } from "../src/Settings";
+import { Settings, workspaceDestinations } from "../src/Settings";
 import type { GeneratedUtility } from "../src/GeneratedUtility";
 import { useAppearance } from "../src/appearance";
 import { Journey, type Place } from "../src/navigation";
@@ -53,8 +53,8 @@ it("previews appearance without writing, saves explicitly, and restores the curr
         request={request}
         receiptId="hive"
         dismiss={dismiss}
-        search={directorySearch({ type: "settings" }, vi.fn())}
-        workspaceSettings={workspaceSettings}
+        search={directorySearch({ type: "settings" }, workspaceSettings ?? vi.fn(), workspaceDestinations)}
+        workspace={workspaceSettings ? { tools: [], select: vi.fn() } : undefined}
       />
     </>
   );
@@ -151,7 +151,7 @@ it("searches current settings locally while preserving the staged appearance thr
     const search = directorySearch(place, (next) => {
       expect(journey.replace(place, next, true)).toBe(true);
       place = next as typeof place;
-    });
+    }, canManage ? workspaceDestinations : undefined);
     return (
       <Settings
         accessKey={accessKey}
@@ -161,7 +161,7 @@ it("searches current settings locally while preserving the staged appearance thr
         request={request}
         receiptId="origin"
         dismiss={dismiss}
-        workspaceSettings={canManage ? workspace : undefined}
+        workspace={canManage ? { tools: [], select: workspace } : undefined}
       />
     );
   };
@@ -208,7 +208,12 @@ it("searches current settings locally while preserving the staged appearance thr
   expect(trail().authorityKey).not.toBe(authorized);
   expect(visual.items.map((item) => item.id)).toEqual(["workspace"]);
   act(() => option("workspace")!.open!());
-  expect(workspace).toHaveBeenCalledOnce();
+  expect(workspace).not.toHaveBeenCalled();
+  rerender(canvas(true));
+  expect(navigation().noun).toBe("Workspace settings");
+  expect(visual.items).toEqual([]);
+  act(() => trail().groups[2]!.open(0));
+  rerender(canvas(true));
   const origin = place;
   journey.push({ type: "apps" });
   expect(journey.at(0)).toEqual(origin);
@@ -301,4 +306,58 @@ it("only authorizes page turns across an unchanged live app/operation scope and 
   expect(action("Save").disabled).toBe(true);
   rerender(ui(["ask"], registry, "machines", "actor-b"));
   expect(visual.pagination!.trail!.authorityKey).not.toBe(key);
+});
+
+it("rolls to current Workspace operations, keeps the appearance draft, and removes revoked destinations", () => {
+  vi.stubGlobal("matchMedia", () => new EventTarget());
+  const select = vi.fn(), startWork = vi.fn(), dismiss = vi.fn();
+  const base = view(), journey = new Journey({ type: "settings" });
+  let place = journey.entries[0] as Extract<Place, { type: "settings" }>;
+  const query = { app: "settings", kind: "query", name: "externalConnectionsMine",
+    description: "List your external connections.", input: {}, output: {} };
+  const command = { ...query, kind: "mutation", name: "disconnectExternalConnection" };
+  const unrelated = { ...query, app: "other", name: "privateOperation" };
+  const ui = (allowed: boolean, tools = [query, command, unrelated]) => {
+    const search = directorySearch(place, (next) => {
+      expect(journey.replace(place, next, true)).toBe(true);
+      place = next as typeof place;
+    }, allowed ? workspaceDestinations : undefined);
+    return <Settings accessKey="account" receiptId="settings" view={base} request={request}
+      search={search} dismiss={dismiss} register={vi.fn()}
+      workspace={allowed ? { tools, select, startWork } : undefined} />;
+  };
+  const mounted = render(ui(true));
+  act(() => option("dark")!.open!());
+  act(() => option("workspace")!.open!({ group: "search-0/layout-1", start: 2 }));
+  mounted.rerender(ui(true));
+  expect(journey.entries).toHaveLength(1);
+  expect(visual.pagination!.trail!.groups[1]!.after).toEqual({ group: "search-0/layout-1", start: 2 });
+  expect(visual.view.back).toBeUndefined();
+  expect(visual.items.map((i) => i.id)).toEqual([command.name, query.name]);
+  expect(option(query.name)!.data.category).toBe("Read from cluster");
+  expect(option(command.name)!.data.category).toBe("Plan with agent");
+  expect(visual.view.appearance!.night).toBe(true);
+  expect(localStorage.getItem("contour.appearance")).toBeNull();
+  act(() => option(command.name)!.open!());
+  expect(select).toHaveBeenCalledWith(command);
+  act(() => visual.view.actions!.find((action) => action.label === "Start work here")!.invoke());
+  expect(startWork).toHaveBeenCalledOnce();
+  const authority = visual.pagination!.trail!.authorityKey;
+  mounted.rerender(ui(true, [query]));
+  expect(option(command.name)).toBeUndefined();
+  expect(visual.pagination!.trail!.authorityKey).not.toBe(authority);
+  act(() => visual.view.actions![0]!.invoke());
+  mounted.rerender(ui(true, [query]));
+  act(() => visual.view.command!.submit("external"));
+  mounted.rerender(ui(true, [query]));
+  expect(visual.pagination!.trail!.active).toBe(2);
+  expect(visual.items.map((i) => i.id)).toEqual([query.name]);
+  act(() => action("Clear filter").invoke());
+  mounted.rerender(ui(true, [query]));
+  expect(visual.pagination!.trail!.active).toBe(1);
+  mounted.rerender(ui(false));
+  expect(visual.pagination!.trail!.groups.map((g) => g.label)).toEqual(["All settings"]);
+  expect(visual.items.map((i) => i.id)).toEqual(["system", "light", "dark"]);
+  expect(option("dark")!.selected).toBe(true);
+  expect(startWork).toHaveBeenCalledOnce();
 });

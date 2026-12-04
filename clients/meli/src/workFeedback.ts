@@ -1,6 +1,6 @@
 import type { Action } from "./Canvas";
 
-// The footer keeps its place when the pointer moves in or out of generated work.
+// Reserve the expanded footer footprint even while only its disclosure is shown.
 export const feedbackHeight = 52;
 const hitSize = 44;
 const paths: Record<string, string> = {

@@ -5,6 +5,9 @@ import type { Browse } from "./collection";
 import type { Data } from "./scene";
 
 export interface DirectorySearchGroup {
+  destination?: string;
+  root?: number;
+  after?: import("./choiceDeck").DeckAnchor;
   query: string;
   start: number;
   limit?: number;
@@ -92,6 +95,13 @@ export type Place = { receiptId?: string } & (
 );
 
 export interface CanvasPosition {
+  deckRail?: import("./deckRail").RailMemory;
+  visuals?: {
+    request: import("./data").Request;
+    scope: string;
+    authority?: string;
+    history: import("./visualHistory").VisualHistory;
+  };
   resultOffset?: number;
   schedule?: import("./WorkCalendar").ScheduleEditor;
   draftSeeded?: boolean;

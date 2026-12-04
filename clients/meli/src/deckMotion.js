@@ -81,13 +81,16 @@ export function turnDirection(a, b) {
     !current.authority ||
     previous.workspace !== current.workspace ||
     previous.authority !== current.authority ||
-    (!turn.visualRevision && previous.fit !== current.fit) ||
+    (!turn.allowLayoutChange && previous.fit !== current.fit) ||
     turn.from !== previous.group ||
     turn.to !== current.group ||
     turn.from === turn.to ||
     turn.serial <= (previous.turn?.serial ?? -1)
   )
     return 0;
+  // A destination can be inserted at a particular fitted page of a group.
+  if (a.rail && b.rail && a.rail.active !== b.rail.active)
+    return Math.sign(b.rail.active - a.rail.active);
   return turn.direction === "forward" ? 1 : -1;
 }
 

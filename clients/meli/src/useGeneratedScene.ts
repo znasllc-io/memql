@@ -49,6 +49,7 @@ export function useGeneratedScene(
     capabilities,
     previousDeckScope,
     position,
+    historyPosition,
     historyOwner = "original",
     rememberSearch = false,
     searchTurn = 0,
@@ -68,14 +69,21 @@ export function useGeneratedScene(
     capabilities?: UtilityCapabilities;
     previousDeckScope?: string;
     position?: Pick<CanvasPosition, "resultOffset">;
+    historyPosition?: CanvasPosition;
   } = {},
 ) {
   const signature = sceneSignature(scope, schema, model);
   const initial = useMemo(() => compose(model, [], model.proposed), [model]);
-  const history = useMemo(
-    () => new VisualHistory(),
-    [request, scope, resetOn, position, authorityKey],
-  );
+  const history = useMemo(() => {
+    const stored = historyPosition?.visuals;
+    if (stored?.request === request && stored.scope === scope && stored.authority === authorityKey)
+      return stored.history;
+    const history = new VisualHistory();
+    if (historyPosition) historyPosition.visuals = { request, scope, authority: authorityKey, history };
+    return history;
+  }, [request, scope, resetOn, position, historyPosition, authorityKey]);
+  const currentSignature = useRef(signature);
+  currentSignature.current = signature;
   const [, repaint] = useReducer((n: number) => n + 1, 0);
   const [cached, show] = useState(initial),
     [saved, save] = useState<{
@@ -92,7 +100,8 @@ export function useGeneratedScene(
     if (rememberSearch && saved?.signature === signature && cached)
       history.remember(historyOwner, signature, cached, start ?? 0);
   }, [history, historyOwner, rememberSearch, signature, saved, cached, start]);
-  const spec = history.scene(historyOwner, cached);
+  const ready = saved?.signature === signature;
+  const spec = history.scene(historyOwner, ready ? cached : initial);
   const activeRevision = history.selected(historyOwner);
   const isStarred = !!(
     spec &&
@@ -131,7 +140,7 @@ export function useGeneratedScene(
     notify("");
     explain("");
     edit(null);
-    lock(false);
+    lock(!!pending.current);
     let retryable = false;
     function load() {
       retryable = false;
@@ -162,23 +171,6 @@ export function useGeneratedScene(
       window.removeEventListener("focus", retry);
       window.removeEventListener("online", retry);
       ctrl.abort();
-      pending.current?.abort();
-      const job = feedbackJob.current;
-      if (job?.revision.progress?.state === "loading") {
-        if (job.stored) {
-          job.revision.scene = job.stored;
-          job.revision.progress = undefined;
-        } else {
-          job.revision.progress = {
-            id: job.revision.id,
-            state: "error",
-            message: "This layout request was interrupted.",
-          };
-          job.revision.retryable = true;
-        }
-      }
-      feedbackJob.current = null;
-      pending.current = null;
     };
     // Only the authorized request and the data-free shape identify a preference.
     // Changing the selected option, its current value or page must keep an open command.
@@ -192,8 +184,29 @@ export function useGeneratedScene(
     setPage,
     history,
   ]);
+  // An in-flight revision belongs to its authorized history. Following a
+  // directory action can select a different preference shape on the same rail.
+  useEffect(() => () => {
+    pending.current?.abort();
+    const job = feedbackJob.current;
+    if (job?.revision.progress?.state === "loading") {
+      if (job.stored) {
+        job.revision.scene = job.stored;
+        job.revision.progress = undefined;
+      } else {
+        job.revision.progress = {
+          id: job.revision.id,
+          state: "error",
+          message: "This layout request was interrupted.",
+        };
+        job.revision.retryable = true;
+      }
+    }
+    feedbackJob.current = null;
+    pending.current = null;
+  }, [history]);
   function begin(action: FeedbackAction) {
-    if (!spec || !saved || pending.current) return;
+    if (!spec || !saved || !ready || pending.current) return;
     flushSync(() => {
       explain("");
       notify("");
@@ -207,13 +220,13 @@ export function useGeneratedScene(
     explain("");
     requestAnimationFrame(() => {
       if (document.querySelector("input[data-command]")) return;
-      document
-        .querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')
-        ?.focus({ preventScroll: true });
+      const control = document.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')
+        ?? document.querySelector<HTMLButtonElement>("[data-feedback-disclosure]");
+      control?.focus({ preventScroll: true });
     });
   }
   async function regenerate(noteText: string, retry?: VisualRevision) {
-    if (!spec || !saved || pending.current) return;
+    if (!spec || !saved || !ready || pending.current) return;
     const ctrl = new AbortController();
     pending.current = ctrl;
     const revision =
@@ -291,7 +304,7 @@ export function useGeneratedScene(
       if (ctrl.signal.aborted) return;
       revision.scene = next;
       revision.progress = undefined;
-      show(saved.starred ?? saved.liked[0] ?? next);
+      if (currentSignature.current === signature) show(saved.starred ?? saved.liked[0] ?? next);
       repaint();
     } catch (e) {
       if (!ctrl.signal.aborted) {
@@ -326,7 +339,7 @@ export function useGeneratedScene(
     action: "like" | "dislike" | "star" | "unstar",
     reason = "",
   ) {
-    if (!spec || !saved || pending.current) return;
+    if (!spec || !saved || !ready || pending.current) return;
     const ctrl = new AbortController();
     pending.current = ctrl;
     lock(true);
@@ -343,6 +356,7 @@ export function useGeneratedScene(
         ctrl.signal,
       );
       if (ctrl.signal.aborted) return;
+      if (currentSignature.current !== signature) return;
       const other = (s: Scene) => !sceneEquals(s, spec);
       const liked =
         action === "dislike"
@@ -378,7 +392,7 @@ export function useGeneratedScene(
     return vote(command.action, noteText);
   }
   const disabled =
-    !enabled || !saved || !spec || busy || !!activeRevision?.progress;
+    !enabled || !ready || !spec || busy || !!activeRevision?.progress;
   const actions: Action[] = (["like", "dislike", "regenerate"] as const).map(
     (action) => ({
       label: feedbackName[action] + " visual",
@@ -390,14 +404,14 @@ export function useGeneratedScene(
       invoke: () => begin(action),
     }),
   );
-  actions.push({
-    label: "Default layout",
+  actions.unshift({
+    label: "Favorite",
     glyph: "star",
     pressed: isStarred,
     disabled,
     description: isStarred
-      ? "Remove this layout as your default"
-      : "Star and like this layout to use it by default",
+      ? "Remove from favorites and keep your like"
+      : "Like this layout and use it by default for this view",
     invoke: () => {
       void vote(isStarred ? "unstar" : "star");
     },
@@ -432,7 +446,8 @@ export function useGeneratedScene(
             ]
           : [],
       ),
-    ready: !!saved,
+    groupId: activeRevision?.id ?? historyOwner,
+    ready,
     page,
     setPage,
     actions,
