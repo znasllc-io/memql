@@ -263,7 +263,7 @@ func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, message
 		"collection title and count share one line, for example “Settings · 4 total”",
 		"A middle dot separates any additional header metadata",
 		"Long header text ends in an ellipsis",
-		"layout options button stays at the trailing edge of the header in every arrangement",
+		"layout options button first in the footer of generated views",
 		"actionPlacement applies only to content actions",
 		"Use only the field or record name for its title",
 		"“Set value · Required”",
