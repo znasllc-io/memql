@@ -370,12 +370,12 @@ describe("generated utility views", () => {
     expect(surface.entries).toEqual([]);
     expect(surface.receipt).toBeUndefined();
     expect(surface.deck?.limit).toBeUndefined();
-    expect(surface.deck?.controls.map((c) => c.label)).toEqual([
-      "Save",
-      "Cancel",
+    expect(surface.deck?.controls.map((c) => [c.label, c.emphasis])).toEqual([
+      ["Cancel", "secondary"],
+      ["Save", "primary"],
     ]);
     expect(surface.deck?.choices.items).toHaveLength(60);
-    const oldSave = surface.deck!.controls[0]!.invoke;
+    const oldSave = surface.deck!.controls.find((c) => c.label === "Save")!.invoke;
     surface.deck!.onPages!([0, 17, 34, 50], 0);
     const step = register.mock.calls.at(-1)![0]!;
     expect(step("previous")).toBe(false);

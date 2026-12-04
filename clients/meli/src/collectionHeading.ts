@@ -39,6 +39,16 @@ function fit(c: CanvasRenderingContext2D, text: string, width: number) {
   return chars.join("") + "…";
 }
 
+// Canvas' middle baseline centers the font's em square. The ink in "Apps"
+// extends lower than the ink in a count, even at that same baseline.
+function inkCenterOffset(metrics: TextMetrics) {
+  const up = metrics.actualBoundingBoxAscent;
+  const down = metrics.actualBoundingBoxDescent;
+  return Number.isFinite(up) && Number.isFinite(down) && up + down > 0
+    ? (down - up) / 2
+    : 0;
+}
+
 export function drawCollectionHeading(
   c: CanvasRenderingContext2D,
   heading: CollectionHeading,
@@ -53,7 +63,8 @@ export function drawCollectionHeading(
   c.textBaseline = "middle";
   c.font = detailFont;
   const gap = 18;
-  const detailWidth = c.measureText(heading.detail).width;
+  const detailMetrics = c.measureText(heading.detail);
+  const detailWidth = detailMetrics.width;
   c.font = labelFont;
   const showBoth =
     width >=
@@ -66,13 +77,19 @@ export function drawCollectionHeading(
   c.fillStyle = ink.fg;
   c.fillText(label, x, centerY);
   if (showBoth) {
-    const end = x + c.measureText(label).width;
+    const labelMetrics = c.measureText(label);
+    const end = x + labelMetrics.width;
+    const inkCenter = centerY + inkCenterOffset(labelMetrics);
     c.fillStyle = ink.muted;
     c.beginPath();
-    c.arc(end + gap / 2, centerY, 1.6, 0, 2 * Math.PI);
+    c.arc(end + gap / 2, inkCenter, 1.6, 0, 2 * Math.PI);
     c.fill();
     c.font = detailFont;
-    c.fillText(heading.detail, end + gap, centerY);
+    c.fillText(
+      heading.detail,
+      end + gap,
+      inkCenter - inkCenterOffset(detailMetrics),
+    );
   }
   c.restore();
 }

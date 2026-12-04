@@ -25,7 +25,7 @@ describe("generated collection headings", () => {
     },
   );
 
-  it("draws the label, dot and count on one baseline inside the available width", () => {
+  it("keeps the label and count inside the available width when ink metrics are unavailable", () => {
     const c = {
       save: vi.fn(),
       restore: vi.fn(),
@@ -58,5 +58,87 @@ describe("generated collection headings", () => {
     );
     expect(countX + c.measureText(count).width).toBeLessThanOrEqual(160);
     expect(c.restore).toHaveBeenCalledOnce();
+  });
+  it.each([
+    {
+      label: "Apps",
+      detail: "22 total",
+      titleBounds: [5, 6.5],
+      countBounds: [5, 4],
+    },
+    {
+      label: "Search results",
+      detail: "1 match",
+      titleBounds: [5.5, 4.4],
+      countBounds: [5, 4],
+    },
+    {
+      label: "Transactions",
+      detail: "No matches",
+      titleBounds: [6, 4],
+      countBounds: [4, 5.5],
+    },
+  ])(
+    "aligns the dot and $detail to the visible ink in $label without moving the label",
+    ({ label, detail, titleBounds, countBounds }) => {
+      const center = 120;
+      const c = {
+        save: vi.fn(),
+        restore: vi.fn(),
+        fill: vi.fn(),
+        beginPath: vi.fn(),
+        fillText: vi.fn(),
+        arc: vi.fn(),
+        measureText: (s: string) => {
+          const [up, down] = s === label ? titleBounds : countBounds;
+          return {
+            width: s.length * 7,
+            actualBoundingBoxAscent: up,
+            actualBoundingBoxDescent: down,
+          };
+        },
+      };
+      drawCollectionHeading(
+        c as unknown as CanvasRenderingContext2D,
+        { label, detail, announcement: label },
+        10,
+        center,
+        300,
+        { fg: "ink", muted: "soft" },
+      );
+      const [[, x, labelY], [, , detailY]] = c.fillText.mock.calls;
+      const target = center + (titleBounds[1]! - titleBounds[0]!) / 2;
+      expect([x, labelY]).toEqual([10, center]);
+      expect(c.arc.mock.calls[0]![1]).toBeCloseTo(target);
+      expect(detailY + (countBounds[1]! - countBounds[0]!) / 2).toBeCloseTo(
+        target,
+      );
+    },
+  );
+  it("measures the actual ellipsized label for alignment", () => {
+    const c = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      fill: vi.fn(),
+      beginPath: vi.fn(),
+      fillText: vi.fn(),
+      arc: vi.fn(),
+      measureText: (s: string) => ({
+        width: s.length * 7,
+        actualBoundingBoxAscent: 5,
+        actualBoundingBoxDescent: s.endsWith("…") ? 3 : 7,
+      }),
+    };
+    drawCollectionHeading(
+      c as unknown as CanvasRenderingContext2D,
+      collectionHeading("A very long grouping title", false, 0, 22, 22),
+      10,
+      120,
+      140,
+      { fg: "ink", muted: "soft" },
+    );
+    expect(c.fillText.mock.calls[0]![0]).toMatch(/…$/);
+    expect(c.arc.mock.calls[0]![1]).toBe(119);
+    expect(c.fillText.mock.calls[1]![2]).toBe(118);
   });
 });

@@ -16,26 +16,52 @@ export function layoutWorkControls(
 ) {
   c.save();
   c.font = font;
-  const buttons = [];
-  let x = 0,
-    y = 3;
-  for (const action of controls.actions) {
-    const w = Math.min(
+  const gap = compact ? 4 : 8;
+  const groupGap = compact ? 16 : 25;
+  const widths = controls.actions.map((action) =>
+    Math.min(
       width,
       Math.max(
         compact ? 44 : 56,
         Math.ceil(c.measureText(action.label).width) + (compact ? 15 : 30),
       ),
-    );
-    if (x && x + w > width) {
+    ),
+  );
+  c.restore();
+  let commitStart = widths.length;
+  while (commitStart && controls.actions[commitStart - 1]!.emphasis)
+    commitStart--;
+  const commitWidth =
+    widths.slice(commitStart).reduce((total, w) => total + w, 0) +
+    Math.max(0, widths.length - commitStart - 1) * gap;
+  const buttons = [];
+  let divider: { x: number; y: number } | undefined;
+  let x = 0,
+    y = 3;
+  for (let i = 0; i < widths.length; i++) {
+    const action = controls.actions[i]!,
+      w = widths[i]!;
+    const separates = i === commitStart && i > 0;
+    const required = separates ? commitWidth : w;
+    let space = x ? (separates ? groupGap : gap) : 0;
+    if (x && x + space + required > width) {
       x = 0;
       y += targetHeight + 2;
+      // Carry the dot with the pair when wrapping. On very narrow surfaces
+      // give the commit buttons the full line.
+      space = separates && groupGap + required <= width ? groupGap : 0;
     }
+    if (separates && space)
+      divider = { x: x + space / 2, y: y + targetHeight / 2 };
+    x += space;
     buttons.push({ action, x, y, w, h: targetHeight });
-    x += w + (compact ? 4 : 8);
+    x += w;
   }
-  c.restore();
-  return { buttons, height: buttons.length ? y + targetHeight + 6 : 0 };
+  return {
+    buttons,
+    divider,
+    height: buttons.length ? y + targetHeight + 6 : 0,
+  };
 }
 
 export type WorkControlsLayout = ReturnType<typeof layoutWorkControls>;
@@ -52,26 +78,35 @@ export function drawWorkControls(
     muted: string;
     panel: string;
     line: string;
-    accent: string;
-    onAccent: string;
+    blue: string;
+    tint: string;
   },
 ) {
   c.save();
   c.textAlign = "center";
   c.textBaseline = "middle";
   c.font = font;
+  if (layout.divider) {
+    const { x, y } = layout.divider;
+    if (top + y >= viewportTop && top + y < viewportBottom) {
+      c.beginPath();
+      c.arc(left + x, top + y, 2, 0, Math.PI * 2);
+      c.fillStyle = ink.muted;
+      c.fill();
+    }
+  }
   for (const { action, x, y, w, h } of layout.buttons) {
     const at = top + y;
     if (at + h <= viewportTop || at >= viewportBottom) continue;
-    const primary = action.emphasis === "primary" && !action.disabled;
+    const primary = action.emphasis === "primary";
     c.beginPath();
     c.roundRect(left + x + 0.5, at + 5.5, w - 1, h - 11, 16);
-    c.fillStyle = primary ? ink.accent : ink.panel;
+    c.fillStyle = primary ? ink.tint : ink.panel;
     c.fill();
-    c.strokeStyle = primary ? ink.accent : ink.line;
+    c.strokeStyle = ink.line;
     c.lineWidth = 1;
     c.stroke();
-    c.fillStyle = action.disabled ? ink.muted : primary ? ink.onAccent : ink.fg;
+    c.fillStyle = action.disabled ? ink.muted : primary ? ink.blue : ink.fg;
     c.fillText(action.label, left + x + w / 2, at + h / 2, w - 16);
   }
   c.restore();

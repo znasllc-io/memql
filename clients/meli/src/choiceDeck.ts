@@ -59,9 +59,13 @@ function deckFooter(
     ...deck.controls,
   ];
   const controls = layoutWorkControls(c, { actions: labels }, box.w, compact);
-  const width = Math.max(...controls.buttons.map((b) => b.x + b.w));
-  const stacked = feedbackCount > 0 && width + 12 + feedbackCount * 44 > box.w;
+  // A long contextual row above the feedback icons can use the whole width.
+  // Only controls at their height can obstruct their touch targets.
   const feedbackH = feedbackCount ? feedbackHeight : 0;
+  const width = Math.max(0, ...controls.buttons
+    .filter((b) => b.y + b.h > controls.height - feedbackH)
+    .map((b) => b.x + b.w));
+  const stacked = feedbackCount > 0 && width + 12 + feedbackCount * 44 > box.w;
   const bottom = box.y + box.h;
   const footerH = stacked
     ? controls.height + feedbackH

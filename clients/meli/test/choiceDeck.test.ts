@@ -18,7 +18,10 @@ function directory(count: number): ChoiceDeck {
   return {
     noun: "apps",
     start: 0,
-    controls: ["Save", "Cancel"].map((label) => ({ label, invoke: vi.fn() })),
+    controls: [
+      { label: "Cancel", emphasis: "secondary", invoke: vi.fn() },
+      { label: "Save", emphasis: "primary", invoke: vi.fn() },
+    ],
     selectStart: vi.fn(),
     choices: {
       layout: "grid",
@@ -41,6 +44,44 @@ const compact = { x: 19, y: 178, w: 282, h: 299 };
 const short = { x: 19, y: 178, w: 629, h: 129 };
 
 describe("fitted directory", () => {
+  it.each([desktop, phone, compact, short])(
+    "keeps the dot with the commit pair, clear of every button and the feedback icons",
+    (box) => {
+      const deck = directory(40);
+      for (const filtered of [false, true]) {
+        const controls = filtered
+          ? [{ label: "Clear filter", invoke: vi.fn() }, ...deck.controls]
+          : deck.controls;
+        const frame = layoutChoiceDeck(c, { ...deck, filtered, controls }, box, wrap, 3);
+        const buttons = frame.controls.buttons;
+        expect(buttons.map((b) => b.action.label)).toEqual([
+          "Previous", expect.stringMatching(/^Next/),
+          ...(filtered ? ["Clear filter"] : []), "Cancel", "Save",
+        ]);
+        const cancel = buttons.at(-2)!, save = buttons.at(-1)!;
+        expect(save.y).toBe(cancel.y);
+        const dot = frame.controls.divider!;
+        expect(dot.y).toBe(cancel.y + cancel.h / 2);
+        expect(dot.x - 2).toBeGreaterThanOrEqual(0);
+        expect(dot.x + 2).toBeLessThan(cancel.x);
+        for (const button of buttons) {
+          expect(button.x + button.w).toBeLessThanOrEqual(box.w);
+          expect(button.h).toBeGreaterThanOrEqual(44);
+          if (button.y === cancel.y && button !== cancel && button !== save)
+            expect(button.x + button.w).toBeLessThan(dot.x - 2);
+          const feedbackTop = frame.feedbackY + 2;
+          if (frame.controlsY + button.y + button.h > feedbackTop &&
+              frame.controlsY + button.y < feedbackTop + 44)
+            expect(button.x + button.w + 12).toBeLessThanOrEqual(box.w - 3 * 44);
+        }
+        if (filtered && box === compact) {
+          expect(cancel.y).toBeGreaterThan(buttons[2]!.y);
+          expect(frame.middle.h).toBeGreaterThan(44);
+          expect(frame.feedbackY + 2).toBeLessThan(frame.controlsY + save.y + save.h);
+        }
+      }
+    },
+  );
   it.each([desktop, phone, compact, short])(
     "fits every item into the current window with stationary controls",
     (box) => {

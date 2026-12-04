@@ -331,12 +331,17 @@ export function GeneratedUtility({
   const currentControls = useRef(controls);
   currentControls.current = controls;
   const actions: Action[] = [];
-  for (const key of ["clearFilter", "save", "cancel"] as const) {
+  const footerOrder = [
+    ["clearFilter", controls?.clearFilter?.emphasis],
+    ["cancel", "secondary"],
+    ["save", "primary"],
+  ] as const;
+  for (const [key, emphasis] of footerOrder) {
     const control = controls?.[key];
     if (control)
       actions.push({
         ...control,
-        ...(key === "save" ? { emphasis: "primary" as const } : {}),
+        emphasis,
         invoke: () => {
           const current = currentControls.current?.[key];
           if (current && !current.disabled) current.invoke();

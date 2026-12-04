@@ -736,6 +736,7 @@ function CanvasSurface({
       panel = night ? "#201e20" : "#f7f4ec",
       amber = night ? "#f6a58c" : "#a63f28",
       blue = night ? "#b4b9e0" : "#535782",
+      tint = night ? "#292934" : "#edeef5",
       accent =
         view.context === "amber"
           ? amber
@@ -991,7 +992,7 @@ function CanvasSurface({
         c.clip();
       }
       drawActionStrip(c, drawing, stripPosition, view.hiveToolbar?.mode, focused, {
-        fg, muted, panel, line, blue, tint: night ? "#292934" : "#edeef5",
+        fg, muted, panel, line, blue, tint,
         edge: night ? "#28252b" : "#e5e0d8",
       });
       c.restore();
@@ -1076,7 +1077,7 @@ function CanvasSurface({
     }
     function paintControls(layout:WorkControlsLayout, y:number, key:string, label = "Work controls") {
       drawWorkControls(c, layout, margin, y, top, bottom, {
-        fg, muted, panel, line, accent: fg, onAccent: panel,
+        fg, muted, panel, line, blue, tint,
       });
       const controlGroup = {key, label};
       for (const button of layout.buttons) {
