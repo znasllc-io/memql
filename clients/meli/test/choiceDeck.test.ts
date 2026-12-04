@@ -363,10 +363,10 @@ describe("optional generated pager", () => {
 });
 
 it("keeps a fitting segmented setting together at page boundaries", () => {
-  const options = ["device", "sun", "moon"].map((id, i) => ({
-    id, title: i ? id : "A long device preference label ".repeat(20),
+  const options = (["device", "sun", "moon"] as const).map((id, i) => ({
+    id, title: i ? id : "Follow this device",
     detail: "One short description.", group: "Appearance", exclusiveGroup: "Appearance",
-    selected: i === 0, icon: "device" as const,
+    selected: i === 0, icon: id,
   }));
   const action = { id: "action", title: "A separate action", detail: "Open configuration.", group: "Other" };
   const deck: ChoiceDeck = {

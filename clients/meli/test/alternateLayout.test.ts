@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkedScene, compose, contentOf, type Scene } from "../src/scene";
+import { checkedScene, compose, contentOf, sceneKey, type Scene } from "../src/scene";
 import { generatedScene, generationContext } from "../src/visualFeedback";
 
 const settings = contentOf([
@@ -84,4 +84,53 @@ it("admits a segmented scene only for a declared set of mutually exclusive choic
     { ...options, layout: { rowDividers: "line" } },
   ])
     expect(checkedScene(invalid, settings.fields, true)).toBeNull();
+});
+
+it("distinguishes marker, divider and icon choices without duplicating older saved layouts", () => {
+  const supported = {...caps, selectable: true, choiceIcons: true};
+  const keys = new Set<string>();
+  for (const selectionIndicator of ["circle", "check", "highlight"] as const) {
+    for (const rowDividers of ["line", "none"] as const) {
+      for (const choiceIcons of ["hide", "show"] as const) {
+        const candidate = {...list, layout: {selectionIndicator, rowDividers, choiceIcons}};
+        expect(generatedScene(candidate, current, settings, true, supported)).toEqual(candidate);
+        keys.add(sceneKey(candidate));
+      }
+    }
+  }
+  expect(keys.size).toBe(12);
+  const legacy = sceneKey(list);
+  expect(keys.has(legacy)).toBe(true);
+  expect(sceneKey({...list, layout:{selectionIndicator:"circle", choiceIcons:"auto"}})).toBe(legacy);
+  const highlighted = {...list, layout:{selectionIndicator:"highlight" as const}};
+  expect(generatedScene(highlighted, current, settings, true, caps)).toBeNull();
+  expect(generatedScene(highlighted, current, settings, true, supported, [highlighted])).toBeNull();
+  expect(generatedScene({...list, layout:{choiceIcons:"show"}}, current, settings, true, caps)).toBeNull();
+  expect(checkedScene({...list, layout:{selectionIndicator:"custom"}}, settings.fields)).toBeNull();
+  expect(checkedScene({...list, layout:{choiceIcons:["sun"]}}, settings.fields)).toBeNull();
+  expect(checkedScene({...list, kind:"detail", layout:{choiceIcons:"show"}}, settings.fields)).toBeNull();
+  expect(generatedScene({...current, layout:{rowDividers:"line"}}, list, settings, true, supported)).toBeNull();
+});
+
+it("offers icon-only segments only when the host can identify every option by its icon", () => {
+  const segments: Scene = {...current, parts:[{type:"segmented", fields:["name"]}]};
+  const supported = {...caps, segmented:true, selectable:true, choiceIcons:true, iconOnlySegments:true};
+  const keys = new Set<string>();
+  for (const choiceIcons of ["auto", "show", "hide", "only"] as const) {
+    const candidate = {...segments, layout:{choiceIcons}};
+    expect(generatedScene(candidate, current, settings, true, supported)).toEqual(candidate);
+    keys.add(sceneKey(candidate));
+  }
+  expect(keys.size).toBe(4);
+  expect(keys.has(sceneKey(segments))).toBe(true);
+  const only = {...segments, layout:{choiceIcons:"only"}};
+  expect(generatedScene(only, current, settings, true, {...supported, iconOnlySegments:false})).toBeNull();
+  expect(generatedScene(only, current, settings, false, supported)).toBeNull();
+  expect(checkedScene({...list, layout:only.layout}, settings.fields, true)).toBeNull();
+  expect(checkedScene({...segments, layout:{selectionIndicator:"check"}}, settings.fields, true)).toBeNull();
+  expect(generationContext(settings, true, supported)).toMatchObject({
+    segmented:true, selectable:true, choiceIcons:true, iconOnlySegments:true,
+  });
+  expect(JSON.stringify(generationContext(settings, true, supported))).not.toMatch(/sun|moon|device|workspace/i);
+  expect(generationContext(settings, true, {...supported, segmented:false})).not.toHaveProperty("iconOnlySegments");
 });

@@ -34,12 +34,12 @@ func settingsGenerationRequest() meliGenerationRequest {
 		Confirmed: true, RequestID: "7e370bef-0f8a-45fa-8ea9-5020054fa56d", Provider: "kimi-code",
 		Instruction: "Give these settings a little more room to breathe, please.",
 		Scene:       contourScene{Version: 1, Kind: "collection", Accent: "fern", Fields: []string{"name", "section"}, Parts: []contourPart{{Type: "records", Fields: []string{"name", "section"}}}},
-		Context:     meliLayoutContext{View: "settings", Many: true, Choices: true, Deck: true, Pagination: true, Controls: true, Fields: []meliLayoutField{{Name: "name", Type: "string"}, {Name: "section", Type: "string", Groupable: true}}},
+		Context:     meliLayoutContext{View: "settings", Many: true, Choices: true, Selectable: true, ChoiceIcons: true, Deck: true, Pagination: true, Controls: true, Fields: []meliLayoutField{{Name: "name", Type: "string"}, {Name: "section", Type: "string", Groupable: true}}},
 	}
 }
 
 func settingsLayoutAnswer() meliLayoutAnswer {
-	return meliLayoutAnswer{Status: "apply", Reply: "I gave each settings group more space so the choices are easier to scan.", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", ActionPlacement: "below"}
+	return meliLayoutAnswer{Status: "apply", Reply: "I gave each settings group more space so the choices are easier to scan.", FieldOrder: []string{"name", "section"}, Parts: []contourPart{{Type: "summary", Fields: []string{"name", "section"}}}, GroupBy: "section", SectionGap: "wide", RowDensity: "normal", RowDividers: "none", SelectionIndicator: "circle", ChoiceIcons: "auto", ActionPlacement: "below"}
 }
 
 func TestMeliLayoutProviderPins(t *testing.T) {
@@ -134,11 +134,123 @@ func TestMeliLayoutValidatesProviderOutput(t *testing.T) {
 	}
 }
 
+func TestMeliChoiceStyleCombinations(t *testing.T) {
+	// A generic picker with both selectable rows and authored icons.
+	q := settingsGenerationRequest()
+	q.Context.View = "Projects"
+	q.Context.Segmented, q.Context.IconOnlySegments = true, true
+	q.initial = true
+	seen := map[string]int{}
+	for _, part := range []string{"records", "summary", "segmented"} {
+		dividers := []string{"none"}
+		if part == "records" {
+			dividers = append(dividers, "line")
+		}
+		icons := []string{"auto", "show", "hide"}
+		markers := []string{"circle", "check", "highlight"}
+		if part == "segmented" {
+			icons = append(icons, "only")
+			markers = []string{"highlight"}
+		}
+		for _, divider := range dividers {
+			for _, marker := range markers {
+				for _, iconStyle := range icons {
+					d := settingsLayoutAnswer()
+					d.Parts[0].Type = part
+					d.RowDividers, d.SelectionIndicator, d.ChoiceIcons = divider, marker, iconStyle
+					raw, err := json.Marshal(d)
+					require.NoError(t, err)
+					result, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
+					require.NoError(t, err)
+					require.Empty(t, reason)
+					sketch, err := json.Marshal(sketchMeliLayout(result.Scene))
+					require.NoError(t, err)
+					seen[string(sketch)]++
+					layout := result.Scene.Layout
+					if part == "segmented" || marker == "circle" {
+						require.Empty(t, layout.SelectionIndicator)
+					} else {
+						require.Equal(t, marker, layout.SelectionIndicator)
+					}
+					if iconStyle == "auto" || (iconStyle == "hide" && part != "segmented") {
+						require.Empty(t, layout.ChoiceIcons)
+					} else {
+						require.Equal(t, iconStyle, layout.ChoiceIcons)
+					}
+				}
+			}
+		}
+	}
+	// 12 list styles, 6 card styles and 4 segmented styles. Effective
+	// defaults share the same history sketch, including old saved layouts.
+	require.Len(t, seen, 22)
+}
+
+func TestMeliChoiceStylesRequireBindings(t *testing.T) {
+	q := settingsGenerationRequest()
+	q.initial = true
+	q.Context.Selectable, q.Context.ChoiceIcons = false, false
+	parse := func(marker, icons string) (meliGeneratedLayout, error) {
+		t.Helper()
+		d := settingsLayoutAnswer()
+		d.SelectionIndicator, d.ChoiceIcons = marker, icons
+		raw, err := json.Marshal(d)
+		require.NoError(t, err)
+		result, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
+		require.Empty(t, reason)
+		return result, err
+	}
+	for _, choices := range []bool{false, true} {
+		q.Context.Choices = choices
+		for _, pair := range [][2]string{{"highlight", "auto"}, {"check", "auto"}, {"circle", "hide"}, {"circle", "show"}, {"", "auto"}, {"circle", ""}, {"square", "auto"}, {"circle", "moon"}, {"circle", "only"}} {
+			_, err := parse(pair[0], pair[1])
+			require.Error(t, err, pair)
+		}
+		layout, err := parse("circle", "auto")
+		require.NoError(t, err)
+		require.Empty(t, layout.Scene.Layout.SelectionIndicator)
+		require.Empty(t, layout.Scene.Layout.ChoiceIcons)
+	}
+	q.Context.ChoiceIcons = true // Directory of destinations can use its bound icons without selection.
+	_, err := parse("circle", "show")
+	require.NoError(t, err)
+	q.Context.Choices = false
+	require.False(t, q.valid())
+	q.Context.Selectable, q.Context.ChoiceIcons = true, false
+	require.False(t, q.valid())
+}
+
+func TestMeliChoiceStyleRevision(t *testing.T) {
+	q := settingsGenerationRequest()
+	d := settingsLayoutAnswer()
+	d.Parts, d.GroupBy, d.SectionGap = q.Scene.Parts, "", "normal"
+	for _, marker := range []string{"check", "highlight"} {
+		d.SelectionIndicator = marker
+		raw, err := json.Marshal(d)
+		require.NoError(t, err)
+		result, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
+		require.NoError(t, err)
+		require.Empty(t, reason, "A marker-only revision should replace the active layout.")
+		other := result.Scene
+		other.Layout = &contourLayout{SelectionIndicator: marker, ChoiceIcons: "hide"}
+		_, reason, err = meliLayoutFromAnswer(q, string(raw), []contourPreference{{Scene: other, Preference: -1}})
+		require.NoError(t, err)
+		require.Contains(t, reason, "disliked")
+	}
+	d.SelectionIndicator, d.ChoiceIcons = "circle", "hide"
+	raw, err := json.Marshal(d)
+	require.NoError(t, err)
+	_, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
+	require.NoError(t, err)
+	require.Contains(t, reason, "already uses")
+}
+
 func TestMeliLayoutSegmentedApplicability(t *testing.T) {
 	q := settingsGenerationRequest()
 	q.Context.Segmented = true
 	d := settingsLayoutAnswer()
 	d.Parts[0].Type = "segmented"
+	d.SelectionIndicator = "highlight"
 	raw, _ := json.Marshal(d)
 	scene, reason, err := meliLayoutFromAnswer(q, string(raw), nil)
 	if err != nil || reason != "" || !scene.Scene.valid() {
@@ -150,6 +262,8 @@ func TestMeliLayoutSegmentedApplicability(t *testing.T) {
 	}
 	q.Context.Segmented = true
 	for name, edit := range map[string]func(*meliLayoutAnswer){
+		"circle marker": func(d *meliLayoutAnswer) { d.SelectionIndicator = "circle" },
+		"bare check":    func(d *meliLayoutAnswer) { d.SelectionIndicator = "check" },
 		"split options": func(d *meliLayoutAnswer) { d.PageSize = 1 },
 		"dividers":      func(d *meliLayoutAnswer) { d.RowDividers = "line" },
 		"extra parts": func(d *meliLayoutAnswer) {
@@ -165,6 +279,23 @@ func TestMeliLayoutSegmentedApplicability(t *testing.T) {
 			}
 		})
 	}
+	d.ChoiceIcons = "only"
+	raw, _ = json.Marshal(d)
+	_, _, err = meliLayoutFromAnswer(q, string(raw), nil)
+	require.Error(t, err, "An icons-only segment needs a distinct bound icon on every option.")
+	q.Context.IconOnlySegments = true
+	scene, reason, err = meliLayoutFromAnswer(q, string(raw), nil)
+	require.NoError(t, err)
+	require.Empty(t, reason)
+	require.Equal(t, "only", scene.Scene.Layout.ChoiceIcons)
+	d.Parts[0].Type = "records"
+	raw, _ = json.Marshal(d)
+	_, _, err = meliLayoutFromAnswer(q, string(raw), nil)
+	require.Error(t, err, "A list still needs its labels when segment capabilities are present.")
+	q.Context.Segmented = false
+	require.False(t, q.valid(), "An icons-only capability cannot stand without segments.")
+	q.Context.Segmented, q.Context.ChoiceIcons = true, false
+	require.False(t, q.valid(), "An icons-only capability cannot stand without bound icons.")
 	q.Context.Choices = false
 	if q.valid() {
 		t.Fatal("accepted a segmented capability on a result surface")
@@ -367,6 +498,7 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	next.RequestID = "4644c393-57fa-496b-9b1f-679ef7f81bc8"
 	next.Instruction = "Could I see a different view?"
 	p.answer.Parts[0].Type = "segmented"
+	p.answer.SelectionIndicator = "highlight"
 	p.answer.Reply = "I placed the choices side by side so you can switch between them."
 	second := post("/regenerate", next, 200)
 	if p.prompt.Instruction != next.Instruction || len(p.prompt.Recent) != 1 ||

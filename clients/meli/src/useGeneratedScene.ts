@@ -45,9 +45,13 @@ import {
 // covers its utility and result views. A completed receipt may still be replayed.
 export const defaultLayoutRequest = "Give this view a fresh, different layout that fits the same content.";
 
-function asksForLayout(text: string) {
+function asksForLayout(text: string, choices: boolean) {
   const words = text.trim().replace(/[.!?]+$/, "").replace(/\s+/g, " ")
     .replace(/^(?:please )?(?:(?:can|could|would) you )?(?:please )?/i, "");
+  if (choices && /^(?:(?:show|hide|remove|drop|use|omit|add) (?:the )?|no |without )/i.test(words)) {
+    if (/\b(?:icon[ -]only (?:segments?|toggles?|buttons?|options?)|icons? instead of labels?|icons? (?:in|on) (?:the|this) (?:toggle|segmented control))\b/i.test(words)) return true;
+    if (/\b(?:selection (?:circles?|markers?|indicators?)|check[ -]?marks?|checkboxes|row dividers?|horizontal dividers?)(?:$| (?:on|in|for|between) (?:these|the|this) (?:cards?|list|rows?|choices?|toggle|buttons?|options?)$)/i.test(words)) return true;
+  }
   // A current-view imperative stays scoped to the preview assessor, including
   // any trailing instructions. A request for a different view of other data
   // belongs to ordinary Ask.
@@ -63,7 +67,7 @@ function followsLayout(text: string, awaitingReply: boolean) {
   // Independently addressed work still goes through the regular composer.
   if (/^(?:find|look up|search|send|email|message|draft|summarize|schedule|book|write|remind|connect|disconnect|open|run|fetch|analyze|plan|go to|start (?:a )?(?:new )?(?:task|work)|tell me a joke)\b/.test(words)) return false;
   if (/^(?:list|show|change|update|delete|set|edit|create|make|use|compare|help me with) (?:my|our)\b/.test(words)) return false;
-  if (/\b(?:layout|spacing|grid|cards|tiles|columns|rows|list view|list layout|segmented|dividers|padding|roomier|denser|tighter|compact|more space|a list)\b/.test(words)) return true;
+  if (/\b(?:layout|spacing|grid|cards|tiles|columns|rows|list view|list layout|segmented|dividers|check[ -]?marks?|selection (?:circles?|markers?)|icon[ -]only|text[ -]only|choice icons?|padding|roomier|denser|tighter|compact|more space|a list)\b/.test(words)) return true;
   if (!awaitingReply) return false;
   if (/^(?:what|why|how|who|where|when|is|are)\b/.test(words)) {
     return /^(?:what else|how about|why[?!.]?$)|\b(?:this|that|these|those|it|them|you mean)\b/.test(words);
@@ -694,7 +698,7 @@ export function useGeneratedScene(
       // Other work and directory commands keep their current routing.
       const pendingProposal = !!conversation?.conversation && !conversation.conversation.confirmed && !conversation.conversation.status;
       const generatedResult = !!activeRevision?.conversation?.confirmed && !activeRevision.progress;
-      if (asksForLayout(text) || ((pendingProposal || generatedResult) && followsLayout(text, pendingProposal))) {
+      if (asksForLayout(text, choices) || ((pendingProposal || generatedResult) && followsLayout(text, pendingProposal))) {
         void draftLayout(text);
       } else if (fallback) {
         if (shapeKey && text.trim() && activeHistory.current === history && owner.current === historyOwner && currentSignature.current === signature)

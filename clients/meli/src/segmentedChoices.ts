@@ -1,7 +1,17 @@
-import type { ChoiceInk, PlacedChoice, WorkChoice } from "./workChoices";
+import type { ChoiceInk, PlacedChoice, WorkChoice, WorkChoices } from "./workChoices";
 
 export const maxSegments = 5;
-export type ChoiceIcon = "device" | "sun" | "moon";
+const choiceIcons = ["device", "sun", "moon"] as const;
+export type ChoiceIcon = typeof choiceIcons[number];
+
+function hasChoiceIcon(item: {icon?: ChoiceIcon}) {
+  return item.icon !== undefined && choiceIcons.includes(item.icon);
+}
+
+export function hasDistinctChoiceIcons(items: readonly {icon?: ChoiceIcon}[]): boolean {
+  return items.length > 0 && items.every(hasChoiceIcon) &&
+    new Set(items.map(item => item.icon)).size === items.length;
+}
 export interface Segment {
   index: number;
   count: number;
@@ -34,6 +44,7 @@ export function measureSegments(
     width: number,
   ) => string[],
   compact: boolean,
+  icons: WorkChoices["choiceIcons"] = "auto",
 ) {
   if (
     items.length < 2 ||
@@ -42,17 +53,21 @@ export function measureSegments(
   )
     return null;
   c.font = labelFont;
-  const preferred = Math.max(
+  const distinctIcons = hasDistinctChoiceIcons(items);
+  const dedicatedIcons = icons === "only" && distinctIcons;
+  const preferred = dedicatedIcons ? 56 : Math.max(
     104,
     ...items.map((item) => c.measureText(item.title).width + 26),
   );
   const w = Math.min(width / items.length, preferred);
-  const showIcon = items.every((item) => !!item.icon);
+  const showIcon = dedicatedIcons ||
+    (icons === "show" && items.some(hasChoiceIcon)) ||
+    (icons === "auto" && items.every(hasChoiceIcon));
   const labelWidth = Math.max(1, w - 12);
-  const iconsOnly =
-    showIcon &&
+  const iconsOnly = dedicatedIcons || (
+    icons === "auto" && distinctIcons &&
     (compact ||
-      items.some((item) => c.measureText(item.title).width > labelWidth));
+      items.some((item) => c.measureText(item.title).width > labelWidth)));
   const titles = items.map((item) =>
     iconsOnly ? [] : wrap(c, item.title, labelWidth),
   );
@@ -67,14 +82,16 @@ export function measureSegments(
     w,
     h,
     title: titles[index]!,
+    textWidth: labelWidth,
     detail: [],
     segment: { index, count: items.length, showIcon },
   }));
   c.font = detailFont;
-  const detailWidth = items.length * w - 6;
-  const descriptions = items.map((item) =>
-    item.detail ? wrap(c, item.detail, detailWidth) : [],
-  );
+  const detailWidth = (dedicatedIcons ? Math.min(width, 420) : items.length * w) - 6;
+  const descriptions = items.map((item) => {
+    const caption = iconsOnly ? [item.title, item.detail].filter(Boolean).join(" · ") : item.detail;
+    return caption ? wrap(c, caption, detailWidth) : [];
+  });
   const selected = items.findIndex((item) => item.selected);
   // Reserve room for every selection so a preview never moves the workspace
   // action or changes which settings fit on the page.
@@ -84,7 +101,7 @@ export function measureSegments(
   return { cards, description: descriptions[selected] ?? [], captionY, end };
 }
 
-function drawChoiceIcon(
+export function drawChoiceIcon(
   c: CanvasRenderingContext2D,
   icon: ChoiceIcon,
   x: number,
@@ -152,8 +169,8 @@ export function drawSegment(
   const textH = card.title.length * 16;
   let top = y + (h - textH - (segment.showIcon ? 22 : 0)) / 2;
   c.fillStyle = c.strokeStyle = item.selected ? ink.accent : ink.fg;
-  if (segment.showIcon && item.icon) {
-    drawChoiceIcon(c, item.icon, cx, top + 11);
+  if (segment.showIcon) {
+    if (item.icon) drawChoiceIcon(c, item.icon, cx, top + 11);
     top += 22;
   }
   c.font = labelFont;

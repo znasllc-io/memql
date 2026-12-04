@@ -32,15 +32,18 @@ type meliLayoutField struct {
 }
 
 type meliLayoutContext struct {
-	View         string            `json:"view"`
-	Choices      bool              `json:"choices"`
-	Segmented    bool              `json:"segmented,omitempty"`
-	Many         bool              `json:"many"`
-	Deck         bool              `json:"deck"`
-	Pagination   bool              `json:"pagination"`
-	Controls     bool              `json:"controls"`
-	Fields       []meliLayoutField `json:"fields"`
-	Relationship string            `json:"relationship,omitempty"`
+	View             string            `json:"view"`
+	Choices          bool              `json:"choices"`
+	Segmented        bool              `json:"segmented,omitempty"`
+	Selectable       bool              `json:"selectable,omitempty"`
+	ChoiceIcons      bool              `json:"choiceIcons,omitempty"`
+	IconOnlySegments bool              `json:"iconOnlySegments,omitempty"`
+	Many             bool              `json:"many"`
+	Deck             bool              `json:"deck"`
+	Pagination       bool              `json:"pagination"`
+	Controls         bool              `json:"controls"`
+	Fields           []meliLayoutField `json:"fields"`
+	Relationship     string            `json:"relationship,omitempty"`
 }
 
 type meliGenerationRequest struct {
@@ -90,7 +93,8 @@ func (c meliLayoutContext) describes(scene contourScene) bool {
 	if len(c.View) > 256 || strings.ContainsFunc(c.View, unicode.IsControl) || len(c.Fields) == 0 || len(c.Fields) > 64 || !scene.valid() {
 		return false
 	}
-	if c.Segmented && (!c.Choices || !c.Many) {
+	if ((c.Selectable || c.ChoiceIcons) && !c.Choices) || (c.Segmented && (!c.Choices || !c.Many)) ||
+		(c.IconOnlySegments && (!c.Segmented || !c.ChoiceIcons)) {
 		return false
 	}
 	if c.Relationship != "" && !validContourFields([]string{c.Relationship}) {

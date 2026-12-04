@@ -554,7 +554,7 @@ it("retains the same conversation revision when the eligibility check finishes a
   expect(card("Generate layout")).toBeTruthy();
 });
 
-it("uses one tab stop and keyboard selection within a segmented setting, leaving its workspace action independent", () => {
+it.each(["auto", "show", "hide", "only"] as const)("uses one tab stop and keyboard selection with segmented icons set to %s, leaving its workspace action independent", choiceIcons => {
   vi.stubGlobal("innerWidth", 320);
   vi.stubGlobal("innerHeight", 700);
   const workspace = vi.fn();
@@ -564,7 +564,7 @@ it("uses one tab stop and keyboard selection within a segmented setting, leaving
       key: "settings", heading: "Settings",
       deck: {
         noun: "Settings", start: 0, selectStart: vi.fn(), controls: [],
-        choices: { layout: "segmented", items: [
+        choices: { layout: "segmented", choiceIcons, items: [
           ...(["device", "sun", "moon"] as const).map((icon, index) => ({
             id: icon, title: ["Follow device", "Light", "Dark"][index]!,
             exclusiveGroup: "Appearance", group: "Appearance", icon,
@@ -595,6 +595,40 @@ it("uses one tab stop and keyboard selection within a segmented setting, leaving
   fireEvent.click(card("Workspace settings"));
   expect(workspace).toHaveBeenCalledOnce();
   expect(checked().getAttribute("aria-label")).toBe("Light");
+});
+
+it.each(["stack", "grid"] as const)("exposes marker-free choices as keyboard-accessible pressed buttons in a %s", layout => {
+  vi.stubGlobal("innerWidth", 320);
+  vi.stubGlobal("innerHeight", 700);
+  const workspace = vi.fn();
+  function Options() {
+    const [choice, choose] = useState("Light");
+    return <Canvas view={{
+      key: "settings", heading: "Settings",
+      deck: {
+        noun: "Settings", start: 0, selectStart: vi.fn(), controls: [],
+        choices: {layout, selectionIndicator: "highlight", items: [
+          ...["Light", "Dark"].map(title => ({
+            id: title, title, selected: choice === title, action: () => choose(title),
+          })),
+          {id: "workspace", title: "Workspace settings", action: workspace},
+        ]},
+      },
+    }}/>;
+  }
+  render(<Options/>);
+  const dark = card("Dark");
+  expect(dark).toBeInstanceOf(HTMLButtonElement);
+  expect(dark.tabIndex).toBe(0);
+  expect(rect(dark).h).toBeGreaterThanOrEqual(44);
+  expect(dark.getAttribute("aria-pressed")).toBe("false");
+  act(() => dark.focus());
+  fireEvent.click(dark, {detail: 0});
+  expect(card("Dark").getAttribute("aria-pressed")).toBe("true");
+  expect(card("Light").getAttribute("aria-pressed")).toBe("false");
+  expect(card("Workspace settings").hasAttribute("aria-pressed")).toBe(false);
+  fireEvent.click(card("Workspace settings"));
+  expect(workspace).toHaveBeenCalledOnce();
 });
 
 it("edits a field in the composer with its existing value selected, restoring focus after apply or Escape", () => {

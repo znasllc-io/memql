@@ -24,7 +24,7 @@ import { useGeneratedScene, type EditorDraft } from "./useGeneratedScene";
 import { choiceLayout, choicePart } from "./visualFeedback";
 import type { DirectoryPageStep, PageRequest } from "./catalog";
 import type { WorkChoice, WorkChoices } from "./workChoices";
-import { maxSegments } from "./segmentedChoices";
+import { hasDistinctChoiceIcons, maxSegments } from "./segmentedChoices";
 import { collectionHeading, collectionSectionGap } from "./collectionHeading";
 import type { ChoiceDeck, DeckAnchor } from "./choiceDeck";
 
@@ -179,11 +179,9 @@ export function GeneratedUtility({
   const hasControls = !!controls;
   const draft = controls?.draft;
   const dirty = !!draft?.changes.length;
-  const optionCount = items.filter(
-    (item) => item.selected !== undefined,
-  ).length;
-  const supportsSegments = !!exclusiveGroup && optionCount <= maxSegments;
-  const segmented = supportsSegments && optionCount >= 2;
+  const options = items.filter(item => item.selected !== undefined);
+  const supportsSegments = !!exclusiveGroup && options.length <= maxSegments;
+  const segmented = supportsSegments && options.length >= 2;
   const { model, ids, rows } = useMemo(() => {
     const ids = new Map<Data, string>();
     const rows = new Map<string, Data>();
@@ -217,6 +215,9 @@ export function GeneratedUtility({
         deck: paged,
         controls: hasControls,
         segmented,
+        selectable: options.length > 0,
+        choiceIcons: items.some(item => !!item.icon),
+        iconOnlySegments: segmented && hasDistinctChoiceIcons(options),
         viewLabel: pagination?.viewLabel ?? pagination?.noun ?? scope,
       },
       historyOwner:
@@ -471,6 +472,8 @@ export function GeneratedUtility({
           ? "stack"
           : choiceLayout(scene),
       dividers: scene?.layout?.rowDividers ?? "none",
+      selectionIndicator: scene?.layout?.selectionIndicator,
+      choiceIcons: scene?.layout?.choiceIcons,
       spacing: scene?.layout?.sectionGap ?? "normal",
       density:
         scene?.layout?.rowDensity === "compact" ? "compact" : "comfortable",
@@ -509,8 +512,9 @@ export function GeneratedUtility({
             : part?.type === "segmented" && typeof row.description === "string"
               ? row.description
               : detail || undefined,
+          ...(item.icon ? { icon: item.icon } : {}),
           ...(part?.type === "segmented" && item.selected !== undefined
-            ? { exclusiveGroup, icon: item.icon }
+            ? { exclusiveGroup }
             : {}),
           group: label || undefined,
           ...(item.selected !== undefined ? { selected: item.selected } : {}),

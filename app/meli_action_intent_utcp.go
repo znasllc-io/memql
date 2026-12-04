@@ -26,7 +26,7 @@ type meliActionAssessment struct {
 
 var meliIntentWords = regexp.MustCompile(`[\pL\pM\pN_]+`)
 var meliRequestLanguage = wordSet(`
-	a an the i me my mine we us our you your meli this that these those it its them some something anything
+	a an the i me my mine we us our you your meli this that these those it its them their some something anything
 	please kindly can could would will may like want prefer need try give make use using used show put keep change
 	switch turn have display arrange present organize visualise visualize see look looks looking feel feels get let lets
 	s d ll re t ve should be is are was were been being to for of from on in into at with without by between than
@@ -37,9 +37,10 @@ var meliRequestLanguage = wordSet(`
 	across side sides beside around within order before after front back don not no content existing data items item
 	information options option choices choice labels label names name details detail titles title descriptions description
 	values value fields field sections section heading headings buttons button action actions controls control results result
-	entries entry record records view views layout layouts design designs presentation arrangement page pages screen ui
+	entries entry record records view views layout layouts design designs presentation appearance arrangement page pages screen ui
 	interface time visually comparable favorite default common commonly often frequent frequently focus focused available already
 	shown bring return restore previous earlier originally original version please as possible fits enough add remove take
+	hide hiding omit leave lose get rid off bare plain unmarked unadorned alongside retain remaining otherwise beneath underneath text caption captions always place
 	wanting needs makes making giving go organised arranged structured consistent recognize apart tell distinguish
 	pick choose choosing create build generate design render showing displaying easier understand each reading find
 	`)
@@ -48,7 +49,23 @@ var meliRequestLanguage = wordSet(`
 // the vocabulary pass so an out-of-range value cannot become an actionable hint.
 var meliPageQuantity = regexp.MustCompile(`(?i)\b([0-9]+)(?: (?:items?|entries|choices?|records?|rows?))? (?:per|on each) page\b`)
 
-var meliNegativePreference = regexp.MustCompile(`(?i)\b(?:without|not|don['’]t|no|avoid|instead of|less like)\b`)
+// A name from the renderer's authored icon vocabulary is a design hint only
+// inside an icon phrase. "Show my device" is still outside layout editing.
+const meliChoiceIconName = `(?:device|sun|moon)`
+const meliNamedIconList = meliChoiceIconName + `(?:[\s,]+(?:(?:and|or)\s+)?(?:the\s+)?` + meliChoiceIconName + `)*`
+const meliChoiceIconWord = `(?:icons?|glyphs?|symbols?)`
+
+var meliNamedIcons = regexp.MustCompile(`(?i)\b(?:` + meliNamedIconList + `\s+` + meliChoiceIconWord +
+	`|` + meliChoiceIconWord + `\s+(?:for|of)\s+(?:the\s+)?` + meliNamedIconList + `)\b`)
+
+var meliIconsOnly = regexp.MustCompile(`(?i)\b(?:` + meliChoiceIconWord + `[-\s]+only|(?:only|just)\s+(?:the\s+)?` + meliChoiceIconWord +
+	`|` + meliChoiceIconWord + `\s+(?:without|with no|instead of|in place of)\s+(?:the |any )?(?:text|labels?|names?|captions?))\b`)
+
+// Workspace is a bound destination. Recognize its placement without making
+// the word a general-purpose noun in instructions about layouts.
+var meliWorkspacePlacement = regexp.MustCompile(`(?i)\b(?:keep|show|display|present)\s+(?:the\s+)?workspace(?:\s+settings)?\s+(?:as\s+(?:a\s+)?separate\s+(?:action|section)|in\s+(?:its\s+own|a\s+separate)\s+section)\b`)
+
+var meliNegativePreference = regexp.MustCompile(`(?i)\b(?:without|not|don['’]t|no|avoid|hide|omit|remove|lose|get rid of|instead of|less like)\b`)
 
 var meliCancelIntent = regexp.MustCompile(`(?i)^(?:please )?(?:cancel|stop|never mind|nevermind|(?:do not|don['’]t|never) (?:generate|regenerate|change|make|create))\b`)
 
@@ -93,7 +110,7 @@ func (p meliActionPolicy) assess(note string, nouns map[string]bool, supported f
 
 var meliLayoutPolicy = func() meliActionPolicy {
 	p := meliActionPolicy{wordSignals: map[string]string{},
-		excludes: regexp.MustCompile(`(?i)\b(?:(?:create|generate|add|remove|change|set|update|delete|open) (?:a |an |the |my |this |new |another |different |all |existing )*(?:account|record|connection|password|value|workspace|booking|event|session|work item)s?|(?:outside|another|different) (?:account|workspace)|what(?:['’]s| is) new)\b`),
+		excludes: regexp.MustCompile(`(?i)\b(?:(?:create|generate|add|remove|change|set|update|delete|open) (?:a |an |the |my |this |new |another |different |all |existing )*(?:account|record|connection|password|value|workspace|booking|event|session|work item)s?|(?:read|write to|connect to|disconnect from) (?:all |the |my |this |current )*(?:workspace|connection)s?|(?:^|[.;]\s*|(?:and|then) )(?:read|open) (?:its |their )(?:records?|data|values?|connections?)|(?:outside|another|different) (?:account|workspace)|what(?:['’]s| is) new)\b`),
 		ready:    "I can generate a new layout for this view. Choose Generate layout when you’re ready.",
 		guidance: "I can change how this view is arranged. Try asking for a different layout or more space between sections."}
 	for signal, words := range map[string]string{
@@ -106,8 +123,10 @@ var meliLayoutPolicy = func() meliActionPolicy {
 		"metrics":    "metrics metric numbers numeric totals statistics",
 		"relations":  "diagram diagrams relationships relationship related linked",
 		"status":     "status states phases badges",
-		"emphasis":   "prominent prominence emphasize emphasis highlight prioritize priority primary secondary leading first last",
-		"dividers":   "dividers divider lines borders border separators separator",
+		"emphasis":   "prominent prominence emphasize emphasis highlight highlights highlighted highlighting prioritize priority primary secondary leading first last",
+		"dividers":   "dividers divider line lines borders border separators separator",
+		"selection":  "circle circles check checks checkmark checkmarks checkbox checkboxes radio indicator indicators mark marks selected selectable selection checked unchecked unselected empty",
+		"icons":      "icon icons glyph glyphs symbol symbols iconography pictogram pictograms",
 		"pagination": "paginate pagination paginated",
 	} {
 		for _, w := range strings.Fields(words) {
@@ -118,6 +137,13 @@ var meliLayoutPolicy = func() meliActionPolicy {
 }()
 
 func assessMeliLayoutIntent(instruction string, c meliLayoutContext) meliActionAssessment {
+	if c.Choices {
+		instruction = meliWorkspacePlacement.ReplaceAllString(instruction, "keep the action separately grouped")
+	}
+	instruction = meliNamedIcons.ReplaceAllString(instruction, "icons")
+	if meliIconsOnly.MatchString(instruction) && !c.IconOnlySegments {
+		return meliActionAssessment{reply: meliLayoutPolicy.guidance}
+	}
 	nouns := map[string]bool{}
 	for _, w := range meliIntentWords.FindAllString(strings.ToLower(c.View), -1) {
 		nouns[w] = true
@@ -139,6 +165,10 @@ func assessMeliLayoutIntent(instruction string, c meliLayoutContext) meliActionA
 	instruction = meliPageQuantity.ReplaceAllString(instruction, "pagination")
 	return meliLayoutPolicy.assess(instruction, nouns, func(signal string) bool {
 		switch signal {
+		case "selection":
+			return c.Selectable || c.Segmented
+		case "icons":
+			return c.ChoiceIcons
 		case "segmented":
 			return c.Segmented
 		case "metrics":

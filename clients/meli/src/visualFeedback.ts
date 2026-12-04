@@ -14,6 +14,9 @@ export interface UtilityCapabilities {
   pagination?: boolean;
   controls?: boolean;
   segmented?: boolean;
+  selectable?: boolean;
+  choiceIcons?: boolean;
+  iconOnlySegments?: boolean;
 }
 
 export function choicePart(scene: Scene | null) {
@@ -59,6 +62,10 @@ export function generationContext(
     pagination: !!caps.pagination,
     controls: !!caps.controls,
     ...(choices && model.many && caps.segmented ? { segmented: true } : {}),
+    ...(choices && model.many && caps.selectable ? { selectable: true } : {}),
+    ...(choices && model.many && caps.choiceIcons ? { choiceIcons: true } : {}),
+    ...(choices && model.many && caps.segmented && caps.choiceIcons && caps.iconOnlySegments
+      ? { iconOnlySegments: true } : {}),
     fields: model.fields.map((name) => ({
       name,
       type: types.includes(model.types[name] ?? "")
@@ -100,6 +107,10 @@ export function generatedScene(
   if (layout?.actionPlacement === "above" && (!caps.controls || caps.deck))
     return null;
   const parts = new Set(next.parts.map((p) => p.type));
+  if (layout?.selectionIndicator && layout.selectionIndicator !== "circle" &&
+      !parts.has("segmented") && !(choices && caps.selectable)) return null;
+  if (layout?.choiceIcons && layout.choiceIcons !== "auto" && !(choices && caps.choiceIcons)) return null;
+  if (layout?.choiceIcons === "only" && !caps.iconOnlySegments) return null;
   if (
     parts.size !== next.parts.length ||
     next.parts.some((p) => !p.fields.length)

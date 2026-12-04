@@ -225,6 +225,8 @@ func TestContourGeneratedLayoutBounds(t *testing.T) {
 		{`{"pageSize":24,"actionPlacement":"below","rowDividers":"none"}`, true},
 		{`{"pageSize":0}`, false}, {`{"pageSize":25}`, false}, {`{"pageSize":1.5}`, false},
 		{`{"actionPlacement":"overlay"}`, false}, {`{"rowDividers":"dotted-red"}`, false},
+		{`{"choiceIcons":"moon"}`, false}, {`{"selectionIndicator":"box"}`, false},
+		{`{"selectionIndicator":"check"}`, false}, // requires an appropriate part
 		{`{"heading":"Custom title"}`, false}, {`{"optionsPlacement":"footer"}`, false},
 		{`{"actions":[{"label":"Save","path":"/admin"}]}`, false},
 		{`{"color":"red"}`, false}, {`{"font":"serif"}`, false},

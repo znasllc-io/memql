@@ -50,6 +50,11 @@ function layoutDescription(scene: Scene) {
   const name = parts[0] || "Saved layout";
   const details = [...parts.slice(1), scene.layout?.sectionGap === "wide" && "Wider section spacing",
     scene.layout?.rowDensity === "compact" && "Compact rows", scene.layout?.rowDividers === "line" && "Row dividers",
+    scene.layout?.selectionIndicator === "highlight" && !parts.includes("Segmented choices") && "Highlight only",
+    scene.layout?.selectionIndicator === "check" && "Check on selected choice",
+    scene.layout?.choiceIcons === "show" && "Icons with labels",
+    scene.layout?.choiceIcons === "only" && "Icons with selected label below",
+    scene.layout?.choiceIcons === "hide" && parts.includes("Segmented choices") && "Text labels",
     scene.layout?.groupBy && "Grouped by " + title(scene.layout.groupBy), scene.layout?.pageSize && scene.layout.pageSize + " per page",
   ].filter(Boolean);
   return {title:name, detail:details.join(" · "), summary:[name, ...details].join(" · ")};

@@ -118,6 +118,8 @@ export interface Layout {
   actionPlacement?: "above" | "below";
   pageSize?: number;
   rowDividers?: "none" | "line";
+  selectionIndicator?: "circle" | "check" | "highlight";
+  choiceIcons?: "auto" | "show" | "hide" | "only";
 }
 export type Scene = {
   layout?: Layout;
@@ -182,6 +184,8 @@ export function checkedScene(
             "actionPlacement",
             "pageSize",
             "rowDividers",
+            "selectionIndicator",
+            "choiceIcons",
           ].includes(k),
       ) ||
       (layout.groupBy !== undefined &&
@@ -195,17 +199,30 @@ export function checkedScene(
         !oneOf(layout.actionPlacement, ["above", "below"] as const)) ||
       (layout.rowDividers !== undefined &&
         !oneOf(layout.rowDividers, ["none", "line"] as const)) ||
+      (layout.selectionIndicator !== undefined &&
+        !oneOf(layout.selectionIndicator, ["circle", "check", "highlight"] as const)) ||
+      (layout.choiceIcons !== undefined &&
+        !oneOf(layout.choiceIcons, ["auto", "show", "hide", "only"] as const)) ||
       (layout.pageSize !== undefined && !validPageSize(layout.pageSize)))
   )
     return null;
+  const hasSegments = Array.isArray(value.parts) && value.parts.some(p => p.type === "segmented");
+  if (record(layout)) {
+    const styledChoices = layout.selectionIndicator !== undefined || layout.choiceIcons !== undefined;
+    const hasChoices = Array.isArray(value.parts) &&
+      value.parts.some(p => p.type === "summary" || p.type === "records" || p.type === "segmented");
+    if (styledChoices && (value.kind !== "collection" || !hasChoices)) return null;
+    if (layout.choiceIcons === "only" && !hasSegments) return null;
+  }
   if (
     Array.isArray(value.parts) &&
-    value.parts.some((p) => p.type === "segmented") &&
+    hasSegments &&
     (!segmented ||
       value.parts.length !== 1 ||
       !value.parts[0].fields.length ||
       (record(layout) &&
-        (layout.pageSize !== undefined || layout.rowDividers === "line")))
+        (layout.pageSize !== undefined || layout.rowDividers === "line" ||
+          (layout.selectionIndicator !== undefined && layout.selectionIndicator !== "highlight"))))
   )
     return null;
   return {
@@ -312,6 +329,8 @@ export function contentOf(value: unknown, schema: Data = {}): Content {
 }
 // Defaults and an omitted legacy property describe the same visual choice.
 export function sceneKey(scene: Scene) {
+  const segmented = scene.parts?.some(part => part.type === "segmented");
+  const icons = scene.layout?.choiceIcons;
   return JSON.stringify([
     scene.version,
     scene.kind,
@@ -324,6 +343,8 @@ export function sceneKey(scene: Scene) {
     scene.layout?.actionPlacement ?? "below",
     scene.layout?.rowDividers ?? "none",
     scene.layout?.pageSize ?? null,
+    segmented ? "highlight" : scene.layout?.selectionIndicator ?? "circle",
+    !icons || icons === "auto" ? (segmented ? "auto" : "hide") : icons,
   ]);
 }
 export function compose(

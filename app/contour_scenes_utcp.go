@@ -27,12 +27,14 @@ type contourPart struct {
 	Fields []string `json:"fields"`
 }
 type contourLayout struct {
-	GroupBy         string `json:"groupBy,omitempty"`
-	SectionGap      string `json:"sectionGap,omitempty"`
-	RowDensity      string `json:"rowDensity,omitempty"`
-	ActionPlacement string `json:"actionPlacement,omitempty"`
-	PageSize        *int   `json:"pageSize,omitempty"`
-	RowDividers     string `json:"rowDividers,omitempty"`
+	GroupBy            string `json:"groupBy,omitempty"`
+	SectionGap         string `json:"sectionGap,omitempty"`
+	RowDensity         string `json:"rowDensity,omitempty"`
+	ActionPlacement    string `json:"actionPlacement,omitempty"`
+	PageSize           *int   `json:"pageSize,omitempty"`
+	RowDividers        string `json:"rowDividers,omitempty"`
+	SelectionIndicator string `json:"selectionIndicator,omitempty"`
+	ChoiceIcons        string `json:"choiceIcons,omitempty"`
 }
 type contourScene struct {
 	Version int            `json:"version"`
@@ -67,16 +69,26 @@ func (s contourScene) valid() bool {
 		if (layout.GroupBy != "" && !slices.Contains(s.Fields, layout.GroupBy)) || !slices.Contains([]string{"", "wide", "normal"}, layout.SectionGap) || !slices.Contains([]string{"", "compact", "normal"}, layout.RowDensity) ||
 			!slices.Contains([]string{"", "above", "below"}, layout.ActionPlacement) ||
 			!slices.Contains([]string{"", "none", "line"}, layout.RowDividers) ||
+			!slices.Contains([]string{"", "circle", "check", "highlight"}, layout.SelectionIndicator) ||
+			!slices.Contains([]string{"", "auto", "show", "hide", "only"}, layout.ChoiceIcons) ||
+			(layout.ChoiceIcons == "only" && (len(s.Parts) != 1 || s.Parts[0].Type != "segmented")) ||
 			(layout.PageSize != nil && (*layout.PageSize < 1 || *layout.PageSize > 24)) {
 			return false
 		}
+	}
+	if l := s.Layout; l != nil && (l.SelectionIndicator != "" || l.ChoiceIcons != "") &&
+		(s.Kind != "collection" || !slices.ContainsFunc(s.Parts, func(p contourPart) bool {
+			return p.Type == "records" || p.Type == "summary" || p.Type == "segmented"
+		})) {
+		return false
 	}
 	for _, part := range s.Parts {
 		if !slices.Contains([]string{"summary", "records", "segmented", "metrics", "relations", "status", "diagram"}, part.Type) || !validContourFields(part.Fields) {
 			return false
 		}
 		if part.Type == "segmented" && (len(s.Parts) != 1 || len(part.Fields) == 0 ||
-			(s.Layout != nil && (s.Layout.PageSize != nil || s.Layout.RowDividers == "line"))) {
+			(s.Layout != nil && (s.Layout.PageSize != nil || s.Layout.RowDividers == "line" ||
+				(s.Layout.SelectionIndicator != "" && s.Layout.SelectionIndicator != "highlight")))) {
 			return false
 		}
 		for _, f := range part.Fields {

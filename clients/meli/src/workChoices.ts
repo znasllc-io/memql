@@ -1,5 +1,6 @@
-import { drawSegment, exclusiveGroupEnd, measureSegments, type ChoiceIcon, type Segment } from "./segmentedChoices";
+import { drawChoiceIcon, drawSegment, exclusiveGroupEnd, measureSegments, type ChoiceIcon, type Segment } from "./segmentedChoices";
 import type { Entry } from "./Canvas";
+import type { Layout } from "./scene";
 
 export interface WorkChoice {
   id: string;
@@ -11,7 +12,7 @@ export interface WorkChoice {
   exclusiveGroup?: string;
   icon?: ChoiceIcon;
 }
-export interface WorkChoices {
+export interface WorkChoices extends Pick<Layout, "selectionIndicator" | "choiceIcons"> {
   layout: "stack" | "grid" | "segmented";
   density?: "comfortable" | "compact";
   spacing?: "normal" | "wide";
@@ -21,6 +22,9 @@ export interface WorkChoices {
 type Box = { x: number; y: number; w: number; h: number };
 export type PlacedChoice = Box & {
   segment?: Segment;
+  leadingIcon?: ChoiceIcon;
+  marker?: "circle" | "check" | "chevron";
+  textWidth: number;
   item: WorkChoice;
   title: string[];
   detail: string[];
@@ -39,6 +43,7 @@ export interface ChoicesLayout {
 
 const titleFont = "570 16px Inter, system-ui, sans-serif";
 const detailFont = "450 13px Inter, system-ui, sans-serif";
+const leadingIconSpace = 26;
 const captionFont = (size: number) =>
   "580 " + size + "px Inter, system-ui, sans-serif";
 
@@ -145,7 +150,7 @@ export function layoutChoices(
     if (choices.layout === "segmented" && item.exclusiveGroup &&
       (previous?.exclusiveGroup !== item.exclusiveGroup || previous.group !== item.group)) {
       const end = exclusiveGroupEnd(choices.items, index);
-      const block = measureSegments(c, choices.items.slice(index, end), outer, y, wrap, !!frame?.concise);
+      const block = measureSegments(c, choices.items.slice(index, end), outer, y, wrap, !!frame?.concise, choices.choiceIcons);
       if (block) {
         cards.push(...block.cards);
         if (block.description.length)
@@ -155,12 +160,15 @@ export function layoutChoices(
         continue;
       }
     }
-    const available = Math.max(
-      1,
-      cardW -
-        2 * inset -
-        (item.action || item.selected !== undefined ? (frame ? 26 : 36) : 0),
-    );
+    let marker: PlacedChoice["marker"];
+    if (item.selected !== undefined) {
+      if (choices.selectionIndicator !== "highlight") marker = choices.selectionIndicator ?? "circle";
+    } else if (item.action) marker = "chevron";
+    const leadingIcon = choices.choiceIcons === "show" ? item.icon : undefined;
+    // Leave the tick's space in every check-only option so a selection never
+    // rewraps its neighbors. Highlight-only choices have the entire text column.
+    const trailing = marker ? (frame ? 26 : 36) : 0;
+    const available = Math.max(1, cardW - 2 * inset - trailing - (leadingIcon ? leadingIconSpace : 0));
     c.font = titleFont;
     const title = linesFor(item.title, available, frame?.concise ? 1 : Infinity);
     c.font = detailFont;
@@ -176,6 +184,9 @@ export function layoutChoices(
     );
     run.push({
       item,
+      marker,
+      leadingIcon,
+      textWidth: available,
       x: run.length * (cardW + gap),
       y,
       w: cardW,
@@ -207,7 +218,7 @@ export function layoutChoices(
     height += extra * sectionStarts.length;
   }
   const separators = [];
-  if (!grid && choices.dividers === "line") {
+  if (choices.layout === "stack" && choices.dividers === "line") {
     for (let i = 1; i < cards.length; i++) {
       const previous = cards[i - 1]!,
         next = cards[i]!;
@@ -281,11 +292,17 @@ export function drawChoices(
       c.roundRect(left + 1, at + 1, card.w - 2, card.h - 2, 12);
       c.fillStyle = selected ? ink.tint : ink.panel;
       c.fill();
-      if (layout.grid) {
+      if (layout.grid || !card.marker) {
         c.strokeStyle = selected ? ink.accent : ink.line;
-        c.lineWidth = 1;
+        c.lineWidth = selected && !card.marker ? 2 : 1;
         c.stroke();
       }
+    }
+    const cy = at + card.h / 2;
+    const textLeft = left + layout.inset + (card.leadingIcon ? leadingIconSpace : 0);
+    if (card.leadingIcon) {
+      c.strokeStyle = selected ? ink.accent : ink.muted;
+      drawChoiceIcon(c, card.leadingIcon, left + layout.inset + 9, cy);
     }
     const contentH =
       card.title.length * 21 +
@@ -296,16 +313,16 @@ export function drawChoices(
       c.fillStyle = ink.muted;
       c.fillText(
         item.group,
-        left + layout.inset,
+        textLeft,
         at + 10,
-        Math.max(1, card.w - 2 * layout.inset - 22),
+        card.textWidth,
       );
       baseline += 8;
     }
     c.font = titleFont;
     c.fillStyle = ink.fg;
     card.title.forEach((line) => {
-      c.fillText(line, left + layout.inset, baseline);
+      c.fillText(line, textLeft, baseline, card.textWidth);
       baseline += 21;
     });
     if (card.detail.length) {
@@ -313,16 +330,15 @@ export function drawChoices(
       c.font = detailFont;
       c.fillStyle = ink.muted;
       card.detail.forEach((line) => {
-        c.fillText(line, left + layout.inset, baseline);
+        c.fillText(line, textLeft, baseline, card.textWidth);
         baseline += 18;
       });
     }
-    const cx = left + card.w - layout.inset - 9,
-      cy = at + card.h / 2;
+    const cx = left + card.w - layout.inset - 9;
     c.lineWidth = 1.5;
     c.lineCap = "round";
     c.lineJoin = "round";
-    if (item.selected !== undefined) {
+    if (card.marker === "circle") {
       c.beginPath();
       c.arc(cx, cy, 8, 0, 2 * Math.PI);
       if (selected) {
@@ -332,15 +348,16 @@ export function drawChoices(
         c.strokeStyle = ink.muted;
         c.stroke();
       }
-      if (selected) {
-        c.beginPath();
-        c.moveTo(cx - 3.5, cy);
-        c.lineTo(cx - 1.2, cy + 2.4);
-        c.lineTo(cx + 3.8, cy - 2.8);
-        c.strokeStyle = ink.panel;
-        c.stroke();
-      }
-    } else if (item.action) {
+    }
+    if (selected && card.marker) {
+      const scale = card.marker === "circle" ? 1 : 1.5;
+      c.beginPath();
+      c.moveTo(cx - 3.5 * scale, cy);
+      c.lineTo(cx - 1.2 * scale, cy + 2.4 * scale);
+      c.lineTo(cx + 3.8 * scale, cy - 2.8 * scale);
+      c.strokeStyle = card.marker === "circle" ? ink.panel : ink.accent;
+      c.stroke();
+    } else if (card.marker === "chevron") {
       c.beginPath();
       c.moveTo(cx - 3, cy - 4);
       c.lineTo(cx + 1, cy);

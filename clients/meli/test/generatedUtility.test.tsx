@@ -434,6 +434,40 @@ describe("generated utility views", () => {
     );
     expect(design).not.toHaveBeenCalled();
   });
+  it("regenerates the style of an existing control in place and keeps its default and live destinations", async () => {
+    const {request, design, starred} = scenes();
+    const ordinary = vi.fn();
+    const options: UtilityItem[] = [
+      {id:"device", data:{name:"Follow device", category:"Appearance"}, selected:true, icon:"device", open:vi.fn()},
+      {id:"light", data:{name:"Light", category:"Appearance"}, selected:false, icon:"sun", open:vi.fn()},
+      {id:"workspace", data:{name:"Workspace settings", category:"Workspace"}, open:vi.fn()},
+    ];
+    design.mockImplementationOnce(async (scene) => ({...scene, layout:{...scene.layout, choiceIcons:"only"}}));
+    render(<GeneratedUtility scope="settings" items={options} exclusiveGroup="Appearance" sectionField="category"
+      request={request} schema={schema} view={{...view, ask:ordinary}} />);
+    await waitFor(() => expect(surface.feedbackActions![0]!.disabled).toBe(false));
+    const original = [...starred.values()][0]!;
+    expect(layout()).toBe("segmented");
+    await act(async () => surface.ask!("Show my connections"));
+    expect(ordinary).toHaveBeenCalledOnce();
+    await act(async () => surface.ask!("Use icon-only buttons"));
+    const preview = request.mock.calls.find(([path]) => path.endsWith("/preview"))?.[2];
+    expect(preview).toMatchObject({context:{segmented:true, selectable:true, choiceIcons:true, iconOnlySegments:true}});
+    expect(design).not.toHaveBeenCalled();
+    await act(async () => surface.deck!.controls.find(a => a.label === "Generate layout")!.invoke());
+    expect(design).toHaveBeenCalledOnce();
+    expect(layout()).toBe("segmented");
+    expect(surface.deck!.choices.choiceIcons).toBe("only");
+    expect(surface.deck!.trail!.groups).toHaveLength(2);
+    expect(surface.deck!.trail!.active).toBe(0);
+    expect(choices()[0]).toMatchObject({title:"Follow device", selected:true, icon:"device"});
+    expect(choices()[2]!.selected).toBeUndefined();
+    act(() => choices()[2]!.action!());
+    expect(options[2]!.open).toHaveBeenCalledOnce();
+    expect(surface.layoutVersions).toHaveLength(2);
+    expect(surface.layoutVersions?.find(v => v.selected)?.id).not.toBe(sceneKey(original));
+    expect([...starred.values()]).toEqual([original]);
+  });
   it("keeps the original layout reachable while its replacement saves and finishes in the background", async () => {
     const saved = scenes();
     let release!: () => void;
