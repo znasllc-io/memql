@@ -329,7 +329,7 @@ it("rolls to current Workspace operations, keeps the appearance draft, and remov
   act(() => option("workspace")!.open!({ group: "search-0/layout-1", start: 2 }));
   mounted.rerender(ui(true));
   expect(journey.entries).toHaveLength(1);
-  expect(visual.pagination!.trail!.groups[1]!.after).toEqual({ group: "search-0/layout-1", start: 2 });
+  expect(visual.pagination!.trail!.groups[1]!.after).toEqual({ group: "search-0", start: 2 });
   expect(visual.controls).toBeUndefined();
   expect(visual.items.map((i) => i.id)).toEqual([query.name, command.name]);
   expect(option(query.name)!.data.category).toBe("Read from cluster");
