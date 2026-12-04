@@ -40,11 +40,21 @@ export function layoutWorkControls(
   let commitStart = widths.length;
   while (commitStart && controls.actions[commitStart - 1]!.emphasis)
     commitStart--;
-  const commitWidth =
-    widths.slice(commitStart).reduce((total, w) => total + w, 0) +
-    Math.max(0, widths.length - commitStart - 1) * gap;
+  const gaps = controls.actions.map((action, i) => {
+    const betweenPair = action.emphasis === "primary" && controls.actions[i - 1]?.emphasis === "secondary";
+    if (betweenPair) {
+      // Keep the pair on one line when a smaller gap still clears the 4px dot.
+      const available = width - widths[i - 1]! - widths[i]!;
+      return { width: Math.min(groupGap, Math.max(6, available)), dot: true };
+    }
+    const startsGroup = i > 0 && i === commitStart;
+    return { width: startsGroup ? groupGap : gap, dot: startsGroup };
+  });
+  const commitWidth = widths.slice(commitStart).reduce(
+    (total, w, i) => total + w + (i ? gaps[commitStart + i]!.width : 0), 0,
+  );
   const buttons = [];
-  let divider: { x: number; y: number } | undefined;
+  const dividers: { x: number; y: number }[] = [];
   let x = 0,
     y = topInset;
   for (let i = 0; i < widths.length; i++) {
@@ -52,7 +62,7 @@ export function layoutWorkControls(
       w = widths[i]!;
     const separates = i === commitStart && i > 0;
     const required = separates ? commitWidth : w;
-    let space = x ? (separates ? groupGap : gap) : 0;
+    let space = x ? gaps[i]!.width : 0;
     if (x && x + space + required > width) {
       x = 0;
       y += targetHeight + 2;
@@ -60,15 +70,15 @@ export function layoutWorkControls(
       // give the commit buttons the full line.
       space = separates && groupGap + required <= width ? groupGap : 0;
     }
-    if (separates && space)
-      divider = { x: x + space / 2, y: y + targetHeight / 2 };
+    if (gaps[i]!.dot && space)
+      dividers.push({ x: x + space / 2, y: y + targetHeight / 2 });
     x += space;
     buttons.push({ action, x, y, w, h: targetHeight });
     x += w;
   }
   return {
     buttons,
-    divider,
+    dividers,
     height: buttons.length ? y + targetHeight + bottomInset : 0,
   };
 }
@@ -125,8 +135,7 @@ export function drawWorkControls(
     c.fillStyle = ink.muted;
     c.fill();
   };
-  if (layout.divider) {
-    const { x, y } = layout.divider;
+  for (const { x, y } of layout.dividers) {
     if (top + y >= viewportTop && top + y < viewportBottom) {
       dot(left + x, top + y);
     }

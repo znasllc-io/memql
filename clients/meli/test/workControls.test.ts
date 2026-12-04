@@ -51,9 +51,10 @@ describe("generated work controls", () => {
         340,
       );
       drawWorkControls(c, group, 10, 12, 0, 200, ink);
-      expect(paint.arc).toHaveBeenCalledTimes(1);
+      expect(paint.arc).toHaveBeenCalledTimes(2);
       expect(group.buttons).toHaveLength(3);
       expect(paint.fill.mock.results.map((r) => r.value)).toEqual([
+        ink.muted,
         ink.muted,
         ink.panel,
         ink.panel,
@@ -137,15 +138,16 @@ describe("generated work controls", () => {
       );
     },
   );
-  it("separates actions only where both groups are present", () => {
+  it("centers a dot between paired commit actions and separates preceding controls", () => {
     const c = context() as unknown as CanvasRenderingContext2D;
-    for (const actions of [[], [more], [save], [cancel, save]])
-      expect(layoutWorkControls(c, { actions }, 340).divider).toBeUndefined();
+    for (const actions of [[], [more], [save], [cancel]])
+      expect(layoutWorkControls(c, { actions }, 340).dividers).toHaveLength(0);
     for (const actions of [
       [more, cancel],
       [more, save],
+      [cancel, save],
     ])
-      expect(layoutWorkControls(c, { actions }, 340).divider).toBeDefined();
+      expect(layoutWorkControls(c, { actions }, 340).dividers).toHaveLength(1);
     const narrow = layoutWorkControls(
       c,
       { actions: [more, cancel, save] },
@@ -154,7 +156,11 @@ describe("generated work controls", () => {
     );
     expect(narrow.buttons[1]!.y).toBe(narrow.buttons[2]!.y);
     expect(narrow.buttons[1]!.x).toBe(0);
-    expect(narrow.divider).toBeUndefined();
+    const [, a, b] = narrow.buttons;
+    expect(narrow.dividers).toEqual([{ x: (a!.x + a!.w + b!.x) / 2, y: a!.y + a!.h / 2 }]);
+    const stacked = layoutWorkControls(c, { actions: [cancel, save] }, 90, true);
+    expect(stacked.buttons[1]!.y).toBeGreaterThan(stacked.buttons[0]!.y);
+    expect(stacked.dividers).toHaveLength(0);
   });
 });
 
@@ -165,7 +171,7 @@ it("fits a retry label, filled ink dot and live time inside a single 44px action
   const box = layout.buttons[0]!;
   expect(box.h).toBe(44);
   expect(layout.buttons).toHaveLength(1);
-  expect(layout.divider).toBeUndefined();
+  expect(layout.dividers).toHaveLength(0);
   drawWorkControls(c, layout, 0, 0, 0, 200, ink);
   const texts = paint.fillText.mock.calls as unknown as [string, number, number, number][];
   const [label, time] = texts;

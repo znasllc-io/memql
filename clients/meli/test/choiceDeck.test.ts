@@ -60,7 +60,10 @@ describe("fitted directory", () => {
         ]);
         const cancel = buttons.at(-2)!, save = buttons.at(-1)!;
         expect(save.y).toBe(cancel.y);
-        const dot = frame.controls.divider!;
+        expect(frame.controls.dividers).toHaveLength(2);
+        const dot = frame.controls.dividers[0]!;
+        const pairDot = frame.controls.dividers[1]!;
+        expect(pairDot).toEqual({ x: (cancel.x + cancel.w + save.x) / 2, y: cancel.y + cancel.h / 2 });
         expect(dot.y).toBe(cancel.y + cancel.h / 2);
         expect(dot.x - 2).toBeGreaterThanOrEqual(0);
         expect(dot.x + 2).toBeLessThan(cancel.x);
@@ -298,7 +301,7 @@ describe("optional generated pager", () => {
           "Cancel",
           "Save",
         ]);
-        expect(single.controls.divider).toBeUndefined();
+        expect(single.controls.dividers).toHaveLength(1);
         const clear = { label: "Clear filter", invoke: vi.fn() };
         const withFilter = layoutChoiceDeck(
           c,
@@ -312,7 +315,7 @@ describe("optional generated pager", () => {
           "Cancel",
           "Save",
         ]);
-        expect(withFilter.controls.divider).toBeDefined();
+        expect(withFilter.controls.dividers).toHaveLength(2);
       }
     },
   );
