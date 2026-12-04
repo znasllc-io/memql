@@ -355,6 +355,14 @@ func (c *cluster) connectWith(t *testing.T, label, delivery string, compute pipe
 		langparser.QuoteString(account), langparser.QuoteString("Pipelines hop "+label))); err != nil {
 		t.Fatalf("createClientAccount: %v", err)
 	}
+	// In production ensureAccountGroup materializes the account's own group.
+	// With a named primary owner, the source creator is its Developer member.
+	// The two-node harness runs only the pipeline automation, so seed that group.
+	if _, err := c.a.eng.Execute(seedCtx(), fmt.Sprintf(
+		`mutation writeGroup(groupId: %s, name: %s, kind: "account", accountId: %s, status: "active")`,
+		langparser.QuoteString("acct-"+account), langparser.QuoteString("Pipelines hop "+label), langparser.QuoteString(account))); err != nil {
+		t.Fatalf("write account group: %v", err)
+	}
 	// This client has been assigned the apps used by its connected source.
 	if _, err := c.direct.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload=jsonb_set(payload,'{allowedApps}','["app:deployables","app:pipelines"]'::jsonb) WHERE concept='v1:accounts:account' AND id=$1`, "v1:accounts:account:"+account); err != nil {
 		t.Fatal(err)
