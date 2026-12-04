@@ -145,7 +145,7 @@ missing, and a domain it does not reach is never an error.
 | Scope | What it is used for |
 |---|---|
 | `unauthenticated_read_product_listings`, `unauthenticated_read_checkouts`, `unauthenticated_write_checkouts`, `unauthenticated_read_customers` | The storefront: reading its catalog and holding a cart. Without them no Storefront token can be minted. |
-| `unauthenticated_read_selling_plans` | The storefront: reading products' subscription plans. Asked for and not required: a store whose grant lacks it still connects, and its storefront reads no plans until its staff approve it ([When the list grows](#when-the-list-grows)). |
+| `unauthenticated_read_selling_plans` | The storefront: reading products' subscription plans. Asked for and not required: a store whose grant lacks it still connects, and its storefront reads no plans until its staff approve it ([When the list grows](#when-the-list-grows)). Its absence never makes a store Needs attention: it changes what the storefront shows, not what MemQL records. |
 | `write_products` | Products, variants and collections, and the `memql` metafields product-content delivery writes. It includes `read_products`. |
 | `read_inventory` | Inventory items and levels, inventory transfers and inventory shipments. |
 | `read_locations` | Locations. |
@@ -199,7 +199,11 @@ A release can add scopes to what a managed connection asks for -- one added
 later one `unauthenticated_read_selling_plans`. Then:
 
 1. **Register the new scopes on the app.** Add them to the app's access scopes
-   in its configuration at Shopify, beside the ones it already has.
+   in its configuration at Shopify, beside the ones it already has, as
+   required scopes and not `optional_scopes`: under Shopify-managed
+   installation an optional scope is granted only when the app sends the
+   merchant to Shopify's optional-scope request link, which Connect does not
+   do.
 2. **Each store approves again.** A store connected earlier approved the older
    list. Its Store page says "This store approved an older list of
    permissions.", with the scopes it lacks beneath, and -- for the store's
@@ -207,7 +211,11 @@ later one `unauthenticated_read_selling_plans`. Then:
    admin and approve", which links to the store's apps page in its Shopify
    admin (`https://example-store.myshopify.com/admin/apps`). Somebody on the
    store's staff opens MemQL OS from there and approves the new list when
-   Shopify asks.
+   Shopify asks. `unauthenticated_read_selling_plans` is the exception on the
+   Store page: a store lacking only it reads as before, with no reason and no
+   "needs attention" email, because it changes what the storefront shows and
+   not what MemQL records. Shopify still asks the staff to approve it the next
+   time they open the app, as for any scope the app requires.
 3. **The rest is automatic.** The approval returns through the connect
    callback, which records the new grant and queues the backfill of each
    domain the new grant unlocked. Every kind Shopify had refused that the new

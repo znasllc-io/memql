@@ -109,10 +109,12 @@ Only a missing Storefront scope refuses a connection, so a grant without
 `write_products` still connects and product-content delivery fails later.
 The exception is `unauthenticated_read_selling_plans`, which lets the storefront
 read subscription plans. It joined the list after stores had connected, so a
-grant without it still connects: the storefront reads no plans, and the store
-reads Needs attention, naming the scope as not approved, until its staff approve
-it ([When the list grows](shopify-connector.md#when-the-list-grows)). The connect
-that approval returns through obtains a new Storefront token that carries it.
+grant without it still connects: the storefront reads no plans until its staff
+approve it, which Shopify asks of them the next time they open the app
+([When the list grows](shopify-connector.md#when-the-list-grows)). The store does
+not read Needs attention for it, because it changes what the storefront shows,
+not what MemQL records. The connect that approval returns through obtains a new
+Storefront token that carries it.
 The complete Shopify mirror has additional optional scope requirements; connecting
 a storefront does not request finance, staff, payment-method, or historical-order
 access for that wider mirror.

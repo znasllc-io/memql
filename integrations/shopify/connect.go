@@ -108,10 +108,10 @@ var StorefrontScopes = []string{
 // It is ASKED FOR AND NOT REQUIRED (missingStorefrontScopes), because it
 // joined the list after stores had connected: a store whose staff have not
 // approved it yet, or whose app's registration does not list it yet, still
-// connects and reconnects, and its storefront simply reads no plans. The
-// store's verdict names it as not approved (scopesNotApproved) until the staff
-// approve, and that Connect mints a token that carries it (step 13,
-// storefrontScopesWidened).
+// connects and reconnects, and its storefront simply reads no plans. Nor is
+// the store "needs attention" for it (scopesNotApproved): it is not something
+// MemQL records. The Connect that the staff's approval returns through mints a
+// token that carries it (step 13, storefrontScopesWidened).
 const sellingPlansScope = "unauthenticated_read_selling_plans"
 
 // ConnectScopes is the one scope list Connect requests, Storefront scopes first,
