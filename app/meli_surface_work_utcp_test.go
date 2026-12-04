@@ -1,0 +1,240 @@
+//go:build utcp
+
+package app
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database"
+	"github.com/znasllc-io/memql/component/database/dbtest"
+	"github.com/znasllc-io/memql/component/identity/verifier"
+	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/id"
+)
+
+func TestMeliDailyWorkRegistry(t *testing.T) {
+	engine, db := workTemplateDBEngineAndDB(t)
+	gate, err := database.NewGatePool(dbtest.DSN(), 4)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gate.Close() })
+	store := meliWorkStore{db.DB, gate, engine}
+	owner := "meli-work-" + id.NewShortId()
+	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: owner, Role: auth.RoleOwner})
+	ctx = auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: owner})
+	t.Cleanup(func() {
+		_, _ = db.DB.Exec(`DELETE FROM memql_meli_surface_work WHERE owner_id=$1`, owner)
+		_, _ = db.DB.Exec(`DELETE FROM "MemoryNodes" WHERE payload->>'ownerUserId' IN ($1,'v1:identity:user:'||$1)`, owner)
+	})
+	zone := "America/New_York"
+	start := time.Date(2026, 11, 1, 4, 15, 0, 0, time.UTC) // the 25-hour fall-back day
+	const n = 5
+	results := make([]meliSurfaceSession, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			results[i], errs[i] = store.open(ctx, owner, "alpha", "settings", zone, "", start)
+		}(i)
+	}
+	wg.Wait()
+	for i := range n {
+		require.NoError(t, errs[i])
+		require.Equal(t, results[0], results[i])
+	}
+	first := results[0]
+	require.Equal(t, "2026-11-01", first.Day)
+	require.NotEmpty(t, first.ConversationID)
+	other, err := store.open(ctx, owner, "alpha", "settings", zone, "", start.Add(24*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, first, other)
+	after, err := store.open(ctx, owner, "alpha", "settings", zone, "", start.Add(25*time.Hour))
+	require.NoError(t, err)
+	require.NotEqual(t, first.GoalID, after.GoalID)
+	apps, err := store.open(ctx, owner, "alpha", "apps", zone, "", start)
+	require.NoError(t, err)
+	require.NotEqual(t, first.GoalID, apps.GoalID)
+	b, err := store.open(ctx, owner, "beta", "settings", zone, "", start)
+	require.NoError(t, err)
+	require.NotEqual(t, first.ConversationID, b.ConversationID)
+	for _, scope := range []string{"beta", "not a scope"} {
+		_, err := store.open(ctx, owner, scope, "settings", zone, first.GoalID, start)
+		require.ErrorIs(t, err, sql.ErrNoRows)
+	}
+	_, err = store.open(ctx, owner, "alpha", "apps", zone, first.GoalID, start)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	_, err = store.open(ctx, "different-person", "alpha", "settings", zone, first.GoalID, start)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+	_, err = store.open(ctx, owner, "alpha", "settings", "Local", "", start)
+	require.ErrorIs(t, err, errMeliWorkInput)
+	pending, err := engine.QueryMeliHistory(ctx, memql.MeliHistoryQuery{Zone: zone, Goal: first.GoalID, AccountScope: "alpha"})
+	require.NoError(t, err)
+	require.Len(t, pending.Rows, 1)
+	require.Equal(t, "running", pending.Rows[0].State)
+	require.Equal(t, "Settings", pending.Rows[0].Name)
+	require.Equal(t, "settings", pending.Rows[0].Surface)
+	cells, err := engine.QueryMeliHistory(ctx, memql.MeliHistoryQuery{Zone: zone, View: "cells", Path: "2026/11/01", AccountScope: "alpha"})
+	require.NoError(t, err)
+	cellTypes := map[string]string{}
+	for _, cell := range cells.Cells {
+		cellTypes[cell.ID] = cell.Surface
+	}
+	require.Equal(t, map[string]string{first.GoalID: "settings", apps.GoalID: "apps"}, cellTypes)
+	shape := contourDigest([]byte("settings"))
+	require.NoError(t, store.finish(ctx, owner, "alpha", first.GoalID, shape, "saved"))
+	require.NoError(t, store.finish(ctx, owner, "alpha", first.GoalID, shape, "fleet"))
+	var source, state string
+	var runs, steps int
+	require.NoError(t, db.DB.QueryRow(`SELECT source FROM memql_meli_surface_work WHERE goal_id=$1`, first.GoalID).Scan(&source))
+	require.Equal(t, "saved", source)
+	require.NoError(t, db.DB.QueryRow(`SELECT payload->>'status' FROM "MemoryNodes" WHERE concept='v1:work:run' AND payload->>'goalId' IN ($1,$2) ORDER BY "createdAt" DESC LIMIT 1`, first.GoalID, memql.BareShortId(first.GoalID)).Scan(&state))
+	require.Equal(t, "succeeded", state)
+	require.NoError(t, db.DB.QueryRow(`SELECT count(DISTINCT id) FROM "MemoryNodes" WHERE concept='v1:work:run' AND payload->>'goalId' IN ($1,$2)`, first.GoalID, memql.BareShortId(first.GoalID)).Scan(&runs))
+	require.Equal(t, 1, runs)
+	require.NoError(t, db.DB.QueryRow(`SELECT count(DISTINCT id) FROM "MemoryNodes" WHERE concept='v1:work:step' AND payload#>>'{result,source}'='saved' AND payload->>'ownerUserId' IN ($1,'v1:identity:user:'||$1)`, owner).Scan(&steps))
+	require.Equal(t, 1, steps)
+	rail := []byte(`{"groups":[{"query":"","start":0},{"query":"","start":0,"destination":"workspace","after":{"group":"search-0","start":0}}],"active":1}`)
+	saved, code, err := store.putRail(ctx, owner, "alpha", "settings", first.GoalID, 0, rail)
+	require.NoError(t, err)
+	require.Equal(t, 200, code)
+	conflict, code, err := store.putRail(ctx, owner, "alpha", "settings", first.GoalID, 0, rail)
+	require.NoError(t, err)
+	require.Equal(t, 409, code)
+	require.Equal(t, saved, conflict)
+	reopened, err := store.open(ctx, owner, "alpha", "settings", zone, first.GoalID, start.AddDate(0, 1, 0))
+	require.NoError(t, err)
+	require.Equal(t, saved, reopened.meliRailState)
+	page, err := engine.QueryMeliHistory(ctx, memql.MeliHistoryQuery{Zone: zone, View: "goals", AccountScope: "alpha"})
+	require.NoError(t, err)
+	matching := map[string]memql.MeliHistoryRow{}
+	for _, row := range page.Rows {
+		matching[row.ID] = row
+	}
+	require.Equal(t, "settings", matching[first.GoalID].Surface)
+	require.Equal(t, "succeeded", matching[first.GoalID].State)
+	require.Equal(t, "apps", matching[apps.GoalID].Surface)
+	require.NotContains(t, matching, b.GoalID)
+}
+
+func TestMeliDailyWorkValidatesDirectoryRail(t *testing.T) {
+	for _, tc := range []struct {
+		surface, body string
+		ok            bool
+	}{
+		{"settings", `{"groups":[{"query":"","start":0},{"query":"","start":0,"destination":"workspace","after":{"group":"search-0/layout-2","start":0}}],"active":1}`, true},
+		{"settings", `{"groups":[{"query":"","start":0},{"query":"","start":0,"destination":"workspace","after":{"group":"search-0/layout-b9000000-2681-457c-bcf3-5b0000000001","start":2}}],"active":1}`, true},
+		{"apps", `{"groups":[{"query":"","start":0},{"query":"","start":0,"destination":"workspace"}],"active":1}`, false},
+		{"apps", `{"groups":[{"query":"","start":0},{"query":"test","start":0,"limit":25}],"active":1}`, false},
+		{"settings", `{"groups":[{"query":"","start":0},{"query":"test","start":0,"root":2}],"active":1}`, false},
+		{"settings", `{"groups":[{"query":"test"}],"active":0}`, false},
+	} {
+		var rail meliDirectoryRail
+		require.NoError(t, json.Unmarshal([]byte(tc.body), &rail))
+		require.Equal(t, tc.ok, rail.valid(tc.surface))
+	}
+}
+
+func TestMeliDailyWorkLayoutStop(t *testing.T) {
+	engine, db := workTemplateDBEngineAndDB(t)
+	gate, err := database.NewGatePool(dbtest.DSN(), 4)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gate.Close() })
+	owner := "meli-layout-stop-" + id.NewShortId()
+	app := newAppWithDB(db, nil)
+	app.engine = engine
+	mux := http.NewServeMux()
+	app.registerMeliRoutes(mux)
+	provider := &meliLayoutTestProvider{t: t, owner: owner, answer: settingsLayoutAnswer()}
+	engine.SetAIResolver(provider)
+	ctx := auth.ContextWithToken(auth.ContextWithAccess(t.Context(), &auth.AccessContext{UserId: owner, Role: auth.RoleOwner}), &auth.TokenInfo{Subject: owner})
+	actor := func(user, account string) context.Context {
+		c := auth.ContextWithCallAccount(t.Context(), "my-account")
+		return verifier.AttachToContext(c, &verifier.VerifiedClaims{
+			UserId: user, SessionId: "interactive", Class: verifier.ClassUser, Source: verifier.SourceJWT,
+			Partitions: map[string]string{"account": account},
+			ClaimsMap:  map[string]any{"sub": user, "role": "reader", "class": verifier.ClassUser},
+		})
+	}
+	authorized := actor(owner, "alpha")
+	scope := meliSurfaceScope(httptest.NewRequest("GET", "/", nil).WithContext(authorized))
+	store := meliWorkStore{db.DB, gate, engine}
+	work, err := store.open(ctx, owner, scope, "settings", "UTC", "", time.Now())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.DB.Exec(`DELETE FROM memql_meli_session_layouts WHERE owner_id=$1`, owner)
+		_, _ = db.DB.Exec(`DELETE FROM memql_contour_scenes WHERE owner_id=$1`, owner)
+		_, _ = db.DB.Exec(`DELETE FROM memql_meli_scene_generations WHERE owner_id=$1`, owner)
+		_, _ = db.DB.Exec(`DELETE FROM memql_meli_surface_work WHERE owner_id=$1`, owner)
+		_, _ = db.DB.Exec(`DELETE FROM "MemoryNodes" WHERE payload->>'ownerUserId' IN ($1,'v1:identity:user:'||$1)`, owner)
+	})
+	call := func(c context.Context, method, path string, input any, status int) []byte {
+		t.Helper()
+		raw, err := json.Marshal(input)
+		require.NoError(t, err)
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw)).WithContext(c)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, status, w.Code, "%s", w.Body.String())
+		return w.Body.Bytes()
+	}
+	key := "/meli/scenes/" + strings.Repeat("a", 64)
+	path := func(shapePath, surface, group string) string {
+		return shapePath + "/session-layouts?goal=" + work.GoalID + "&surface=" + surface + "&group=" + group
+	}
+	mine := path(key, "settings", "search-0")
+	require.JSONEq(t, "[]", string(call(authorized, "GET", mine, nil, 200)))
+	q := settingsGenerationRequest()
+	q.Context.Segmented = true
+	q.Directory = &meliLayoutStop{Goal: work.GoalID, Surface: "settings", Group: "search-0", ID: q.RequestID}
+	call(authorized, "POST", key+"/feedback", map[string]any{"action": "like", "scene": q.Scene, "reason": "Keep sections recognizable"}, 204)
+	raw := call(authorized, "POST", key+"/regenerate", q, 200)
+	var generated struct {
+		Scene contourScene `json:"scene"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &generated))
+	require.Equal(t, "summary", generated.Scene.Parts[0].Type)
+	provider.offline = true
+	require.JSONEq(t, string(raw), string(call(authorized, "POST", key+"/regenerate", q, 200)))
+	require.Equal(t, 1, provider.calls)
+	history := call(authorized, "GET", mine, nil, 200)
+	var revisions []struct {
+		ID               string
+		Previous, Result contourScene
+	}
+	require.NoError(t, json.Unmarshal(history, &revisions))
+	require.Len(t, revisions, 1)
+	require.Equal(t, q.Directory.ID, revisions[0].ID)
+	require.Equal(t, q.Scene, revisions[0].Previous)
+	require.Equal(t, generated.Scene, revisions[0].Result)
+	require.JSONEq(t, "[]", string(call(authorized, "GET", path(key, "settings", "search-1"), nil, 200)))
+	require.JSONEq(t, "[]", string(call(authorized, "GET", path("/meli/scenes/"+strings.Repeat("b", 64), "settings", "search-0"), nil, 200)))
+	call(actor(owner, "beta"), "GET", mine, nil, 403)
+	call(actor("another-owner", "alpha"), "GET", mine, nil, 403)
+	call(authorized, "GET", path(key, "apps", "search-0"), nil, 403)
+	_, err = db.DB.ExecContext(ctx, `DELETE FROM memql_meli_scene_generations WHERE owner_id=$1`, owner)
+	require.NoError(t, err)
+	require.JSONEq(t, string(history), string(call(authorized, "GET", mine, nil, 200)))
+	resolves := provider.resolves
+	require.JSONEq(t, string(raw), string(call(authorized, "POST", key+"/regenerate", q, 200)))
+	q.Instruction = "An unrelated request on this same stop"
+	call(authorized, "POST", key+"/regenerate", q, 409)
+	require.Equal(t, resolves, provider.resolves)
+	require.Equal(t, 1, provider.calls)
+	var reservations int
+	require.NoError(t, db.DB.QueryRow(`SELECT count(*) FROM memql_meli_scene_generations WHERE owner_id=$1`, owner).Scan(&reservations))
+	require.Zero(t, reservations)
+
+}

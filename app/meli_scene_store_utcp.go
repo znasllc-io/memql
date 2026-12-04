@@ -22,7 +22,7 @@ type contourPreference struct {
 func readContourPreferences(ctx context.Context, db *sql.DB, owner, scope, shape string) ([]contourPreference, error) {
 	rows, err := db.QueryContext(ctx, `SELECT descriptor,preference,starred,reasons FROM (
   SELECT descriptor,preference,starred,reasons,row_number() OVER (PARTITION BY preference ORDER BY starred DESC,updated_at DESC,scene_hash) AS rank
-  FROM memql_contour_scenes WHERE `+contourKey+` AND preference<>0) examples
+  FROM memql_contour_scenes WHERE `+contourKey+` AND (preference<>0 OR starred)) examples
   WHERE rank<=8 ORDER BY preference DESC,rank`, owner, scope, shape)
 	if err != nil {
 		return nil, err
@@ -121,6 +121,24 @@ func lookupContourGeneration(ctx context.Context, db contourQuery, owner, scope,
 }
 
 func claimContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string) (*contourScene, time.Time, error) {
+	return claimMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, false)
+}
+
+func availableMeliDefault(ctx context.Context, db contourQuery, owner, scope, shape string) (*contourScene, error) {
+	var raw []byte
+	err := db.QueryRowContext(ctx, `SELECT descriptor FROM memql_contour_scenes WHERE `+contourKey+` AND starred`, owner, scope, shape).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var scene contourScene
+	err = json.Unmarshal(raw, &scene)
+	return &scene, err
+}
+
+func claimMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, initial bool) (*contourScene, time.Time, error) {
 	var reset time.Time
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -144,6 +162,21 @@ func claimContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape
 	if replay, foundErr := lookupContourGeneration(ctx, tx, owner, scope, shape, requestID, inputHash); replay != nil || foundErr != nil {
 		return replay, reset, foundErr
 	}
+	if initial {
+		if scene, err := availableMeliDefault(ctx, tx, owner, scope, shape); scene != nil || err != nil {
+			return scene, reset, err
+		}
+		// Concurrent tabs can send different request IDs. Reserve at most one
+		// first design for a shape, even across different UTCP replicas.
+		var pending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memql_meli_scene_generations
+			WHERE `+contourKey+` AND initial_layout AND state='pending' AND started_at>clock_timestamp()-interval '3 minutes')`, owner, scope, shape).Scan(&pending); err != nil {
+			return nil, reset, err
+		}
+		if pending {
+			return nil, reset, errContourGenerationPending
+		}
+	}
 	var count int
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM memql_meli_scene_generations WHERE owner_id=$1 AND started_at >= $2 AND started_at < $3`, owner, reset.Add(-24*time.Hour), reset).Scan(&count); err != nil {
 		return nil, reset, err
@@ -151,7 +184,7 @@ func claimContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape
 	if count >= contourDailyLimit {
 		return nil, reset, errContourDailyLimit
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO memql_meli_scene_generations(owner_id,request_id,account_scope,schema_hash,input_hash) VALUES ($1,$2,$3,$4,$5)`, owner, requestID, scope, shape, inputHash)
+	_, err = tx.ExecContext(ctx, `INSERT INTO memql_meli_scene_generations(owner_id,request_id,account_scope,schema_hash,input_hash,initial_layout) VALUES ($1,$2,$3,$4,$5,$6)`, owner, requestID, scope, shape, inputHash, initial)
 	if err != nil {
 		return nil, reset, err
 	}
@@ -165,6 +198,10 @@ func failContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape,
 	return err
 }
 func finishContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, current, output contourScene) error {
+	return finishMeliLayout(ctx, db, owner, scope, shape, requestID, inputHash, current, output, "", nil)
+}
+
+func finishMeliLayout(ctx context.Context, db *sql.DB, owner, scope, shape, requestID, inputHash string, current, output contourScene, initialWorkGoal string, stop *meliLayoutStop) error {
 	if !current.valid() || !output.valid() {
 		return errors.New("invalid layout for generation")
 	}
@@ -193,14 +230,32 @@ func finishContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shap
 	if err = lockContourScene(ctx, tx, owner, scope, shape); err != nil {
 		return err
 	}
+	if initialWorkGoal != "" {
+		// A vote/registration from an older client can win while Fleet is
+		// running. Preserve that default and its vote if it already exists.
+		existing, err := availableMeliDefault(ctx, tx, owner, scope, shape)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			_, err = tx.ExecContext(ctx, `INSERT INTO memql_contour_scenes(owner_id,account_scope,schema_hash,scene_hash,descriptor,starred,initial_work_goal)
+				VALUES ($1,$2,$3,$4,$5::jsonb,true,$6)
+				ON CONFLICT (owner_id,account_scope,schema_hash,scene_hash) DO UPDATE SET starred=true,initial_work_goal=excluded.initial_work_goal`, owner, scope, shape, contourDigest(raw), string(raw), initialWorkGoal)
+			if err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
 	original, err := json.Marshal(current)
 	if err != nil {
 		return err
 	}
-	for _, data := range [][]byte{original, raw} {
-		if _, err = tx.ExecContext(ctx, insertContourScene, owner, scope, shape, contourDigest(data), string(data)); err != nil {
-			return err
-		}
+	if err := (contourFeedback{Scene: current}).register(ctx, tx, owner, scope, shape, contourDigest(original), original); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, insertContourScene, owner, scope, shape, contourDigest(raw), string(raw)); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE memql_contour_scenes SET selected=false WHERE `+contourKey+` AND selected`, owner, scope, shape); err != nil {
 		return err
@@ -215,6 +270,15 @@ func finishContourGeneration(ctx context.Context, db *sql.DB, owner, scope, shap
 	}
 	if n != 1 {
 		return errContourRejected
+	}
+	// Keep the stop and paid result atomic. Replaying the inference receipt
+	// then reopens the same stop even if the client lost the first response.
+	if stop != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO memql_meli_session_layouts(goal_id,group_key,schema_hash,stop_id,owner_id,account_scope,previous_hash,result_hash,request_hash)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, stop.Goal, stop.Group, shape, stop.ID, owner, scope, contourDigest(original), contourDigest(raw), inputHash)
+		if err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

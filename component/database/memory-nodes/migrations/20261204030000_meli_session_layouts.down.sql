@@ -1,0 +1,1 @@
+DROP TABLE memql_meli_session_layouts;

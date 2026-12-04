@@ -63,6 +63,31 @@ or retries work to recover a label. The full request remains available in the
 turn. See `TestDisplayTitle`, `TestAskTurnWorkTitleProjectsTheSavedGoal` and
 `TestMeliHistoryFollowsTheGoalAcrossItsRunsAndVersions`.
 
+## Daily Settings and Apps work in Meli
+
+Opening Settings or Apps admits a directory visit through the work journal. The
+server derives one goal, one run, and one Ask conversation from the verified
+user, account partitions, surface, and calendar date in the requested IANA time
+zone. Opening a saved layout still opens the day's work. Concurrent opens and
+retries address the same records. The database stores the first opening instant
+so the Hive can place the cell in the local day and hour. Reopening a historical
+goal uses its original day and checks the current owner, account, and surface.
+
+The directory run uses the `meliDirectory` template. When the scene handler
+selects the layout, it finishes the `present` step and run with the verified
+scene shape and its source, `saved` or `fleet`. A later visit keeps the original
+completion. Each directory Hive cell resolves through the scoped work index.
+Committed directory filters, groups and page offsets share a rail revision.
+A stale save returns the current revision with HTTP 409 so another tab keeps
+its changes. A successful explicit layout change stores the previous and
+returned descriptors by hash on that group, with a digest of the admitted
+request. Replaying the same stop can return its saved result after the
+short-lived inference receipt expires. Reusing the stop for a different
+request returns HTTP 409 before provider resolution or quota reservation.
+The journal and scope checks are covered by the
+[daily work and rail tests](../../../app/meli_surface_work_utcp_test.go) and
+[Hive history tests](../../../component/memql/meli_history_db_test.go).
+
 ## Delegation and return
 
 Cockpit fetches the delegated UTCP manual before it starts a tool-using

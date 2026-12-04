@@ -26,6 +26,7 @@ type MeliHistoryBucket struct {
 type MeliHistoryRow struct {
 	ID          string    `json:"id"`
 	Kind        string    `json:"kind"`
+	Surface     string    `json:"surface,omitempty"`
 	Name        string    `json:"name"`
 	Date        time.Time `json:"date"`
 	State       string    `json:"state"`
@@ -36,10 +37,11 @@ type MeliHistoryRow struct {
 	IntakeTitle string    `json:"-"`
 }
 type MeliHiveCell struct {
-	Group  string    `json:"group,omitempty"`
-	ID     string    `json:"id"`
-	Status int       `json:"status"`
-	Date   time.Time `json:"-"` // stable page boundary, omitted from the spatial index
+	Surface string    `json:"surface,omitempty"`
+	Group   string    `json:"group,omitempty"`
+	ID      string    `json:"id"`
+	Status  int       `json:"status"`
+	Date    time.Time `json:"-"` // stable page boundary, omitted from the spatial index
 }
 type MeliHistoryPage struct {
 	Cells   []MeliHiveCell      `json:"cells"`
@@ -55,8 +57,8 @@ var meliDateFormats = []string{"", "YYYY", "YYYY/MM", "YYYY/MM/DD", "YYYY/MM/DD/
 var meliBucketKeys = []string{"YYYY", "MM", "DD", "HH24"}
 
 type meliHistoryCursor struct {
-	Actor, Zone, Path, ID, Unit, View string
-	Date                              time.Time
+	Actor, Zone, Path, ID, Unit, View, Scope string
+	Date                                     time.Time
 }
 
 // ReadMeliHistory counts the signed-in caller's harness goals, once per goal.
@@ -69,8 +71,8 @@ func (e *MemQLEngine) ReadMeliHistory(ctx context.Context, zone, path string, by
 // MeliHistoryQuery selects the calendar, a bounded spatial index, or a goal
 // summary. Every representation uses the same authorization and admission.
 type MeliHistoryQuery struct {
-	Zone, Path, Cursor, View, Goal string
-	ByHour                         bool
+	Zone, Path, Cursor, View, Goal, AccountScope string
+	ByHour                                       bool
 }
 
 func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQuery) (MeliHistoryPage, error) {
@@ -110,7 +112,7 @@ func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQue
 	after := meliHistoryCursor{}
 	if cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(cursor)
-		if !leaves || len(cursor) > 4096 || err != nil || json.Unmarshal(raw, &after) != nil || after.View != query.View || after.Unit != page.Unit || after.Actor != ac.UserId || after.Zone != zone || after.Path != path || after.ID == "" || after.Date.IsZero() {
+		if !leaves || len(cursor) > 4096 || err != nil || json.Unmarshal(raw, &after) != nil || after.View != query.View || after.Unit != page.Unit || after.Actor != ac.UserId || after.Scope != query.AccountScope || after.Zone != zone || after.Path != path || after.ID == "" || after.Date.IsZero() {
 			return page, ErrMeliHistorySelection
 		}
 	}
@@ -118,7 +120,7 @@ func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQue
 	if !e.meliWorkReadable(ctx) {
 		return page, nil
 	}
-	history, err := e.meliGoalHistory(ctx, ac.UserId, query.Goal)
+	history, err := e.meliGoalHistory(ctx, ac.UserId, query.Goal, query.AccountScope)
 	if err != nil {
 		return page, err
 	}
@@ -142,7 +144,7 @@ func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQue
 	var nextDate time.Time
 	if query.View == "cells" {
 		const size = 512
-		q = q.ColumnExpr("h.id,h.status,h.date")
+		q = q.ColumnExpr("h.id,h.status,h.date,h.surface")
 		if depth+1 < len(meliDateFormats) {
 			q = q.ColumnExpr(`to_char(h.date AT TIME ZONE ?,?) AS "group"`, zone, meliDateFormats[depth+1])
 		}
@@ -168,7 +170,7 @@ func (e *MemQLEngine) QueryMeliHistory(ctx context.Context, query MeliHistoryQue
 		row.Statement, row.IntakeTitle = "", ""
 	}
 	if nextID != "" {
-		data, err := json.Marshal(meliHistoryCursor{Actor: ac.UserId, Zone: zone, Path: path, ID: nextID, Date: nextDate, Unit: page.Unit, View: query.View})
+		data, err := json.Marshal(meliHistoryCursor{Actor: ac.UserId, Scope: query.AccountScope, Zone: zone, Path: path, ID: nextID, Date: nextDate, Unit: page.Unit, View: query.View})
 		if err != nil {
 			return page, err
 		}
@@ -206,7 +208,7 @@ func (e *MemQLEngine) meliOwnedHistoryRows(ctx context.Context, actor, concept, 
 // original admission to exclude internal goals even if one is later replayed.
 // Pick a present, top-level attempt to open; a step or delegated run cannot
 // override its parent. An accepted result identifies the exact run reviewed.
-func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected string) (*bun.SelectQuery, error) {
+func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected, scope string) (*bun.SelectQuery, error) {
 	goals, err := e.meliOwnedHistoryRows(ctx, actor, "v1:work:goal", selected)
 	if err != nil {
 		return nil, err
@@ -218,11 +220,17 @@ func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected strin
 	if selected != "" {
 		runs = runs.Where("mn.payload->>'goalId' IN (?,?)", selected, BareShortId(selected))
 	}
-	goals = goals.ColumnExpr(`mn.id AS goal_id,true AS is_goal,mn.id,mn.opened,mn.payload`).
-		Where(`coalesce(mn.payload->>'origin','') IN ('','user','responsibility')
-			AND coalesce(mn.payload->>'parentRunId','')=''
-			AND coalesce(mn.payload#>>'{routing,forVisitor}','false')<>'true'`)
-	runs = runs.ColumnExpr(`CASE WHEN mn.payload->>'goalId' LIKE 'v1:work:goal:%' THEN mn.payload->>'goalId' ELSE 'v1:work:goal:'||(mn.payload->>'goalId') END AS goal_id,false AS is_goal,mn.id,mn.opened,mn.payload`).
+	if scope == "" {
+		goals = goals.ColumnExpr(`mn.id AS goal_id,true AS is_goal,mn.id,mn.opened,mn.payload,NULL::text AS surface`).
+			Where(`coalesce(mn.payload->>'origin','') IN ('','user','responsibility')`)
+	} else {
+		goals = goals.Join("LEFT JOIN memql_meli_surface_work sw ON sw.goal_id=mn.id AND sw.owner_id=? AND sw.account_scope=?", BareShortId(actor), scope).
+			ColumnExpr(`mn.id AS goal_id,true AS is_goal,mn.id,coalesce(sw.opened_at,mn.opened) AS opened,mn.payload,sw.surface`).
+			Where(`(coalesce(mn.payload->>'origin','') IN ('','user','responsibility') OR sw.goal_id IS NOT NULL)`)
+	}
+	goals.Where(`coalesce(mn.payload->>'parentRunId','')=''
+      AND coalesce(mn.payload#>>'{routing,forVisitor}','false')<>'true'`)
+	runs = runs.ColumnExpr(`CASE WHEN mn.payload->>'goalId' LIKE 'v1:work:goal:%' THEN mn.payload->>'goalId' ELSE 'v1:work:goal:'||(mn.payload->>'goalId') END AS goal_id,false AS is_goal,mn.id,mn.opened,mn.payload,NULL::text AS surface`).
 		Where(`mn.payload->>'goalId' <> ''`)
 	// Process each work family in one ordered stream. Predicates on the latest
 	// versions are evaluated before the union so a transferred goal or run
@@ -231,12 +239,13 @@ func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected strin
 	families := db.NewSelect().TableExpr("(?) u", goals.UnionAll(runs)).
 		ColumnExpr(`u.*,bool_or(is_goal) OVER (PARTITION BY goal_id) AS has_goal,
 			max(opened) FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS date,
+            max(surface) FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS directory_surface,
 			max(payload->>'statement') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS statement,
 			max(payload->>'status') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS lifecycle,
 			max(payload#>>'{acceptance,runId}') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS accepted,
 			max(payload->>'requestedVia') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS via`)
 	candidates := db.NewSelect().TableExpr("(?) f", families).Where("f.has_goal").
-		ColumnExpr(`f.goal_id,f.is_goal,f.id,f.opened,f.date,f.statement,f.lifecycle,f.accepted,f.via,
+		ColumnExpr(`f.goal_id,f.is_goal,f.id,f.opened,f.date,f.statement,f.lifecycle,f.accepted,f.via,f.directory_surface,
 			CASE WHEN NOT is_goal THEN payload->>'status' END AS state,
 			payload#>>'{waitingOn,kind}' AS waiting,
 			payload->>'title' AS title,payload#>>'{classification,workTitle}' AS intake_title,
@@ -245,7 +254,7 @@ func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected strin
 			AND coalesce(nullif(payload->>'parentRunId',''),nullif(payload#>>'{input,parentRunId}',''),'')=''
 			AND (coalesce(payload->>'mode','live')<>'replay' OR
 				(coalesce(payload->>'triggeredBy','') LIKE 'replay:%' AND nullif(payload->>'forkedFromRunId','') IS NOT NULL))
-			AND split_part(coalesce(payload->>'triggeredBy',''),':',1) NOT IN ('event','schedule','journal','procedure','sub')
+			AND (split_part(coalesce(payload->>'triggeredBy',''),':',1) NOT IN ('event','schedule','journal','procedure','sub') OR (directory_surface IS NOT NULL AND payload->>'triggeredBy'='journal:meliDirectory'))
 			AND coalesce(payload->>'triggeredBy','') NOT IN ('approval-discussion','catalog.weekly','refresh.cadence','pipeline-maintenance','pipeline-security','agent.dsl')
 			AND (coalesce(via,'')<>'pipeline' OR (coalesce(payload->>'triggeredBy','')='repository-change' AND coalesce(payload#>>'{input,parentRequestId}','')=''))
 			AND (coalesce(via,'')<>'agent' OR coalesce(payload->>'triggeredBy','')='user.implicit') AS primary_attempt`)
@@ -258,16 +267,17 @@ func (e *MemQLEngine) meliGoalHistory(ctx context.Context, actor, selected strin
 			     WHEN c.state IN ('running','compiling','waiting','active','pending','queued') THEN 1 ELSE 2 END,
 			c.opened DESC,c.id DESC`)
 	facts := db.NewSelect().TableExpr("(?) c", chosen).Where("c.admitted").
-		ColumnExpr(`c.goal_id AS id,'goal' AS kind,coalesce(c.title,'') AS name,
+		ColumnExpr(`c.goal_id AS id,'goal' AS kind,coalesce(c.directory_surface,'') AS surface,coalesce(c.title,'') AS name,
 			coalesce(c.intake_title,'') AS intake_title,left(coalesce(c.statement,''),1024) AS statement,
 			c.date,'Work' AS context,CASE WHEN c.is_goal THEN '' ELSE c.id END AS run,
 			CASE WHEN c.lifecycle='closed' THEN CASE WHEN nullif(c.accepted,'') IS NOT NULL THEN 'accepted' ELSE 'closed' END
-			     WHEN c.state='succeeded' THEN 'ready_for_review'
+			     WHEN c.directory_surface IS NOT NULL AND c.state='succeeded' THEN 'succeeded'
+             WHEN c.state='succeeded' THEN 'ready_for_review'
 			     WHEN c.state='waiting' AND c.waiting='approval' THEN 'awaiting_approval'
 			     WHEN c.state='waiting' AND c.waiting='feedback' THEN 'awaiting_feedback'
 			     ELSE coalesce(nullif(c.state,''),nullif(c.lifecycle,''),'unknown') END AS state`)
 	return db.NewSelect().TableExpr("(?) f", facts).ColumnExpr(`f.*,
 		CASE WHEN state IN ('awaiting_approval','awaiting_feedback','ready_for_review','failed','abandoned','blocked') THEN 2
 		     WHEN state IN ('open','active','running','compiling','waiting','pending','queued') THEN 1
-		     WHEN state IN ('closed','accepted','cancelled') THEN 0 ELSE -1 END AS status`), nil
+		     WHEN state IN ('closed','accepted','cancelled','succeeded') THEN 0 ELSE -1 END AS status`), nil
 }

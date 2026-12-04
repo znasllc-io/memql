@@ -13,6 +13,10 @@ import (
 )
 
 func (a *App) registerMeliHistoryRoutes(mux *http.ServeMux) {
+	for _, surface := range []string{"settings", "apps"} {
+		mux.HandleFunc("POST /meli/"+surface+"/work", func(w http.ResponseWriter, r *http.Request) { a.meliSurfaceWork(w, r, surface) })
+		mux.HandleFunc("PUT /meli/"+surface+"/work/{goalId}/rail", func(w http.ResponseWriter, r *http.Request) { a.meliSurfaceWork(w, r, surface) })
+	}
 	mux.HandleFunc("GET /meli/history", a.meliHistory)
 	mux.HandleFunc("GET /meli/calendar", a.meliCalendar)
 }
@@ -49,7 +53,7 @@ func (a *App) meliHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := a.engine.QueryMeliHistory(auth.ContextWithAccess(r.Context(), ac), memql.MeliHistoryQuery{
-		Zone: params.Get("tz"), Path: params.Get("path"), Cursor: params.Get("cursor"),
+		AccountScope: meliSurfaceScope(r), Zone: params.Get("tz"), Path: params.Get("path"), Cursor: params.Get("cursor"),
 		ByHour: params.Get("byHour") == "true", View: params.Get("view"), Goal: params.Get("goal"),
 	})
 	a.writeMeliPage(w, r, page, err)
@@ -60,7 +64,7 @@ func (a *App) meliCalendar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page, err := a.engine.ReadMeliCalendar(auth.ContextWithAccess(r.Context(), ac), q.Get("month"), q.Get("tz"), q.Get("accountId"), q.Get("cursor"))
+	page, err := a.engine.ReadMeliCalendar(auth.ContextWithAccess(r.Context(), ac), q.Get("month"), q.Get("tz"), q.Get("accountId"), q.Get("cursor"), meliSurfaceScope(r))
 	a.writeMeliPage(w, r, page, err)
 }
 func (a *App) writeMeliPage(w http.ResponseWriter, r *http.Request, page any, err error) {

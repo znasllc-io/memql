@@ -44,11 +44,11 @@ type MeliCalendarPage struct {
 	Unsupported int                      `json:"unsupported,omitempty"`
 }
 
-func (e *MemQLEngine) ReadMeliCalendar(ctx context.Context, month, zone, account, cursor string) (MeliCalendarPage, error) {
-	return e.meliCalendarAt(ctx, month, zone, account, cursor, time.Now())
+func (e *MemQLEngine) ReadMeliCalendar(ctx context.Context, month, zone, account, cursor string, accountScope ...string) (MeliCalendarPage, error) {
+	return e.meliCalendarAt(ctx, month, zone, account, cursor, time.Now(), accountScope...)
 }
 
-func (e *MemQLEngine) meliCalendarAt(ctx context.Context, month, zone, account, cursor string, now time.Time) (MeliCalendarPage, error) {
+func (e *MemQLEngine) meliCalendarAt(ctx context.Context, month, zone, account, cursor string, now time.Time, accountScope ...string) (MeliCalendarPage, error) {
 	page := MeliCalendarPage{Unit: "occurrence", Rows: []MeliCalendarOccurrence{}}
 	ac, ok := auth.AccessFromContext(ctx)
 	if !ok || ac == nil || ac.UserId == "" || ac.Synthetic || ac.Unranked || ac.IsConnector() || ac.IsAnonymousActor() || !e.GlobalDataCapable(ctx, auth.VerbRead) {
@@ -150,7 +150,11 @@ func (e *MemQLEngine) meliCalendarAt(ctx context.Context, month, zone, account, 
 	}
 	visibleWork := map[string]string{}
 	if len(linked) > 0 && e.meliWorkReadable(ctx) {
-		history, err := e.meliGoalHistory(ctx, ac.UserId, "")
+		scope := ""
+		if len(accountScope) > 0 {
+			scope = accountScope[0]
+		}
+		history, err := e.meliGoalHistory(ctx, ac.UserId, "", scope)
 		if err != nil {
 			return page, err
 		}

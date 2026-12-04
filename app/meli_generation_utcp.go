@@ -42,6 +42,9 @@ type meliLayoutContext struct {
 }
 
 type meliGenerationRequest struct {
+	Directory   *meliLayoutStop `json:"directory,omitempty"`
+	WorkGoalID  string          `json:"workGoalId,omitempty"`
+	initial     bool
 	RequestID   string            `json:"requestId"`
 	Provider    string            `json:"provider"`
 	Instruction string            `json:"instruction"`
@@ -145,6 +148,14 @@ func meliLayoutRoute(owner string, minContext int) airoute.ResolveRequest {
 }
 
 func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
+	a.generateMeliScene(w, r, false)
+}
+
+func (a *App) initializeMeliScene(w http.ResponseWriter, r *http.Request) {
+	a.generateMeliScene(w, r, true)
+}
+
+func (a *App) generateMeliScene(w http.ResponseWriter, r *http.Request, first bool) {
 	owner, scope, shape, ok := contourIdentity(w, r)
 	if !ok {
 		return
@@ -170,6 +181,31 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		meliGenerationProblem(w, 400, "Invalid layout request.")
 		return
 	}
+	if stop := q.Directory; stop != nil {
+		if first || (stop.Surface != "settings" && stop.Surface != "apps") || !meliLayoutGroup.MatchString(stop.Group) || !meliLayoutStopID.MatchString(stop.ID) {
+			meliGenerationProblem(w, http.StatusBadRequest, "Invalid directory layout stop.")
+			return
+		}
+		if err := a.validateMeliWorkScene(r, stop.Goal, stop.Surface); err != nil {
+			meliGenerationProblem(w, http.StatusForbidden, "This directory session is unavailable.")
+			return
+		}
+	}
+	q.initial = first
+	if (first && (q.WorkGoalID == "" || len(q.WorkGoalID) > 512 || !q.Context.Choices || !slices.Contains([]string{"Settings", "Apps", "Available apps"}, q.Context.View))) || (!first && q.WorkGoalID != "") {
+		meliGenerationProblem(w, 400, "Invalid work layout request.")
+		return
+	}
+	if first {
+		surface := "apps"
+		if q.Context.View == "Settings" {
+			surface = "settings"
+		}
+		if err := a.validateMeliWorkScene(r, q.WorkGoalID, surface); err != nil {
+			meliGenerationProblem(w, http.StatusForbidden, "This work view is unavailable.")
+			return
+		}
+	}
 	data, _ := json.Marshal(q)
 	digest := contourDigest(data)
 	store := a.BunDB()
@@ -178,6 +214,24 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := auth.ContextWithAccess(r.Context(), ac)
+	reply := func(scene *contourScene) {
+		if first {
+			a.writeContourSceneState(w, r, store.DB, owner, scope, shape, q.WorkGoalID)
+		} else {
+			writeMeliGeneratedScene(w, scene)
+		}
+	}
+	if first {
+		scene, err := availableMeliDefault(ctx, store.DB, owner, scope, shape)
+		if err != nil {
+			a.meliUnavailable(w, r, "Could not read the default layout.", err)
+			return
+		}
+		if scene != nil {
+			reply(scene)
+			return
+		}
+	}
 	// The UTCP node forwards the inference to the agent holding the owner's
 	// worker. Carry the caller admitted by contourIdentity over that hop,
 	// with the same role and call account. No worker credential is minted.
@@ -187,13 +241,28 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx = auth.ContextWithForwardedAuthority(ctx, authority.WithCallAccount(ctx))
+	if q.Directory != nil {
+		scene, err := lookupMeliLayoutStop(ctx, store.DB, owner, scope, shape, digest, *q.Directory)
+		if errors.Is(err, errMeliStopConflict) {
+			meliGenerationProblem(w, http.StatusConflict, "This layout stop belongs to a different request.")
+			return
+		}
+		if err != nil {
+			a.meliUnavailable(w, r, "Could not read the saved layout revision.", err)
+			return
+		}
+		if scene != nil {
+			reply(scene)
+			return
+		}
+	}
 	cached, err := lookupContourGeneration(ctx, store.DB, owner, scope, shape, q.RequestID, digest)
 	if err != nil {
 		a.meliClaimProblem(w, r, err, time.Time{})
 		return
 	}
 	if cached != nil {
-		writeMeliGeneratedScene(w, cached)
+		reply(cached)
 		return
 	}
 	preferences, err := readContourPreferences(ctx, store.DB, owner, scope, shape)
@@ -213,13 +282,13 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		a.meliUnavailable(w, r, "Codex is unavailable on your Fleet.", err)
 		return
 	}
-	cached, reset, err := claimContourGeneration(ctx, store.DB, owner, scope, shape, q.RequestID, digest)
+	cached, reset, err := claimMeliLayout(ctx, store.DB, owner, scope, shape, q.RequestID, digest, first)
 	if err != nil {
 		a.meliClaimProblem(w, r, err, reset)
 		return
 	}
 	if cached != nil {
-		writeMeliGeneratedScene(w, cached)
+		reply(cached)
 		return
 	}
 	var finished bool
@@ -232,7 +301,11 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	callCtx, cancel := context.WithTimeout(ctx, 100*time.Second)
+	callOwner := ctx
+	if first {
+		callOwner = context.WithoutCancel(ctx)
+	}
+	callCtx, cancel := context.WithTimeout(callOwner, 100*time.Second)
 	defer cancel()
 	answer, err := provider.CallChatStructured(callCtx, messages, schema)
 	if err != nil {
@@ -252,7 +325,7 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 	// the browser disconnected so a retry can retrieve the same revision.
 	commit, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelCommit()
-	err = finishContourGeneration(commit, store.DB, owner, scope, shape, q.RequestID, digest, q.Scene, scene)
+	err = finishMeliLayout(commit, store.DB, owner, scope, shape, q.RequestID, digest, q.Scene, scene, q.WorkGoalID, q.Directory)
 	if errors.Is(err, errContourRejected) {
 		meliGenerationProblem(w, 422, "That layout was previously disliked. Try another arrangement.")
 		return
@@ -262,5 +335,8 @@ func (a *App) regenerateMeliScene(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	finished = true
-	writeMeliGeneratedScene(w, &scene)
+	if first {
+		r = r.WithContext(commit)
+	}
+	reply(&scene)
 }

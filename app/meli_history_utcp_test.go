@@ -25,8 +25,11 @@ func TestMeliHistoryRequiresAnInteractiveVerifiedUser(t *testing.T) {
 		{&verifier.VerifiedClaims{Source: verifier.SourceJWT, Class: "appSession", UserId: "reader", SessionId: "delegated"}, http.StatusForbidden},
 		{&verifier.VerifiedClaims{Source: verifier.SourceJWT, Class: verifier.ClassUser, UserId: "reader", SessionId: "current"}, http.StatusServiceUnavailable},
 	} {
-		for _, route := range []string{"/meli/history", "/meli/calendar"} {
-			r := httptest.NewRequest(http.MethodGet, route, nil)
+		for _, route := range []struct{ method, path string }{
+			{"GET", "/meli/history"}, {"GET", "/meli/calendar"}, {"POST", "/meli/settings/work"}, {"POST", "/meli/apps/work"},
+			{"PUT", "/meli/settings/work/goal/rail"}, {"PUT", "/meli/apps/work/goal/rail"},
+		} {
+			r := httptest.NewRequest(route.method, route.path, nil)
 			if tc.actor != nil {
 				r = r.WithContext(verifier.AttachToContext(context.Background(), tc.actor))
 			}

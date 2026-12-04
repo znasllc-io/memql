@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/database"
 	"github.com/znasllc-io/memql/component/database/dbtest"
 	"github.com/znasllc-io/memql/component/identity/verifier"
 	"github.com/znasllc-io/memql/component/memql"
@@ -197,6 +199,7 @@ type meliLayoutTestProvider struct {
 	resolves int
 	owner    string
 	offline  bool
+	initial  bool
 	answer   meliLayoutAnswer
 	prompt   struct {
 		Instruction string             `json:"instruction"`
@@ -224,11 +227,15 @@ func (p *meliLayoutTestProvider) CallChatStructured(ctx context.Context, message
 	// reaching inference. Merely attaching an HTTP actor cannot cross a pod.
 	authority, ok := auth.ForwardedAuthorityFromContext(ctx)
 	actor, err := auth.VerifyForwardedAuthority(authority, time.Now())
-	if !ok || err != nil || actor.UserId != p.owner || actor.Role != auth.RoleReader ||
+	wantRole := auth.RoleReader
+	if p.initial {
+		wantRole = auth.RoleOwner
+	}
+	if !ok || err != nil || actor.UserId != p.owner || actor.Role != wantRole ||
 		authority.CredentialClass != auth.ForwardedClassUser || authority.AccountId != "my-account" {
 		p.t.Fatalf("remote agent could not verify the signed-in actor and account: %+v, %v", authority, err)
 	}
-	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(string(schema.Schema), `"segmented"`) || !strings.Contains(messages[1].Content, "Keep sections recognizable") || strings.Contains(messages[1].Content, p.owner) {
+	if !schema.Strict || !json.Valid(schema.Schema) || len(messages) != 2 || !strings.Contains(string(schema.Schema), `"segmented"`) || (!p.initial && !strings.Contains(messages[1].Content, "Keep sections recognizable")) || strings.Contains(messages[1].Content, p.owner) {
 		p.t.Fatal("request lost structured schema, original instruction, saved feedback, or included identity")
 	}
 	p.prompt.Recent = nil
@@ -355,4 +362,76 @@ func TestMeliLayoutGenerationRoute(t *testing.T) {
 	if p.calls != 4 {
 		t.Fatalf("explicit retry after reset called Fleet %d times", p.calls)
 	}
+}
+
+func TestMeliInitialLayoutDailyWorkRoute(t *testing.T) {
+	engine, db := workTemplateDBEngineAndDB(t)
+	gate, err := database.NewGatePool(dbtest.DSN(), 3)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gate.Close() })
+	a := newAppWithDB(db, nil)
+	a.db.Gate = gate
+	a.engine = engine
+	owner := fmt.Sprintf("cold-work-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		for _, table := range []string{"memql_meli_scene_generations", "memql_contour_scenes", "memql_meli_surface_work"} {
+			_, _ = db.DB.Exec("DELETE FROM "+table+" WHERE owner_id=$1", owner)
+		}
+		_, _ = db.DB.Exec(`DELETE FROM "MemoryNodes" WHERE payload->>'ownerUserId' IN ($1,'v1:identity:user:'||$1)`, owner)
+	})
+	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: owner, Role: auth.RoleOwner})
+	ctx = auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: owner})
+	ctx = auth.ContextWithCallAccount(ctx, "my-account")
+	ctx = verifier.AttachToContext(ctx, &verifier.VerifiedClaims{UserId: owner, Class: verifier.ClassUser,
+		Source: verifier.SourceJWT, SessionId: "interactive", ClaimsMap: map[string]any{"sub": owner, "role": "owner", "class": verifier.ClassUser}})
+	day := time.Now().UTC()
+	scope := contourDigest([]byte("{}"))
+	settings, err := a.surfaceStore().open(ctx, owner, scope, "settings", "UTC", "", day)
+	require.NoError(t, err)
+	apps, err := a.surfaceStore().open(ctx, owner, scope, "apps", "UTC", "", day)
+	require.NoError(t, err)
+	provider := &meliLayoutTestProvider{t: t, owner: owner, initial: true, answer: settingsLayoutAnswer()}
+	engine.SetAIResolver(provider)
+	mux := http.NewServeMux()
+	a.registerMeliRoutes(mux)
+	key := "/meli/scenes/" + strings.Repeat("b", 64)
+	call := func(method, path string, body any, status int) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw)).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		require.Equal(t, status, w.Code, w.Body.String())
+		if status != 200 {
+			return nil
+		}
+		var state map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &state))
+		return state
+	}
+	q := settingsGenerationRequest()
+	q.Context.View = "Settings"
+	q.WorkGoalID = apps.GoalID
+	call("POST", key+"/initialize", q, 403)
+	require.Zero(t, provider.resolves)
+	q.WorkGoalID = settings.GoalID
+	first := call("POST", key+"/initialize", q, 200)
+	require.NotNil(t, first["default"])
+	require.Empty(t, first["liked"])
+	require.Equal(t, 1, provider.calls)
+	provider.offline = true
+	q.RequestID = "a5b79e90-421e-4950-86db-f8c139f84b42"
+	require.Equal(t, first, call("POST", key+"/initialize", q, 200))
+	tomorrow, err := a.surfaceStore().open(ctx, owner, scope, "settings", "UTC", "", day.Add(24*time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, first, call("GET", key+"?workSurface=settings&workGoalId="+tomorrow.GoalID, nil, 200))
+	for _, tc := range []struct{ goal, source string }{{settings.GoalID, "fleet"}, {tomorrow.GoalID, "saved"}} {
+		var source string
+		require.NoError(t, db.DB.QueryRowContext(ctx, `SELECT source FROM memql_meli_surface_work WHERE goal_id=$1`, tc.goal).Scan(&source))
+		require.Equal(t, tc.source, source)
+	}
+	require.Equal(t, 1, provider.resolves)
+	require.Equal(t, 1, provider.calls)
 }

@@ -39,6 +39,10 @@ The harness can still ask for missing information during execution. When the
 work finishes, the owner can review the result, give feedback, or accept it.
 
 
+In Meli, the first time you open **Settings** or **Apps** on a local calendar day, Your Hive gains a work cell for that directory. You can open it just to look. Later visits that day resume the same session. Opening a cell from an earlier day returns to that session. Browsing the Hive or switching to the calendar only changes what you see.
+
+Your layout default carries across days. Meli uses Fleet to generate a first layout when a directory has none, and when you explicitly request a new one. Opening a saved layout uses no generation allowance. Choose **Set as default** (the bookmark) on any layout you want to open next time. Use **Like** or **Dislike** to give separate feedback.
+
 When optional [pipeline security scans](../operate/pipelines.md#remediation-goals-from-retained-security-reports)
 are enabled, a new finding creates a remediation goal with its repository,
 scan commit and retained evidence. Repeated scans reuse that goal and preserve
