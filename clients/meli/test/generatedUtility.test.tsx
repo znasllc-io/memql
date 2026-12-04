@@ -31,10 +31,16 @@ const schema = {
   },
 };
 function choices() {
-  return surface.entries!.flatMap((e) => e.choices?.items ?? []);
+  return (
+    surface.deck?.choices.items ??
+    surface.entries!.flatMap((e) => e.choices?.items ?? [])
+  );
 }
 function layout() {
-  return surface.entries!.find((e) => e.choices)?.choices!.layout;
+  return (
+    surface.deck?.choices.layout ??
+    surface.entries!.find((e) => e.choices)?.choices!.layout
+  );
 }
 function scenes() {
   const current = new Map<string, Scene>();
@@ -97,6 +103,10 @@ describe("generated utility views", () => {
       expect(surface.feedbackActions![0]?.disabled).toBe(false),
     );
     expect(layout()).toBe("grid");
+    expect(surface.deck?.noun).toBe("Services");
+    expect(surface.receipt).toBeUndefined();
+    act(() => surface.deck!.selectStart(1, { limit: 1 }));
+    expect(surface.deck).toMatchObject({ start: 1, limit: 1 });
     expect(surface.actions).toEqual(view.actions);
     expect(
       choices().filter((choice) => choice.title === "Same label"),
@@ -119,7 +129,7 @@ describe("generated utility views", () => {
     act(() => choices()[0]!.action!());
     expect(rows[1]!.open).toHaveBeenCalledOnce();
     expect(replacement).toHaveBeenCalledOnce();
-    expect(request.mock.calls.map(([, m]) => m)).toEqual(["GET", "PUT"]);
+    expect(request.mock.calls.map(([, m]) => m)).toEqual(["GET", "GET", "PUT"]);
     const writes = JSON.stringify(request.mock.calls);
     expect(writes).not.toMatch(
       /Same label|Operators|Developers|test-receipt|Unavailable/,
@@ -151,9 +161,7 @@ describe("generated utility views", () => {
     ).toHaveLength(1);
     expect(layout()).toBe("stack");
     expect(choices().find((c) => c.id === "two")?.selected).toBe(true);
-    expect(surface.entries!.find((e) => e.choices)?.choices?.density).toBe(
-      "compact",
-    );
+    expect(surface.deck?.choices.density).toBe("compact");
     unmount();
     render(
       <GeneratedUtility
@@ -167,7 +175,17 @@ describe("generated utility views", () => {
     );
     expect(layout()).toBe("stack");
     const gets = request.mock.calls.filter(([, m]) => m === "GET");
-    expect(gets[0]![0]).toBe(gets[1]![0]);
+    expect(
+      gets
+        .slice(0, 2)
+        .map(([key]) => key)
+        .sort(),
+    ).toEqual(
+      gets
+        .slice(2)
+        .map(([key]) => key)
+        .sort(),
+    );
     act(() => action("Like visual"));
     act(() => surface.command!.cancel());
     expect(request.mock.calls.filter(([, m]) => m === "POST")).toHaveLength(1);
@@ -219,7 +237,7 @@ describe("generated utility views", () => {
     expect(surface.command?.label).toBe("Regenerate");
     expect(votes()).toHaveLength(3);
   });
-  it("omits constant categorical detail and labels distinct groups when the authorized choices expand", async () => {
+  it("keeps declared section labels when only one category is authorized or matched", async () => {
     const { request } = scenes();
     const schema = {
       type: "array",
@@ -252,6 +270,7 @@ describe("generated utility views", () => {
     const renderItems = (options: UtilityItem[]) => (
       <GeneratedUtility
         scope="settings"
+        sectionField="section"
         items={options}
         request={request}
         schema={schema}
@@ -263,8 +282,8 @@ describe("generated utility views", () => {
       expect(surface.feedbackActions![0]!.disabled).toBe(false),
     );
     expect(choices().map((c) => [c.detail, c.group])).toEqual([
-      ["Dark ink on warm paper.", undefined],
-      ["Light ink on a dark canvas.", undefined],
+      ["Dark ink on warm paper.", "Appearance"],
+      ["Light ink on a dark canvas.", "Appearance"],
     ]);
     rerender(
       renderItems([
@@ -286,7 +305,7 @@ describe("generated utility views", () => {
     ]);
     expect(
       request.mock.calls.filter(([, method]) => method === "GET"),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
   it("keeps shapes and selection usable while the preference store is offline, and retries a failed read once upon reconnect", async () => {
     const { request } = scenes(),
@@ -324,7 +343,13 @@ describe("generated utility views", () => {
     await waitFor(() =>
       expect(surface.feedbackActions![0]!.disabled).toBe(false),
     );
-    expect(request.mock.calls.map(([, m]) => m)).toEqual(["GET", "GET", "PUT"]);
+    expect(request.mock.calls.map(([, m]) => m)).toEqual([
+      "GET",
+      "GET",
+      "GET",
+      "GET",
+      "PUT",
+    ]);
     rerender(ui([]));
     expect(surface.feedbackActions).toHaveLength(3);
     expect(surface.feedbackActions!.every((a) => a.disabled)).toBe(true);
@@ -375,7 +400,9 @@ describe("generated utility views", () => {
       ["Save", "primary"],
     ]);
     expect(surface.deck?.choices.items).toHaveLength(60);
-    const oldSave = surface.deck!.controls.find((c) => c.label === "Save")!.invoke;
+    const oldSave = surface.deck!.controls.find(
+      (c) => c.label === "Save",
+    )!.invoke;
     surface.deck!.onPages!([0, 17, 34, 50], 0);
     const step = register.mock.calls.at(-1)![0]!;
     expect(step("previous")).toBe(false);
@@ -433,17 +460,27 @@ describe("generated utility views", () => {
         request={request}
         schema={schema}
         view={view}
-        pagination={{ noun: "Services", start: 0, sourceKey: query, limit, selectStart }}
+        pagination={{
+          noun: "Services",
+          start: 0,
+          sourceKey: query,
+          limit,
+          selectStart,
+        }}
       />
     );
     const { rerender, unmount } = render(ui(rows, ""));
-    await waitFor(() => expect(surface.feedbackActions![2]!.disabled).toBe(false));
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
     const original = surface.deck!.fitKey;
     expect(original).toBeTruthy();
     rerender(ui(rows.slice(0, 1), "one", 2));
     expect(surface.deck!.fitKey).toBe(original);
     act(() => surface.feedbackActions![2]!.invoke());
-    await act(async () => surface.command!.submit("use a vertical list and compact rows"));
+    await act(async () =>
+      surface.command!.submit("use a vertical list and compact rows"),
+    );
     const revised = surface.deck!.fitKey;
     expect(revised).toBeTruthy();
     expect(revised).not.toBe(original);
@@ -452,11 +489,15 @@ describe("generated utility views", () => {
     expect(surface.deck!.choices.items).toEqual([]);
     rerender(ui(rows, ""));
     expect(surface.deck!.fitKey).toBe(revised);
-    await waitFor(() => expect(surface.feedbackActions![2]!.disabled).toBe(false));
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
     expect(surface.deck!.fitKey).toBe(revised);
     unmount();
     render(ui(rows, ""));
-    await waitFor(() => expect(surface.feedbackActions![2]!.disabled).toBe(false));
+    await waitFor(() =>
+      expect(surface.feedbackActions![2]!.disabled).toBe(false),
+    );
     expect(surface.deck!.fitKey).toBe(revised);
     act(() => surface.feedbackActions![2]!.invoke());
     await act(async () => surface.command!.submit("show 4 per page"));

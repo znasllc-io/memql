@@ -47,6 +47,8 @@ it("previews appearance without writing, saves explicitly, and restores the curr
     <>
       <Header />
       <Settings
+        accessKey="account"
+        register={vi.fn()}
         view={base}
         request={request}
         receiptId="hive"
@@ -144,13 +146,16 @@ it("searches current settings locally while preserving the staged appearance thr
     workspace = vi.fn();
   const journey = new Journey({ type: "settings" });
   let place = journey.entries[0] as Extract<Place, { type: "settings" }>;
-  const canvas = (canManage: boolean) => {
+  const register = vi.fn();
+  const canvas = (canManage: boolean, accessKey = "account") => {
     const search = directorySearch(place, (next) => {
       expect(journey.replace(place, next, true)).toBe(true);
       place = next as typeof place;
     });
     return (
       <Settings
+        accessKey={accessKey}
+        register={register}
         view={{ ...base, position: journey.positions[0] }}
         search={search}
         request={request}
@@ -161,6 +166,18 @@ it("searches current settings locally while preserving the staged appearance thr
     );
   };
   const { rerender } = render(canvas(false));
+  expect(visual.sectionField).toBe("category");
+  expect(visual.pagination).toMatchObject({
+    noun: "Settings",
+    filtered: false,
+    register,
+  });
+  const navigation = () => visual.pagination!;
+  const trail = () => navigation().trail!;
+  const authorized = trail().authorityKey;
+  expect(trail().groups.map((g) => g.label)).toEqual(["All settings"]);
+  act(() => navigation().selectStart(2, { origin: 2, limit: 1 }));
+  rerender(canvas(false));
   act(() => option("dark")!.open!());
   act(() => visual.view.actions![0]!.invoke());
   rerender(canvas(false));
@@ -171,7 +188,8 @@ it("searches current settings locally while preserving the staged appearance thr
   act(() => visual.view.command!.submit("Dark"));
   rerender(canvas(false));
   expect(visual.items.map((item) => item.id)).toEqual(["dark"]);
-  expect(visual.pagination).toBeUndefined();
+  expect(navigation()).toMatchObject({ filtered: true, start: 0, limit: 1 });
+  expect(trail()).toMatchObject({ active: 1, authorityKey: authorized });
   expect(option("dark")?.selected).toBe(true);
   act(() => visual.view.actions![0]!.invoke());
   rerender(canvas(false));
@@ -179,9 +197,15 @@ it("searches current settings locally while preserving the staged appearance thr
   rerender(canvas(false));
   expect(visual.items).toEqual([]);
   expect(visual.view.subtitle).toContain("No matches");
-  expect(visual.pagination).toBeUndefined();
+  expect(trail().groups.map((g) => g.label)).toEqual([
+    "All settings",
+    "Search “Dark”",
+    "Search “workspace”",
+  ]);
+  expect(trail()).toMatchObject({ active: 2, authorityKey: authorized });
   expect(action("Save").disabled).toBe(false);
   rerender(canvas(true));
+  expect(trail().authorityKey).not.toBe(authorized);
   expect(visual.items.map((item) => item.id)).toEqual(["workspace"]);
   act(() => option("workspace")!.open!());
   expect(workspace).toHaveBeenCalledOnce();
@@ -190,9 +214,25 @@ it("searches current settings locally while preserving the staged appearance thr
   expect(journey.at(0)).toEqual(origin);
   rerender(canvas(false));
   expect(visual.items).toEqual([]);
+  expect(trail().authorityKey).toBe(authorized);
   act(() => action("Clear filter").invoke());
   rerender(canvas(false));
   expect(visual.items).toHaveLength(3);
+  expect(navigation()).toMatchObject({
+    start: 2,
+    origin: 2,
+    limit: 1,
+    filtered: false,
+  });
+  expect(trail().active).toBe(0);
+  act(() => trail().groups[1]!.open(0));
+  rerender(canvas(false));
+  expect(visual.items.map((item) => item.id)).toEqual(["dark"]);
+  expect(option("dark")?.selected).toBe(true);
+  rerender(canvas(false, "new account"));
+  expect(trail().authorityKey).not.toBe(authorized);
+  rerender(canvas(false));
+  expect(trail().authorityKey).toBe(authorized);
   expect(option("dark")?.selected).toBe(true);
   act(() => action("Save").invoke());
   expect(localStorage.getItem("contour.appearance")).toBe("dark");

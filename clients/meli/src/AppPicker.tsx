@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CanvasView } from "./Canvas";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
-import type { AppDirectory, AppPageStep } from "./catalog";
+import type { AppDirectory, DirectoryPageStep } from "./catalog";
 import type { Request } from "./data";
 import type { Tool } from "./scene";
 
@@ -32,7 +32,7 @@ export function AppPicker({
   apps: Map<string, string>;
   directory: AppDirectory;
   accessKey: string;
-  register: (step: AppPageStep | null) => void;
+  register: (step: DirectoryPageStep | null) => void;
   tools: Tool[];
   request: Request;
   receiptId: string;

@@ -254,7 +254,7 @@ export function revise(
         if (capabilities.deck && placement === "above")
           return {
             problem:
-              "Apps keeps the work controls below the choices. You can change the list, grid, or page size.",
+              "Work controls stay below the choices. You can change the list, grid, or page size.",
           };
         if (!capabilities.controls && !capabilities.pagination)
           return {

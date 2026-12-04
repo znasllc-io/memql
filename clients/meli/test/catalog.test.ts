@@ -139,12 +139,22 @@ describe("browsing an authorized Meli catalog", () => {
       step = vi.fn(() => true);
     const settings = directorySearch({ type: "settings" }, open);
     expect(settings.input("search for workspace", step)).toBe(true);
-    expect(open).toHaveBeenLastCalledWith({
-      type: "settings",
-      search: "workspace",
-      finding: false,
-    });
-    expect(settings.input("next 2")).toBe(false);
+    expect(open).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "settings",
+        search: "workspace",
+        finding: false,
+        searches: expect.objectContaining({ active: 1 }),
+      }),
+    );
+    step.mockImplementation(() => false);
+    expect(settings.input("next 2 settings", step)).toBe(true);
+    expect(step).toHaveBeenLastCalledWith("next", 2);
+    expect(settings.input("show 1 setting per page", step)).toBe(true);
+    expect(step).toHaveBeenLastCalledWith("show", 1);
+    expect(settings.input("give me the previous 2 settings", step)).toBe(true);
+    expect(step).toHaveBeenLastCalledWith("previous", 2);
+    expect(settings.input("show more")).toBe(true);
     expect(settings.input("why did integration tests fail?", step)).toBe(false);
   });
   it("keeps search groups, selected pages and numeric caps in the same journey while rebuilding results from current permissions", () => {

@@ -22,7 +22,7 @@ import {
 } from "./scene";
 import { useGeneratedScene } from "./useGeneratedScene";
 import { choiceLayout } from "./visualFeedback";
-import type { AppPageStep, PageRequest } from "./catalog";
+import type { DirectoryPageStep, PageRequest } from "./catalog";
 import type { WorkChoices } from "./workChoices";
 import type { ChoiceDeck } from "./choiceDeck";
 
@@ -44,7 +44,7 @@ export interface UtilityPagination extends PageRequest {
   sourceKey?: string;
   selectStart: (start: number, request?: PageRequest) => void;
   noun: string;
-  register?: (step: AppPageStep | null) => void;
+  register?: (step: DirectoryPageStep | null) => void;
 }
 export interface UtilityControls {
   save?: Action;
@@ -60,6 +60,7 @@ interface Props {
   receiptId?: string;
   batches?: UtilityBatch[];
   pagination?: UtilityPagination;
+  sectionField?: string;
   controls?: UtilityControls;
 }
 const noSchema: Data = {};
@@ -104,9 +105,36 @@ export function GeneratedUtility({
   view,
   receiptId,
   batches,
-  pagination,
+  pagination: directory,
+  sectionField,
   controls,
 }: Props) {
+  // Standalone generated choices always use the fitted canvas. A directory
+  // can provide its own cursor when searches and history share that position.
+  const windowKey = JSON.stringify([scope, receiptId ?? view.key]);
+  const [localWindow, setLocalWindow] = useState<
+    PageRequest & { key: string; start: number }
+  >();
+  const selectLocalStart = useCallback(
+    (start: number, request?: PageRequest) => {
+      setLocalWindow((prior) => ({
+        ...(request ?? (prior?.key === windowKey ? prior : {})),
+        key: windowKey,
+        start,
+      }));
+    },
+    [windowKey],
+  );
+  const pagination: UtilityPagination | undefined =
+    directory ??
+    (batches
+      ? undefined
+      : {
+          ...(localWindow?.key === windowKey ? localWindow : { start: 0 }),
+          noun: view.heading || title(scope),
+          sourceKey: windowKey,
+          selectStart: selectLocalStart,
+        });
   const live = useMemo(() => {
     const visible = batches && new Set(batches.flatMap((batch) => batch.ids));
     return new Map(
@@ -159,7 +187,11 @@ export function GeneratedUtility({
   >(undefined);
   if (paged && live.size && visual.ready) {
     resolvedScene.current = {
-      scope, request, schema, authority: authorityKey, scene: visual.spec,
+      scope,
+      request,
+      schema,
+      authority: authorityKey,
+      scene: visual.spec,
     };
   }
   const resolved = resolvedScene.current;
@@ -174,7 +206,7 @@ export function GeneratedUtility({
       ? resolved.scene
       : visual.spec;
   const fitKey = useMemo(
-    () => paged && scene ? sceneKey(scene) : undefined,
+    () => (paged && scene ? sceneKey(scene) : undefined),
     [paged, scene],
   );
   const part = scene?.parts?.find(
@@ -189,6 +221,7 @@ export function GeneratedUtility({
   );
   const group =
     scene?.layout?.groupBy ??
+    sectionField ??
     categoricalFields.find((key) => !constantCategories.has(key));
   const grouped = group && groupable(model, group) ? group : undefined;
   const [focus, setFocus] = useState<{
@@ -247,7 +280,7 @@ export function GeneratedUtility({
     [sourceKey, authorityKey, savedSize],
   );
   const renderedChoices = useRef<WorkChoices | undefined>(undefined);
-  const step: AppPageStep = useCallback(
+  const step: DirectoryPageStep = useCallback(
     (direction, count) => {
       if (!pagination) return false;
       const measured = pages.current;

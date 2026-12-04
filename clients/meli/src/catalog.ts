@@ -1,5 +1,5 @@
 import type { Action, CanvasView, Entry } from "./Canvas";
-import type { AppSearchGroup, Place } from "./navigation";
+import type { DirectorySearchGroup, Place } from "./navigation";
 import type { ChoiceDeckTrail } from "./choiceDeck";
 import { cleanWords } from "./collection";
 import { collectionHeading } from "./collectionHeading";
@@ -12,7 +12,7 @@ type Choice = {
   detail?: string;
   action?: () => void;
 };
-export type AppPageStep = (
+export type DirectoryPageStep = (
   direction: "next" | "previous" | "show",
   count?: number,
 ) => boolean;
@@ -72,9 +72,9 @@ function topics(tools: Tool[]) {
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
 }
 
-type AppsPlace = Extract<Place, { type: "apps" }>;
-function appSearchHistory(place: AppsPlace, open: (p: Place) => void) {
-  const current: AppSearchGroup = {
+type DirectoryPlace = Extract<Place, { type: "apps" | "settings" }>;
+function directoryHistory(place: DirectoryPlace, open: (p: Place) => void) {
+  const current: DirectorySearchGroup = {
     query: place.search ?? "",
     start: place.start ?? (place.page ?? 0) * batchSize,
     limit: place.limit,
@@ -89,7 +89,7 @@ function appSearchHistory(place: AppsPlace, open: (p: Place) => void) {
   const active = place.searches?.active ?? groups.length - 1;
   groups[active] = current;
   const id = (index: number) => "search-" + index;
-  function visit(next: AppSearchGroup[], index: number, start?: number) {
+  function visit(next: DirectorySearchGroup[], index: number, start?: number) {
     const group = next[index];
     if (!group) return;
     const saved = start === undefined ? group : { ...group, start };
@@ -139,12 +139,22 @@ function appSearchHistory(place: AppsPlace, open: (p: Place) => void) {
     transition: place.searches?.transition,
     groups: groups.map((group, index) => ({
       id: id(index),
-      label: group.query ? "Search “" + group.query + "”" : "All apps",
+      label: group.query ? "Search “" + group.query + "”" : "All " + place.type,
       start: group.start,
       open: (start) => visit(groups, index, start),
     })),
   };
-  return { trail, submit, selectStart, current };
+  return {
+    submit,
+    pagination: {
+      trail,
+      selectStart,
+      start: current.start,
+      limit: current.limit,
+      origin: current.origin,
+      sourceKey: trail.groups[active]!.id,
+    },
+  };
 }
 type SearchPlace = Extract<Place, { type: "apps" | "settings" | "context" }>;
 
@@ -153,23 +163,20 @@ type SearchPlace = Extract<Place, { type: "apps" | "settings" | "context" }>;
 export function directorySearch(
   place: SearchPlace,
   open: (place: Place) => void,
-  submit?: (query: string) => void,
 ) {
+  const history =
+    place.type === "context" ? undefined : directoryHistory(place, open);
   const scope = place.type === "context" ? "operations" : place.type;
   const label = place.type === "context" ? "Find operation" : "Search";
   const query = place.search?.trim() ?? "";
   const needle = cleanWords(query);
   const filter =
-    submit ??
+    history?.submit ??
     ((value: string) =>
       open({
         ...place,
         search: value.trim(),
-        ...(place.type === "apps"
-          ? { start: 0, origin: undefined, page: undefined }
-          : place.type === "context"
-            ? { page: 0 }
-            : {}),
+        page: 0,
         finding: false,
       }));
   const clear = needle
@@ -212,7 +219,7 @@ export function directorySearch(
           `^(?:search(?: (?:an? )?${subject})?(?: for)?|find (?:an? )?${subject}(?: for)?|filter by)(?:\\s+(.+))?$`,
           "i",
         );
-  function input(raw: string, step?: AppPageStep) {
+  function input(raw: string, step?: DirectoryPageStep) {
     const words = cleanWords(raw);
     if (/^clear (?:the )?(?:filter|search)$/.test(words)) {
       filter("");
@@ -222,23 +229,24 @@ export function directorySearch(
       filter(raw);
       return true;
     }
-    if (place.type === "apps") {
-      const page =
-        /^(?:(?:show|give)(?: me)? (?:the )?)?(next|more|previous|prior)(?: (\d+))?(?: (?:apps?|items?|results?))?$/.exec(
-          words,
-        );
+    if (history) {
+      const page = new RegExp(
+        `^(?:(?:show|give)(?: me)? (?:the )?)?(next|more|previous|prior)(?: (\\d+))?(?: (?:${subject}|items?|results?))?$`,
+      ).exec(words);
       if (page) {
         const direction =
           page[1] === "previous" || page[1] === "prior" ? "previous" : "next";
-        return (
-          step?.(direction, page[2] ? Number(page[2]) : undefined) ?? false
-        );
+        step?.(direction, page[2] ? Number(page[2]) : undefined);
+        // A paging command at the boundary stays local to the directory.
+        return true;
       }
-      const size =
-        /^(?:show|display|give)(?: me)? (\d+) (?:apps?|items?|results?)(?: (?:at a time|per page))?$/.exec(
-          words,
-        );
-      if (size) return step?.("show", Number(size[1])) ?? false;
+      const size = new RegExp(
+        `^(?:show|display|give)(?: me)? (\\d+) (?:${subject}|items?|results?)(?: (?:at a time|per page))?$`,
+      ).exec(words);
+      if (size) {
+        step?.("show", Number(size[1]));
+        return true;
+      }
     }
     if (
       /^(next|more)(?: (?:\d+|topics|apps|settings|operations))?$/.test(words)
@@ -257,6 +265,7 @@ export function directorySearch(
     return true;
   }
   return {
+    pagination: history?.pagination,
     action,
     clear,
     view,
@@ -278,7 +287,7 @@ export function buildCatalog(
   manual: Tool[],
   open: (place: Place) => void,
   select: (tool: Tool) => void,
-  stepAppPage?: AppPageStep,
+  stepPage?: DirectoryPageStep,
 ): {
   view: Partial<CanvasView>;
   directory?: AppDirectory;
@@ -297,9 +306,7 @@ export function buildCatalog(
       },
       input: () => false,
     };
-  const history =
-    place.type === "apps" ? appSearchHistory(place, open) : undefined;
-  const search = directorySearch(place, open, history?.submit);
+  const search = directorySearch(place, open);
   const { needle, clear: clearFilter, action: findAction, input } = search;
   const turn = (page: number) => open({ ...place, finding: false, page });
   const noun = place.type === "apps" ? "apps" : "operations";
@@ -318,7 +325,7 @@ export function buildCatalog(
     entries,
   };
   const emptyText = search.status(0) ?? "No " + noun + " available";
-  if (place.type === "apps" && history) {
+  if (place.type === "apps" && search.pagination) {
     const ids = matchChoices(
       [...apps].map(([id, title]) => ({ id, title })),
     ).map((item) => item.id);
@@ -328,20 +335,10 @@ export function buildCatalog(
       view,
       directory: {
         ids,
-        sourceKey: history.trail.groups[history.trail.active]!.id,
-        start: history.current.start,
-        limit: history.current.limit,
-        origin: history.current.origin,
-        selectStart: history.selectStart,
-        trail: history.trail,
+        ...search.pagination,
         clearFilter,
       },
-      input: (raw) =>
-        input(raw, (direction, count) => {
-          stepAppPage?.(direction, count);
-          // A directory command at either end must never start new agent work.
-          return true;
-        }),
+      input: (raw) => input(raw, stepPage),
     };
   }
   const tools = manual.filter((t) => t.app === app);

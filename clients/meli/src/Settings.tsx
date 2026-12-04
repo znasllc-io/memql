@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { setAppearance, useAppearance, type Appearance } from "./appearance";
 import type { CanvasView } from "./Canvas";
-import type { DirectorySearch } from "./catalog";
+import type { DirectoryPageStep, DirectorySearch } from "./catalog";
 import type { Request } from "./data";
 import { GeneratedUtility, type UtilityItem } from "./GeneratedUtility";
 
@@ -33,6 +33,8 @@ export function Settings({
   dismiss,
   workspaceSettings,
   search,
+  accessKey,
+  register,
 }: {
   view: CanvasView;
   request: Request;
@@ -40,6 +42,8 @@ export function Settings({
   dismiss: () => void;
   workspaceSettings?: () => void;
   search: DirectorySearch;
+  accessKey: string;
+  register: (step: DirectoryPageStep | null) => void;
 }) {
   const current = useAppearance();
   const [draft, setDraft] = useState<Appearance | undefined>(
@@ -83,10 +87,27 @@ export function Settings({
           String(item.data.category),
         ),
       );
+  // Every group rebuilds its rows from these currently authorized options.
+  // Neither the active search nor an unsaved appearance changes its authority.
+  const authorityKey = JSON.stringify([
+    accessKey,
+    items.map((item) => item.id),
+  ]);
+  const pagination = search.pagination;
   return (
     <GeneratedUtility
       scope="settings"
+      sectionField="category"
       items={matches}
+      pagination={
+        pagination && {
+          ...pagination,
+          noun: "Settings",
+          filtered: !!search.clear,
+          trail: { ...pagination.trail, authorityKey },
+          register,
+        }
+      }
       schema={schema}
       request={request}
       receiptId={receiptId}

@@ -360,7 +360,9 @@ function CanvasSurface({
   const bodyEdge = short ? 62 : small ? 68 : 76;
   // A landscape keyboard can leave less than a height of two ordinary rows.
   // Share the heading line with the horizontal shelf before fitting any cards.
-  const inlineDeckShelf = !!view.deck && h < 355;
+  // Short landscape has room for the actions beside the title. This leaves
+  // vertical space for a section caption and its complete touch target.
+  const inlineDeckShelf = !!view.deck && (h < 355 || (w >= 520 && h < 420));
   const shelfX = inlineDeckShelf ? margin + Math.min(300, Math.max(86, w * .33)) + 12 : margin;
   const overviewHeadingY = bodyEdge + (short ? 14 : small ? 18 : 25);
   const overviewSubtitleY = overviewHeadingY + (short ? 25 : small ? 32 : 43);

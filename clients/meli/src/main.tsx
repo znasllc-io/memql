@@ -55,7 +55,7 @@ import {
 } from "./receipt";
 import { contentOf, fieldsOf, rowLabel } from "./scene";
 import { Operation } from "./Operation";
-import { buildCatalog, directorySearch, type AppPageStep } from "./catalog";
+import { buildCatalog, directorySearch, type DirectoryPageStep } from "./catalog";
 import { Result } from "./Result";
 import { record, title, toolsOf, type Data, type Tool } from "./scene";
 import {
@@ -495,9 +495,9 @@ function Workspace() {
       !!match.sort,
     );
   }
-  const appPager = useRef<AppPageStep | null>(null);
-  const registerAppPager = useCallback((step: AppPageStep | null) => {
-    appPager.current = step;
+  const directoryPager = useRef<DirectoryPageStep | null>(null);
+  const registerDirectoryPager = useCallback((step: DirectoryPageStep | null) => {
+    directoryPager.current = step;
   }, []);
   const catalog =
     place.type === "apps" || place.type === "context"
@@ -512,7 +512,7 @@ function Workspace() {
             if (!browseTool(tool))
               push({ type: "operation", app: tool.app, tool: tool.name });
           },
-          (direction, count) => appPager.current?.(direction, count) ?? false,
+          (direction, count) => directoryPager.current?.(direction, count) ?? false,
         )
       : undefined;
   const settingsSearch =
@@ -521,7 +521,7 @@ function Workspace() {
       : undefined;
   function input(words: string) {
     if (catalog?.input(words)) return;
-    if (settingsSearch?.input(words)) return;
+    if (settingsSearch?.input(words, directoryPager.current ?? undefined)) return;
     if (reader.current?.place === current.current) {
       reader.current.submit(words);
       return;
@@ -1126,7 +1126,7 @@ function Workspace() {
         tools={manual}
         directory={catalog.directory}
         accessKey={JSON.stringify([scope.userId, accessEpoch])}
-        register={registerAppPager}
+        register={registerDirectoryPager}
         request={request}
         receiptId={receiptId}
         cancel={dismissUtility}
@@ -1166,6 +1166,8 @@ function Workspace() {
           secondaryActions: [{ label: "Apps", invoke: () => push({ type: "apps" }) }],
         }}
         search={settingsSearch}
+        accessKey={JSON.stringify([scope.userId, accessEpoch])}
+        register={registerDirectoryPager}
         request={request}
         receiptId={receiptId}
         dismiss={dismissUtility}

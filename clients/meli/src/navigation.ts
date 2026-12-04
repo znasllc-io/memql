@@ -4,16 +4,24 @@ import { useEffect, useRef, useState } from "react";
 import type { Browse } from "./collection";
 import type { Data } from "./scene";
 
-export interface AppSearchGroup {
+export interface DirectorySearchGroup {
   query: string;
   start: number;
   limit?: number;
   origin?: number;
 }
-export interface AppSearchHistory {
-  groups: AppSearchGroup[];
-  active: number;
-  transition?: import("./choiceDeck").ChoiceDeckTrail["transition"];
+interface DirectorySearchState {
+  search?: string;
+  finding?: boolean;
+  page?: number;
+  start?: number;
+  limit?: number;
+  origin?: number;
+  searches?: {
+    groups: DirectorySearchGroup[];
+    active: number;
+    transition?: import("./choiceDeck").ChoiceDeckTrail["transition"];
+  };
 }
 export type Place = { receiptId?: string } & (
   | { type: "goal"; row: HiveGoal }
@@ -49,17 +57,8 @@ export type Place = { receiptId?: string } & (
     }
   | { type: "suggestions"; selection?: string }
   | { type: "notifications"; notice?: string }
-  | { type: "settings"; search?: string; finding?: boolean }
-  | {
-      type: "apps";
-      searches?: AppSearchHistory;
-      start?: number;
-      limit?: number;
-      origin?: number;
-      page?: number;
-      search?: string;
-      finding?: boolean;
-    }
+  | ({ type: "settings" } & DirectorySearchState)
+  | ({ type: "apps" } & DirectorySearchState)
   | {
       type: "context";
       app: string;
