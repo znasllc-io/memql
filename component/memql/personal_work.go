@@ -29,7 +29,7 @@ type PersonalWorkDateRange struct {
 	From, Until time.Time
 }
 
-// staged-data: GATE -- apply the ordinary concept predicate and owner check to
+// Apply the ordinary concept predicate and owner check to
 // the current row, including when a historical reference supplied its ID.
 func (e *MemQLEngine) personalWorkCurrent(ctx context.Context, actor, concept string, q *bun.SelectQuery) (*bun.SelectQuery, error) {
 	_, _, filter, err := e.directorySourceFilter(ctx, fmt.Sprintf("concept==%q", concept))
@@ -41,12 +41,15 @@ func (e *MemQLEngine) personalWorkCurrent(ctx context.Context, actor, concept st
 		Where(`mn.payload->>'ownerUserId' IN (?,?)`, owner, "v1:identity:user:"+owner), nil
 }
 
+// staged-data: GATE -- this probe only rejects candidates. personalWorkCurrent
+// checks the row and stage permissions before returning a result.
 // A candidate is admitted only when no later version exists, including a
 // version that moved to a different goal or no longer passes the row gate.
 const personalWorkIsCurrent = `(SELECT 1 FROM "MemoryNodes" later WHERE later.id=mn.id
 	AND later."createdAt">mn."createdAt" LIMIT 1) IS NULL`
 
-// First retained version of this concept, even if ownership has changed.
+// staged-data: GATE -- this first retained timestamp is projected only for a
+// current run admitted by personalWorkCurrent, even if ownership has changed.
 const personalWorkOpened = `(SELECT first."createdAt" FROM "MemoryNodes" first
 	WHERE first.concept=mn.concept AND first.id=mn.id ORDER BY first."createdAt" LIMIT 1)`
 
@@ -68,6 +71,8 @@ func (e *MemQLEngine) PersonalWorkGoals(ctx context.Context, selected string, su
 // PersonalWorkGoalsFor restricts the authorized goals before finding their
 // attempts. A nil ID list selects all goals. An empty list selects none.
 // A receipt's opening time takes precedence over the goal's first version.
+// staged-data: GATE -- CanReadPersonalWork checks both concepts before lookup.
+// personalWorkCurrent applies row and stage predicates to each current version.
 func (e *MemQLEngine) PersonalWorkGoalsFor(ctx context.Context, ids []string, window *PersonalWorkDateRange, surfaces *bun.SelectQuery, surfaceTrigger string) (*bun.SelectQuery, error) {
 	if !e.CanReadPersonalWork(ctx) {
 		return nil, errors.New("personal work is unavailable to this actor")
