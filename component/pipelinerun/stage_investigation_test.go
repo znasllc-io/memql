@@ -67,6 +67,9 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	admitted := true
 	lost := true
 	integration := New(Deps{Store: store, Gate: newKeyedGate(t).run, Investigations: &StageInvestigations{Database: func() *sql.DB { return db }, Admits: func(c context.Context, account string) bool {
+		if owner, err := personFrom(c); err != nil || !sameID(owner, pipeline.OwnerUserID) {
+			t.Fatalf("investigation checked account access for %q: %v", owner, err)
+		}
 		if _, marked := auth.UnattendedAccountFromContext(c); marked {
 			t.Fatal("investigation borrowed the pipeline row's unattended account")
 		}
@@ -144,6 +147,17 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	if len(opened) != before+1 || opened[before].Stage != "integration" || opened[before].Parent != three.WorkRunID || opened[before].Account != pipeline.AccountID {
 		t.Fatalf("event scope or idempotence: %+v", opened)
 	}
+	admitted = false
+	revoked := add("revoked")
+	revoked.FinishedAt = revoked.FinishedAt.Add(time.Second)
+	marked := auth.ContextWithUnattendedAccount(auth.ContextWithUserActor(ctx, prefix), pipeline.AccountID)
+	if err := reconcileStageInvestigations(marked, integration.snapshot(), &revoked); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened) != before+1 {
+		t.Fatal("an enabled investigation ran after the owner lost account access")
+	}
+	admitted = true
 	if v := call(three, "integration", "state"); v.Accepted != 2 || v.Work == "" {
 		t.Fatal("automatic work counted as consent", v)
 	}

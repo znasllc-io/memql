@@ -241,7 +241,7 @@ func reconcileStageInvestigations(ctx context.Context, d Deps, r *Run) error {
 	}
 	// A standing investigation is the owner's instruction. Both the access
 	// decision and evidence read use the person's current client boundary.
-	ownerCtx := auth.ContextWithUserActor(auth.ContextWithoutUnattendedAccount(ctx), r.OwnerUserID)
+	ownerCtx := ownerContext(auth.ContextWithoutUnattendedAccount(ctx), r.OwnerUserID, "")
 	for _, s := range r.Stages {
 		if !failedStage(r, s.Name) {
 			continue

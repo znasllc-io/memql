@@ -102,7 +102,7 @@ var unattendedCallers = []unattendedCaller{
 	{
 		file:   "component/pipelinerun/store_dsl.go",
 		helper: "ownerContext",
-		calls:  14,
+		calls:  15,
 		wrappers: []unattendedWrapper{
 			{name: "ownerWrite", calls: 6},
 			{name: "ownerRead", calls: 4},
@@ -112,7 +112,8 @@ var unattendedCallers = []unattendedCaller{
 			"a qualification's source fence, and retention, whose account the engine reads off the run. Unmarked, a run whose owner " +
 			"is outside its account could never be concluded and would stay open for good. Connecting a pipeline and making or " +
 			"saving a channel pass \"\": a person's wish, judged as that person. The Store's writes and reads in an owner's name go " +
-			"through ownerWrite and ownerRead, which take the owner and the account from their callers.",
+			"through ownerWrite and ownerRead, which take the owner and the account from their callers. Standing stage investigations " +
+			"clear the driver's unattended mark and pass an empty account to check the person's current access.",
 	},
 	{
 		file:   "component/packages/store.go",
