@@ -360,6 +360,8 @@ type Config struct {
 
 	// PlanFrameOrigin is the installed client allowed to embed the plan approval button.
 	PlanFrameOrigin string
+	// PlanFrameOrigins are additional exact parents for embedded goal approvals only.
+	PlanFrameOrigins []string
 
 	// JWTAudience is the value placed in the JWT `aud` claim.
 	// Other nodes verify this matches their configured audience.
@@ -747,6 +749,7 @@ type LiveTokenSettings struct {
 func LoadConfigFromEnv() (Config, error) {
 	cfg := Config{
 		PlanFrameOrigin:   strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN")),
+		PlanFrameOrigins:  envStringList("MEMQL_IDENTITY_PLAN_FRAME_ORIGINS"),
 		DeployProvider:    strings.TrimSpace(os.Getenv("MEMQL_DEPLOY_PROVIDER")),
 		Enabled:           envBool("MEMQL_IDENTITY_ENABLED", false),
 		BaseURL:           strings.TrimRight(os.Getenv("MEMQL_IDENTITY_BASE_URL"), "/"),
@@ -873,10 +876,9 @@ func LoadConfigFromEnv() (Config, error) {
 // Returns the first error encountered; the operator fixes one thing
 // at a time.
 func (c Config) Validate() error {
-	if c.PlanFrameOrigin != "" {
-		canonical, err := ValidateCORSOrigin(c.PlanFrameOrigin)
-		if err != nil || canonical != c.PlanFrameOrigin || !strings.HasPrefix(canonical, "https://") {
-			return errors.New("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN must be a canonical HTTPS origin")
+	for _, origin := range c.PlanFrameParents() {
+		if err := ValidatePlanFrameOrigin(origin); err != nil {
+			return err
 		}
 	}
 	if !c.Enabled {

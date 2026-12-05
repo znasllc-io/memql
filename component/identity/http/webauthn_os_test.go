@@ -44,6 +44,7 @@ func TestOSPasskeyCrossReplicaKeepsRPAndRejectsUntrustedOrigin(t *testing.T) {
 func TestRelatedOriginsComeOnlyFromInstallationConfiguration(t *testing.T) {
 	s, _ := newPasskeyLoginServer(t)
 	s.Cfg.PlanFrameOrigin = "https://canvas.test"
+	s.Cfg.PlanFrameOrigins = []string{"https://sandbox.test"}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "https://evil.test/.well-known/webauthn", nil)
 	r.Header.Set("Origin", "https://evil.test")

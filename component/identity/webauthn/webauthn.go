@@ -40,6 +40,7 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
 	"github.com/znasllc-io/memql/component/frontdoor"
+	"github.com/znasllc-io/memql/component/identity"
 
 	"github.com/go-webauthn/webauthn/protocol"
 )
@@ -85,7 +86,8 @@ type Config struct {
 	// wiring. They never come from request headers or registered OAuth clients.
 	UIOrigins []string
 	// PlanFrameOrigin is the configured client origin of the identity-hosted approval button.
-	PlanFrameOrigin string
+	PlanFrameOrigin  string
+	PlanFrameOrigins []string
 
 	// DisplayName is the relying-party name the browser shows. Defaults
 	// to DefaultRPDisplayName.
@@ -105,11 +107,12 @@ type Config struct {
 // Ceremony is the relying party plus its challenge store. Constructed
 // once per identity Server and safe for concurrent use.
 type Ceremony struct {
-	rp          *gowebauthn.WebAuthn
-	rpID        string
-	origin      string
-	challenges  *ChallengeStore
-	planFrameRP *gowebauthn.WebAuthn
+	rp                *gowebauthn.WebAuthn
+	rpID              string
+	origin            string
+	challenges        *ChallengeStore
+	planFrameRP       *gowebauthn.WebAuthn
+	defaultPlanOrigin string
 }
 
 // RelyingParty derives the WebAuthn RP ID and the expected ceremony
@@ -184,10 +187,21 @@ func newCeremony(rpID, origin string, cfg Config) (*Ceremony, error) {
 		return nil, fmt.Errorf("webauthn: relying party config rejected: %w", err)
 	}
 	var planFrameRP *gowebauthn.WebAuthn
+	frameParents := append([]string(nil), cfg.PlanFrameOrigins...)
+	defaultPlanOrigin := origin
 	if cfg.PlanFrameOrigin != "" {
+		frameParents = append(frameParents, cfg.PlanFrameOrigin)
+		defaultPlanOrigin = cfg.PlanFrameOrigin
+	}
+	for _, parent := range frameParents {
+		if err := identity.ValidatePlanFrameOrigin(parent); err != nil {
+			return nil, err
+		}
+	}
+	if len(frameParents) > 0 {
 		frameConfig := *rp.Config
 		frameConfig.RPOrigins = []string{origin}
-		frameConfig.RPTopOrigins = []string{cfg.PlanFrameOrigin}
+		frameConfig.RPTopOrigins = frameParents
 		frameConfig.RPAllowCrossOrigin = true
 		frameConfig.RPTopOriginVerificationMode = protocol.TopOriginExplicitVerificationMode
 		planFrameRP, err = gowebauthn.New(&frameConfig)
@@ -206,10 +220,10 @@ func newCeremony(rpID, origin string, cfg Config) (*Ceremony, error) {
 	}
 	return &Ceremony{
 		rp:          rp,
-		planFrameRP: planFrameRP,
-		rpID:        rpID,
-		origin:      origin,
-		challenges:  challenges,
+		planFrameRP: planFrameRP, defaultPlanOrigin: defaultPlanOrigin,
+		rpID:       rpID,
+		origin:     origin,
+		challenges: challenges,
 	}, nil
 }
 
@@ -404,5 +418,8 @@ func NewForDoor(reservedName string, cfg Config) (*Ceremony, error) {
 		return nil, err
 	}
 	cfg.UIOrigins = append(cfg.UIOrigins, "https://"+frontdoor.AccountRoleHost(frontdoor.AccountRoleApp, reservedName))
+	// The plan frame belongs to the cluster issuer, never an account issuer.
+	cfg.PlanFrameOrigin = ""
+	cfg.PlanFrameOrigins = nil
 	return newCeremony(rpID, origin, cfg)
 }

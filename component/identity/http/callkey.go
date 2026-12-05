@@ -18,12 +18,12 @@ import (
 // An approval is made by the current OS user on the first-party shell. A
 // general access token, including one delegated to an app, cannot stand in
 // for the browser session or the purpose-bound passkey assertion.
-func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request) *identity.AccessTokenClaims {
+func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request, allowedOrigins []string) *identity.AccessTokenClaims {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireSecureRequest(w, r) {
 		return nil
 	}
-	if !slices.Contains(s.passkeyUIOrigins(), r.Header.Get("Origin")) {
+	if len(r.Header.Values("Origin")) != 1 || !slices.Contains(allowedOrigins, r.Header.Get("Origin")) {
 		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request from your signed-in MemQL client.")
 		return nil
 	}
@@ -70,7 +70,7 @@ func (s *Server) requirePasskeyCeremony(w http.ResponseWriter) *webauthn.Ceremon
 }
 
 func (s *Server) handleCallkeyBegin(w http.ResponseWriter, r *http.Request) {
-	actor := s.browserPasskeyActor(w, r)
+	actor := s.browserPasskeyActor(w, r, s.passkeyUIOrigins())
 	if actor == nil {
 		return
 	}
@@ -95,7 +95,7 @@ func (s *Server) handleCallkeyBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCallkeyFinish(w http.ResponseWriter, r *http.Request) {
-	actor := s.browserPasskeyActor(w, r)
+	actor := s.browserPasskeyActor(w, r, s.passkeyUIOrigins())
 	if actor == nil {
 		return
 	}
@@ -141,7 +141,7 @@ func (s *Server) callkeyLinks(w http.ResponseWriter) *callkeylinks.PlatformLinks
 }
 
 func (s *Server) handleCallkeyLinks(w http.ResponseWriter, r *http.Request) {
-	actor := s.browserPasskeyActor(w, r)
+	actor := s.browserPasskeyActor(w, r, s.passkeyUIOrigins())
 	if actor == nil {
 		return
 	}
@@ -162,7 +162,7 @@ func (s *Server) handleCallkeyLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCallkeyUnlink(w http.ResponseWriter, r *http.Request) {
-	actor := s.browserPasskeyActor(w, r)
+	actor := s.browserPasskeyActor(w, r, s.passkeyUIOrigins())
 	if actor == nil {
 		return
 	}

@@ -2218,6 +2218,12 @@ variables:
     optional: true
     description: "Exact HTTPS origin of the installed client trusted for WebAuthn plan approvals. Unset disables the embedded approval button."
 
+  - name: MEMQL_IDENTITY_PLAN_FRAME_ORIGINS
+    component: identity
+    scope: node
+    optional: true
+    description: "Additional exact HTTPS parent origins for embedded goal-plan approvals, separated by commas. Each frame and its challenge are bound to one registered parent."
+
   - name: MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS
     component: identity
     scope: node

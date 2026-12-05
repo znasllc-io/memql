@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -99,4 +101,28 @@ func (c Config) PasskeyClientOrigins() []string {
 		return []string{osOrigin, c.PlanFrameOrigin}
 	}
 	return []string{osOrigin}
+}
+
+// PlanFrameParents contains only the installed parents of the identity-hosted
+// plan button. Additional frame parents do not become general passkey clients.
+func (c Config) PlanFrameParents() []string {
+	var parents []string
+	if c.PlanFrameOrigin != "" {
+		parents = append(parents, c.PlanFrameOrigin)
+	}
+	for _, origin := range c.PlanFrameOrigins {
+		if !slices.Contains(parents, origin) {
+			parents = append(parents, origin)
+		}
+	}
+	return parents
+}
+
+// ValidatePlanFrameOrigin enforces an exact, browser-serializable HTTPS origin.
+func ValidatePlanFrameOrigin(origin string) error {
+	canonical, err := ValidateCORSOrigin(origin)
+	if err != nil || canonical != origin || !strings.HasPrefix(origin, "https://") {
+		return fmt.Errorf("plan frame origin %q must be a canonical HTTPS origin", origin)
+	}
+	return nil
 }

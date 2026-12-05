@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -113,5 +114,38 @@ func TestPlanPasskeyFrameNeedsAnInstalledClient(t *testing.T) {
 	rec := getPath(s, PlanPasskeyPath)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unconfigured frame returned %d", rec.Code)
+	}
+}
+
+func TestPlanFrameSelectsOneInstalledParent(t *testing.T) {
+	s := passkeyWindowServer()
+	const extra = "https://sandbox.example.com"
+	const primary = "https://canvas.lab.example.com"
+	s.Cfg.PlanFrameOrigins = []string{extra}
+	for _, tc := range []struct {
+		query, parent string
+		status        int
+	}{
+		{"", primary, 200}, {"?parentOrigin=" + url.QueryEscape(extra), extra, 200},
+		{"?parentOrigin=https%3A%2F%2Funknown.example", "", 404}, {"?parentOrigin=", "", 404},
+		{"?parentOrigin=" + url.QueryEscape(extra) + "&parentOrigin=" + url.QueryEscape(primary), "", 404},
+		{"?parentOrigin=%zz", "", 404},
+	} {
+		res := getPath(s, PlanPasskeyPath+tc.query)
+		if res.Code != tc.status {
+			t.Errorf("%s: got %d, want %d", tc.query, res.Code, tc.status)
+		}
+		if tc.status == 200 {
+			if !strings.HasSuffix(res.Header().Get("Content-Security-Policy"), "frame-ancestors "+tc.parent) || !strings.Contains(res.Body.String(), "data-parent-origin=\""+tc.parent+"\"") {
+				t.Errorf("wrong frame parent for %s", tc.query)
+			}
+		}
+	}
+	s.Cfg.PlanFrameOrigin = ""
+	if got := getPath(s, PlanPasskeyPath).Code; got != 404 {
+		t.Fatalf("unselected additional parent: %d", got)
+	}
+	if got := getPath(s, PlanPasskeyPath+"?parentOrigin="+url.QueryEscape(extra)).Code; got != 200 {
+		t.Fatalf("registered additional-only parent: %d", got)
 	}
 }

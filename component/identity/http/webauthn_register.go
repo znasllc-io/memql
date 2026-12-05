@@ -173,6 +173,7 @@ func (s *Server) webauthnCeremony() (*webauthn.Ceremony, error) {
 			BaseURL:          s.Cfg.BaseURL,
 			UIOrigins:        s.passkeyUIOrigins(),
 			PlanFrameOrigin:  s.Cfg.PlanFrameOrigin,
+			PlanFrameOrigins: s.Cfg.PlanFrameOrigins,
 			DisplayName:      s.Cfg.BrandName,
 			ChallengeBackend: s.challengeBackend(),
 		})

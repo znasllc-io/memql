@@ -36,11 +36,14 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 	a.signCount = 1
 	first, e := newPasskeyLoginServer(t, loginPasskeyRow(a, userID, 0, true))
 	second, f := newPasskeyLoginServer(t, loginPasskeyRow(a, userID, 0, true))
+	const canonical, sandbox = "https://canvas.test", "https://sandbox.test"
 	servers := map[*Server]*httptest.Server{}
 	for _, pair := range []struct {
 		s *Server
 		e *passkeyLoginEngine
 	}{{first, e}, {second, f}} {
+		pair.s.Cfg.PlanFrameOrigin = canonical
+		pair.s.Cfg.PlanFrameOrigins = []string{sandbox}
 		pair.e.user["id"] = userID
 		pair.e.user["active"] = true
 		pair.s.Store.Engine = callkeyBrowserEngine{pair.e}
@@ -180,6 +183,35 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 	defer tx.Rollback()
 	require.ErrorIs(t, goalproof.Consume(ctx, tx, result.Proof, owner, approval, digest, true), goalproof.ErrInvalid)
 	require.NoError(t, tx.Rollback())
+	// The review stays in the named parent while its signed press runs on
+	// identity. Both replicas must agree on the parent selected at begin,
+	// including when the other origin is a registered client as well.
+	a.origin = passkeyTestOrigin
+	for _, tc := range []struct {
+		beginOrigin, finishOrigin, top string
+		valid                          bool
+	}{
+		{sandbox, sandbox, canonical, false},
+		{sandbox, canonical, sandbox, false},
+		{canonical, origin, canonical, false},
+		{origin, canonical, canonical, false},
+		{canonical, canonical, canonical, true},
+		{sandbox, sandbox, sandbox, true},
+	} {
+		begin := post(first, "begin", beginBody, tc.beginOrigin, cookie)
+		require.Equal(t, http.StatusOK, begin.Code, begin.Body.String())
+		ch := decodeLoginBegin(t, begin)
+		a.signCount++
+		response := WebAuthnLoginFinishRequest{ChallengeId: ch.ChallengeId, Credential: a.assertFromFrame(ch.RequestOptions.Response.Challenge.String(), userID, tc.top)}
+		finished := post(second, "finish", response, tc.finishOrigin, cookie)
+		if tc.valid {
+			require.Equal(t, http.StatusOK, finished.Code, finished.Body.String())
+			require.Contains(t, finished.Body.String(), `"proof"`)
+		} else {
+			require.NotEqual(t, http.StatusOK, finished.Code)
+		}
+	}
+	a.origin = origin
 	// Another open first-use plan was approved while this one waited.
 	_, err = db.ExecContext(ctx, "INSERT INTO memql_goal_plan_acks(owner_user_id) VALUES($1)", owner)
 	require.NoError(t, err)

@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -264,12 +265,17 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 		user.Id = handle
 	}
 	verifier := c.rp
-	if entry.Ceremony == goalPlanCeremony && entry.GoalPlan != nil && parsed.Response.CollectedClientData.CrossOrigin {
+	if entry.Ceremony == goalPlanCeremony && entry.GoalPlan != nil {
 		client := parsed.Response.CollectedClientData
-		if c.planFrameRP == nil || client.Origin != c.origin || client.TopOrigin != c.planFrameRP.Config.RPTopOrigins[0] {
-			return nil, fmt.Errorf("webauthn: goal-plan assertion came from an unexpected frame")
+		requestOrigin := entry.GoalPlan.RequestOrigin
+		if client.CrossOrigin {
+			if c.planFrameRP == nil || client.Origin != c.origin || client.TopOrigin != requestOrigin || !slices.Contains(c.planFrameRP.Config.RPTopOrigins, requestOrigin) {
+				return nil, fmt.Errorf("webauthn: goal-plan assertion came from an unexpected frame")
+			}
+			verifier = c.planFrameRP
+		} else if client.TopOrigin != "" || !slices.Contains(c.rp.Config.RPOrigins, requestOrigin) || (client.Origin != requestOrigin && client.Origin != c.origin) {
+			return nil, fmt.Errorf("webauthn: goal-plan assertion came from an unexpected browser")
 		}
-		verifier = c.planFrameRP
 	}
 	verified, err := verifier.ValidateDiscoverableLogin(
 		func(rawID, userHandle []byte) (gowebauthn.User, error) { return user, nil },

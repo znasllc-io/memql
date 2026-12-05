@@ -22,7 +22,7 @@ func (s *Server) handleGoalPlanBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) goalPlanReview(w http.ResponseWriter, r *http.Request, begin bool) {
-	actor := s.browserPasskeyActor(w, r)
+	actor := s.browserPasskeyActor(w, r, append(s.passkeyUIOrigins(), s.Cfg.PlanFrameOrigins...))
 	if actor == nil {
 		return
 	}
@@ -51,7 +51,7 @@ func (s *Server) goalPlanReview(w http.ResponseWriter, r *http.Request, begin bo
 	if c == nil {
 		return
 	}
-	ch, err := c.BeginGoalPlanApproval(intent, actor.SessionId)
+	ch, err := c.BeginGoalPlanApprovalFrom(intent, actor.SessionId, r.Header.Get("Origin"))
 	if err != nil {
 		s.writeJSONError(w, http.StatusServiceUnavailable, "challenge_unavailable", "The passkey challenge could not be issued.")
 		return
@@ -77,7 +77,7 @@ func (s *Server) currentGoalPlan(w http.ResponseWriter, r *http.Request, intent 
 }
 
 func (s *Server) handleGoalPlanFinish(w http.ResponseWriter, r *http.Request) {
-	actor := s.browserPasskeyActor(w, r)
+	actor := s.browserPasskeyActor(w, r, append(s.passkeyUIOrigins(), s.Cfg.PlanFrameOrigins...))
 	if actor == nil {
 		return
 	}
@@ -91,7 +91,7 @@ func (s *Server) handleGoalPlanFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	store := &webauthn.Store{Engine: s.Store.Engine, Logger: s.Logger}
 	ctx := memql.ContextWithFreshRead(r.Context())
-	assertion, intent, err := c.FinishGoalPlanApproval(body.ChallengeId, actor.Subject, actor.SessionId, bytes.NewReader(body.Credential), func(id string) (*webauthn.Row, error) { return store.LookupByCredentialId(ctx, id) })
+	assertion, intent, err := c.FinishGoalPlanApprovalFrom(body.ChallengeId, actor.Subject, actor.SessionId, r.Header.Get("Origin"), bytes.NewReader(body.Credential), func(id string) (*webauthn.Row, error) { return store.LookupByCredentialId(ctx, id) })
 	if err != nil {
 		status, code := passkeyLoginErrorCode(err)
 		s.auditPasskey(r, "goal_plan_approval_denied", actor.Subject, "", identity.AuditOutcomeFailure, code, nil)

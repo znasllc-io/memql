@@ -3,6 +3,8 @@ package web
 import (
 	"html/template"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/znasllc-io/memql/component/identity"
@@ -58,6 +60,18 @@ var planPasskeyPage = template.Must(template.New("plan-passkey").Parse(`<!doctyp
 
 func (s *Server) handlePlanPasskey(w http.ResponseWriter, r *http.Request) {
 	parent := s.Cfg.PlanFrameOrigin
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if selected, present := query["parentOrigin"]; present {
+		if len(selected) != 1 || selected[0] == "" || !slices.Contains(s.Cfg.PlanFrameParents(), selected[0]) {
+			http.NotFound(w, r)
+			return
+		}
+		parent = selected[0]
+	}
 	if doors := identity.Doors(); doors != nil {
 		if _, account := doors.ReservedNameFor(r.Context(), r.Host); account {
 			parent = ""

@@ -75,3 +75,45 @@ func TestSignedFrameOnlyApprovesGoalFromInstalledMeli(t *testing.T) {
 		})
 	}
 }
+
+func TestGoalPlanChecksOriginAcrossReplicasAndAuthenticators(t *testing.T) {
+	const canonical = "https://canvas.test"
+	const sandbox = "https://sandbox.test"
+	cfg := Config{BaseURL: testBaseURL, UIOrigins: []string{canonical}, PlanFrameOrigin: canonical, PlanFrameOrigins: []string{sandbox}, ChallengeBackend: NewMemoryChallengeBackend()}
+	begin, err := New(cfg)
+	require.NoError(t, err)
+	finish, err := New(cfg)
+	require.NoError(t, err)
+	a := newSoftwareAuthenticator(t)
+	row := storedRow(a, testUserId, 0)
+	intent, err := goalproof.NewIntent(testUserId, "approval", strings.Repeat("b", 64), true)
+	require.NoError(t, err)
+	for _, test := range []struct {
+		name, begin, finish, origin, top string
+		cross, valid                     bool
+	}{
+		{"canonical frame", canonical, canonical, testOrigin, canonical, true, true},
+		{"sandbox frame", sandbox, sandbox, testOrigin, sandbox, true, true},
+		{"wrong signed registered parent", sandbox, sandbox, testOrigin, canonical, true, false},
+		{"wrong finish request", sandbox, canonical, testOrigin, sandbox, true, false},
+		{"wrong assertion origin", sandbox, sandbox, canonical, sandbox, true, false},
+		{"frame required for additional parent", sandbox, sandbox, testOrigin, "", false, false},
+		{"old top level approval", canonical, canonical, canonical, "", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ch, err := begin.BeginGoalPlanApprovalFrom(intent, "session", test.begin)
+			require.NoError(t, err)
+			response := a.Assert(ch.Options.Response.Challenge.String(), testRPID, test.origin, testUserId, func(o *createOptions) { o.crossOrigin = test.cross; o.topOrigin = test.top })
+			_, _, err = finish.FinishGoalPlanApprovalFrom(ch.ChallengeId, testUserId, "session", test.finish, bytes.NewReader(response), resolverFor(row))
+			if test.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			_, _, err = finish.FinishGoalPlanApprovalFrom(ch.ChallengeId, testUserId, "session", test.finish, bytes.NewReader(response), resolverFor(row))
+			require.Error(t, err)
+		})
+	}
+	_, err = begin.BeginGoalPlanApprovalFrom(intent, "session", "https://unknown.test")
+	require.Error(t, err)
+}
