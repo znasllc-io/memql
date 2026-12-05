@@ -383,8 +383,8 @@ func TestEngineManifestCompilesForEveryOpening(t *testing.T) {
 			runs: append(slices.Clone(every), manifestStepGateInputs)},
 		{name: "a merge group", event: pipelines.EventMergeGroup, stages: fullStages,
 			runs: every, absent: []string{manifestStepGateInputs}},
-		{name: "a release", event: pipelines.EventRelease, stages: []string{manifestStageChecks, "cockpit", "delivery-artifacts", "vulnerabilities", manifestStageTests, "inventory", "cockpit-release", "release-files", "build-tools", "client-images", "images"},
-			runs: every, absent: []string{manifestStepGateInputs}},
+		{name: "a release", event: pipelines.EventRelease, stages: []string{manifestStageChecks, "cockpit", "delivery-artifacts", "vulnerabilities", manifestStageTests, "inventory", "cockpit-release", "release-files", "build-tools", "images"},
+			runs: every, absent: []string{manifestStepGateInputs, "meli"}},
 		// A scheduled scan selects only its explicit opt-in stages; default
 		// stages such as checks and history scans are intentionally absent.
 		{name: "a daily scheduled security scan", event: pipelines.EventSchedule,
@@ -559,7 +559,7 @@ func TestEngineManifestCompilesForEveryOpening(t *testing.T) {
 			}
 			for _, name := range o.absent {
 				if steps := byName[name]; len(steps) > 0 {
-					t.Errorf("step %s is planned (%s), and this opening must leave it out: a full run tests its packages in go-tests",
+					t.Errorf("step %s is planned (%s), and this opening must leave it out",
 						name, steps[0].Key)
 				}
 			}
