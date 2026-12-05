@@ -1,0 +1,59 @@
+{
+  "automation": "pipelines/automations.memql reportPipelineStageInvestigation",
+  "runs": {
+    "invocation | 0 rows": {
+      "input": {
+        "event": {
+          "kind": "unspecified",
+          "payload": {
+            "finding": "s-finding",
+            "pipelineId": "s-pipelineId",
+            "runId": "s-runId",
+            "stage": "s-stage"
+          },
+          "topic": "automation.invocation.reportPipelineStageInvestigation"
+        },
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "output": {
+            "pipelineId": "s-pipelineId",
+            "runId": "s-runId",
+            "stage": "s-stage",
+            "summary": "s-finding"
+          },
+          "status": "completed"
+        }
+      }
+    },
+    "invocation | 2 rows": {
+      "input": {
+        "event": {
+          "kind": "unspecified",
+          "payload": {
+            "finding": "s-finding",
+            "pipelineId": "s-pipelineId",
+            "runId": "s-runId",
+            "stage": "s-stage"
+          },
+          "topic": "automation.invocation.reportPipelineStageInvestigation"
+        },
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "output": {
+            "pipelineId": "s-pipelineId",
+            "runId": "s-runId",
+            "stage": "s-stage",
+            "summary": "s-finding"
+          },
+          "status": "completed"
+        }
+      }
+    }
+  }
+}
