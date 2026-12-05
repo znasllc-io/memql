@@ -5330,6 +5330,20 @@ reject what a walk finds. The same sweep's `workAutomationStepsForOwner` and
 `workGoalsForOwner` read concepts with no owner index at all, so bounding the
 run read alone would not let the sweep finish.
 
+## Personal work history follows the current goal and run (2026-12-05)
+
+The directory checks the caller's current access to each goal before looking
+up its attempts. A selected goal, linked calendar IDs or a local date range
+narrow that set first. A caller-scoped surface receipt can supply the goal's
+opening time. Otherwise the first retained goal version supplies it.
+
+Run references may be bare or qualified and a run may move between goals or
+owners. A complete lookup key finds candidate IDs and version timestamps
+through its covering index. During a refill the retained goal-reference index
+supplies the same candidates. Each candidate must pass the concept, owner and
+row gates and have no later version. Attempt ordering uses its first retained
+version. [Database regression](../../../component/memql/personal_work_db_test.go)
+
 ## A run's trace is read only by whoever may read the run (2026-11-29)
 
 `workTrace` (`integrations/worktrace`) reads every version of a run, its steps

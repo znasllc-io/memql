@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
@@ -20,24 +21,34 @@ func (e *MemQLEngine) CanReadPersonalWork(ctx context.Context) bool {
 	return allowed && !e.stagedConceptWithheld(scope, "v1:work:goal") && !e.stagedConceptWithheld(scope, "v1:work:run")
 }
 
-// staged-data: GATE -- PersonalWorkGoals gates both concepts. Their current
-// versions also pass the ordinary concept predicate and explicit owner check.
-func (e *MemQLEngine) personalWorkVersions(ctx context.Context, actor, concept, selected string) (*bun.SelectQuery, error) {
+// PersonalWorkDateRange selects a half-open interval of local wall time. Only the
+// civil components of From and Until are used, so both occurrences of a repeated
+// hour match and a skipped hour has no rows.
+type PersonalWorkDateRange struct {
+	Zone        string
+	From, Until time.Time
+}
+
+// staged-data: GATE -- apply the ordinary concept predicate and owner check to
+// the current row, including when a historical reference supplied its ID.
+func (e *MemQLEngine) personalWorkCurrent(ctx context.Context, actor, concept string, q *bun.SelectQuery) (*bun.SelectQuery, error) {
 	_, _, filter, err := e.directorySourceFilter(ctx, fmt.Sprintf("concept==%q", concept))
 	if err != nil {
 		return nil, err
 	}
 	owner := BareShortId(actor)
-	versions := e.database().NewSelect().TableExpr(`(SELECT * FROM "MemoryNodes" WHERE concept=?) v`, concept).
-		ColumnExpr(`v.*,min(v."createdAt") OVER (PARTITION BY v.id) AS opened,
-			row_number() OVER (PARTITION BY v.id ORDER BY v."createdAt" DESC) AS version_num`)
-	if selected != "" && concept == "v1:work:goal" {
-		versions = versions.Where("v.id=?", selected)
-	}
-	return e.database().NewSelect().TableExpr("(?) mn", versions).
-		Where("mn.version_num=1").Where(filter.sql, filter.args...).
+	return q.Where(filter.sql, filter.args...).
 		Where(`mn.payload->>'ownerUserId' IN (?,?)`, owner, "v1:identity:user:"+owner), nil
 }
+
+// A candidate is admitted only when no later version exists, including a
+// version that moved to a different goal or no longer passes the row gate.
+const personalWorkIsCurrent = `(SELECT 1 FROM "MemoryNodes" later WHERE later.id=mn.id
+	AND later."createdAt">mn."createdAt" LIMIT 1) IS NULL`
+
+// First retained version of this concept, even if ownership has changed.
+const personalWorkOpened = `(SELECT first."createdAt" FROM "MemoryNodes" first
+	WHERE first.concept=mn.concept AND first.id=mn.id ORDER BY first."createdAt" LIMIT 1)`
 
 // PersonalWorkGoals builds the signed-in actor's authorized goal directory. Optional
 // surface rows identify a carrier's own entrypoints (goal_id, surface, opened_at);
@@ -47,47 +58,86 @@ func (e *MemQLEngine) personalWorkVersions(ctx context.Context, actor, concept, 
 // Pick a present, top-level attempt to open; a step or delegated run cannot
 // override its parent. An accepted result identifies the exact run reviewed.
 func (e *MemQLEngine) PersonalWorkGoals(ctx context.Context, selected string, surfaces *bun.SelectQuery, surfaceTrigger string) (*bun.SelectQuery, error) {
+	var ids []string
+	if selected != "" {
+		ids = []string{selected}
+	}
+	return e.PersonalWorkGoalsFor(ctx, ids, nil, surfaces, surfaceTrigger)
+}
+
+// PersonalWorkGoalsFor restricts the authorized goals before finding their
+// attempts. A nil ID list selects all goals. An empty list selects none.
+// A receipt's opening time takes precedence over the goal's first version.
+func (e *MemQLEngine) PersonalWorkGoalsFor(ctx context.Context, ids []string, window *PersonalWorkDateRange, surfaces *bun.SelectQuery, surfaceTrigger string) (*bun.SelectQuery, error) {
 	if !e.CanReadPersonalWork(ctx) {
 		return nil, errors.New("personal work is unavailable to this actor")
 	}
 	ac, _ := auth.AccessFromContext(ctx)
-	actor := ac.UserId
-	goals, err := e.personalWorkVersions(ctx, actor, "v1:work:goal", selected)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := e.personalWorkVersions(ctx, actor, "v1:work:run", selected)
-	if err != nil {
-		return nil, err
-	}
-	if selected != "" {
-		runs = runs.Where("mn.payload->>'goalId' IN (?,?)", selected, BareShortId(selected))
-	}
-	if surfaces == nil {
-		goals = goals.ColumnExpr(`mn.id AS goal_id,true AS is_goal,mn.id,mn.opened,mn.payload,NULL::text AS surface`).
-			Where(`coalesce(mn.payload->>'origin','') IN ('','user','responsibility')`)
-	} else {
-		goals = goals.Join("LEFT JOIN (?) sw ON sw.goal_id=mn.id", surfaces).
-			ColumnExpr(`mn.id AS goal_id,true AS is_goal,mn.id,coalesce(sw.opened_at,mn.opened) AS opened,mn.payload,sw.surface`).
-			Where(`(coalesce(mn.payload->>'origin','') IN ('','user','responsibility') OR sw.goal_id IS NOT NULL)`)
-	}
-	goals.Where(`coalesce(mn.payload->>'parentRunId','')=''
-      AND coalesce(mn.payload#>>'{routing,forVisitor}','false')<>'true'`)
-	runs = runs.ColumnExpr(`CASE WHEN mn.payload->>'goalId' LIKE 'v1:work:goal:%' THEN mn.payload->>'goalId' ELSE 'v1:work:goal:'||(mn.payload->>'goalId') END AS goal_id,false AS is_goal,mn.id,mn.opened,mn.payload,NULL::text AS surface`).
-		Where(`mn.payload->>'goalId' <> ''`)
-	// Process each work family in one ordered stream. Predicates on the latest
-	// versions are evaluated before the union so a transferred goal or run
-	// cannot contribute data. There is no per-goal database lookup.
 	db := e.database()
-	families := db.NewSelect().TableExpr("(?) u", goals.UnionAll(runs)).
-		ColumnExpr(`u.*,bool_or(is_goal) OVER (PARTITION BY goal_id) AS has_goal,
-			max(opened) FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS date,
+	// The covering index holds both timestamps. Read the goal payload only
+	// at its exact version, so the hypertable can exclude older chunks.
+	keys := db.NewSelect().TableExpr(`"MemoryNodes"`).Column("id").
+		ColumnExpr(`min("createdAt") AS opened,max("createdAt") AS head`).
+		Where("concept='v1:work:goal'").Group("id")
+	if ids != nil {
+		keys.Where("id IN (?)", bun.In(ids))
+	}
+	goals, err := e.personalWorkCurrent(ctx, ac.UserId, "v1:work:goal", db.NewSelect().TableExpr("(?) k", keys).
+		Join(`CROSS JOIN LATERAL (SELECT v.* FROM "MemoryNodes" v WHERE v.id=k.id
+			AND v."createdAt"=k.head LIMIT 1) mn`).Where(personalWorkIsCurrent))
+	if err != nil {
+		return nil, err
+	}
+	opened := "k.opened"
+	surface := "NULL::text"
+	origin := `coalesce(mn.payload->>'origin','') IN ('','user','responsibility')`
+	if surfaces != nil {
+		goals.Join("LEFT JOIN (?) sw ON sw.goal_id=mn.id", surfaces)
+		opened = "coalesce(sw.opened_at," + opened + ")"
+		surface = "sw.surface"
+		origin += " OR sw.goal_id IS NOT NULL"
+	}
+	goals.ColumnExpr("mn.id AS goal_id,true AS is_goal,mn.id," + opened + " AS opened,mn.payload," + surface + " AS surface").
+		Where(origin).Where(`coalesce(mn.payload->>'parentRunId','')=''
+			AND coalesce(mn.payload#>>'{routing,forVisitor}','false')<>'true'`)
+	if window != nil {
+		goals = db.NewSelect().TableExpr("(?) g", goals).ColumnExpr("g.*").
+			Where("(g.opened AT TIME ZONE ?) >= ?::timestamp", window.Zone, window.From.Format("2006-01-02 15:04:05.999999999")).
+			Where("(g.opened AT TIME ZONE ?) < ?::timestamp", window.Zone, window.Until.Format("2006-01-02 15:04:05.999999999"))
+	}
+	// When the lookup table is complete its covering index supplies each
+	// candidate's ID and latest matching timestamp without fetching any
+	// historical payload. While filling or disabled, the permanent normalized
+	// retention index covers both spellings of the goal reference.
+	runKeys := db.NewSelect().TableExpr(`"MemoryNodes" v`).Column("v.id").
+		ColumnExpr(`max(v."createdAt") AS head`).Group("v.id").
+		Where("v.concept='v1:work:run'").
+		Where(`regexp_replace(v.payload->>'goalId','^v1:work:goal:','')=regexp_replace(g.goal_id,'^v1:work:goal:','')`)
+	drivers := []lookupDriver{{lookup: payloadLookup{field: "goalId"}}}
+	if place, keys := e.lookupPlace("v1:work:run", drivers); place == lookupInTable {
+		runKeys = db.NewSelect().TableExpr("memory_lookup v").Column("v.id").
+			ColumnExpr("max(v.created_at) AS head").Group("v.id").Where("v.key=?", keys[0]).
+			Where(`v.value IN (g.goal_id,regexp_replace(g.goal_id,'^v1:work:goal:',''))`)
+	}
+	runs, err := e.personalWorkCurrent(ctx, ac.UserId, "v1:work:run", db.NewSelect().TableExpr("goals g").
+		Join("CROSS JOIN LATERAL (?) candidates", runKeys).
+		Join(`CROSS JOIN LATERAL (SELECT v.* FROM "MemoryNodes" v WHERE v.id=candidates.id
+			AND v."createdAt"=candidates.head LIMIT 1) mn`).Where(personalWorkIsCurrent))
+	if err != nil {
+		return nil, err
+	}
+	runs.ColumnExpr("g.goal_id,false AS is_goal,mn.id," + personalWorkOpened + " AS opened,mn.payload,NULL::text AS surface").
+		Where(`mn.payload->>'goalId' <> '' AND CASE WHEN mn.payload->>'goalId' LIKE 'v1:work:goal:%'
+			THEN mn.payload->>'goalId' ELSE 'v1:work:goal:'||(mn.payload->>'goalId') END = g.goal_id`)
+	goalRows := db.NewSelect().TableExpr("goals").ColumnExpr("goals.*")
+	families := db.NewSelect().With("goals", goals).TableExpr("(?) u", goalRows.UnionAll(runs)).
+		ColumnExpr(`u.*,max(opened) FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS date,
             max(surface) FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS directory_surface,
 			max(payload->>'statement') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS statement,
 			max(payload->>'status') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS lifecycle,
 			max(payload#>>'{acceptance,runId}') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS accepted,
 			max(payload->>'requestedVia') FILTER (WHERE is_goal) OVER (PARTITION BY goal_id) AS via`)
-	candidates := db.NewSelect().TableExpr("(?) f", families).Where("f.has_goal").
+	candidates := db.NewSelect().TableExpr("(?) f", families).
 		ColumnExpr(`f.goal_id,f.is_goal,f.id,f.opened,f.date,f.statement,f.lifecycle,f.accepted,f.via,f.directory_surface,
 			CASE WHEN NOT is_goal THEN payload->>'status' END AS state,
 			payload#>>'{waitingOn,kind}' AS waiting,
