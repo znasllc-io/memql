@@ -60,44 +60,7 @@ segment for a split request. A later rename wins, followed by an explicit
 work name in the opening request, the classified title and a bounded opening
 action. This uses existing owner-scoped reads and never schedules inference
 or retries work to recover a label. The full request remains available in the
-turn. See `TestDisplayTitle`, `TestAskTurnWorkTitleProjectsTheSavedGoal` and
-`TestMeliHistoryFollowsTheGoalAcrossItsRunsAndVersions`.
-
-## Daily Settings and Apps work in Meli
-
-Opening Settings or Apps admits a directory visit through the work journal. The
-server derives one goal, one run, and one Ask conversation from the verified
-user, account partitions, surface, and calendar date in the requested IANA time
-zone. Opening a saved layout still opens the day's work. Concurrent opens and
-retries address the same records. The database stores the first opening instant
-so the Hive can place the cell in the local day and hour. Reopening a historical
-goal uses its original day and checks the current owner, account, and surface.
-
-The directory run uses the `meliDirectory` template. When the scene handler
-selects the layout, it finishes the `present` step and run with the verified
-scene shape and its source, `saved` or `fleet`. A later visit keeps the original
-completion. Each directory Hive cell resolves through the scoped work index.
-Committed directory filters, groups and page offsets share a rail revision.
-A stale save returns the current revision with HTTP 409 so another tab keeps
-its changes. A successful explicit layout change stores the previous and
-returned descriptors by hash on that group, with a digest of the admitted
-request. Replaying the same stop can return its saved result after the
-short-lived inference receipt expires. Reusing the stop for a different
-request returns HTTP 409 before provider resolution or quota reservation.
-Meli selects the owner's Kimi Code subscription for initial and confirmed
-layout generation. The explicit `app:kimi-code:k3.1-pro` pin selects the
-standard-speed model, and low thinking effort fits the bounded descriptor.
-A missing or unavailable app stops the request. A proposal can be canceled
-before dispatch, and a saved descriptor or matching receipt can be served
-without another generation. Older clients that explicitly request Codex keep
-their route and receipt identity. The routing ledger uses the layout request
-ID to correlate the confirmed attempt with its served model and effort. See
-the [layout routing and quota tests](../../../app/meli_generation_utcp_test.go)
-and [Kimi model settings](https://www.kimi.com/code/docs/en/kimi-code/models.html).
-
-The journal and scope checks are covered by the
-[daily work and rail tests](../../../app/meli_surface_work_utcp_test.go) and
-[Hive history tests](../../../component/memql/meli_history_db_test.go).
+turn. See `TestDisplayTitle` and `TestAskTurnWorkTitleProjectsTheSavedGoal`.
 
 ## Delegation and return
 

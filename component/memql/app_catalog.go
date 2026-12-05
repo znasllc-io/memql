@@ -26,7 +26,7 @@ type AppSummary struct {
 }
 
 // AccessibleApps uses the same capability answers and navigation catalog as
-// the OS. Meli can pick up a new app without shipping an app registry.
+// the OS, including per-organization visibility and its cache revision.
 func (e *MemQLEngine) AccessibleApps(ctx context.Context) (AppCatalog, error) {
 	ctx, failures := auth.ContextWithReadFailures(ctx)
 	ctx = contextWithAccountScopeMemo(ctx, e)

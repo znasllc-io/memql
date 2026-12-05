@@ -9,7 +9,6 @@
 #   api          api.memql.localhost
 #   identity     identity.memql.localhost
 #   utcp         utcp.memql.localhost
-#   meli         meli.memql.localhost
 #   sites        os.memql.localhost
 #   sites        vscode.memql.localhost
 #   sites        *.memql.localhost
@@ -92,7 +91,6 @@ spec:
     - "api.memql.localhost"
     - "identity.memql.localhost"
     - "utcp.memql.localhost"
-    - "meli.memql.localhost"
     - "os.memql.localhost"
     - "vscode.memql.localhost"
     - "memql.localhost"
@@ -502,33 +500,6 @@ spec:
                 name: utcp
                 port:
                   number: 8090
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: meli-front-door
-  namespace: memql
-  annotations:
-    # THE MAINTENANCE PAGE: where ingress-nginx sends a request when this Ingress's Service has
-    # no ready endpoints, in place of its own bare 503 (see the top of this file).
-    nginx.ingress.kubernetes.io/default-backend: error-pages
-spec:
-  ingressClassName: nginx
-  tls:
-    - hosts:
-        - "meli.memql.localhost"
-      secretName: memql-front-door-tls
-  rules:
-    - host: meli.memql.localhost
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: meli
-                port:
-                  number: 8080
 ---
 # The `os` platform site -- a site the platform ships itself, and so one of the
 # sites with an exact rule of its own (memql#4705; the portal held the first such slot

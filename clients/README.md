@@ -21,7 +21,7 @@ alongside the engine?" has to have an answer, and the answer is better as a
 **worked example** than as prose: a real operations console, wired end to end, that
 the `memql-project` template copies.
 
-The platform ships two clients. [Meli](meli) is the agent-operated work canvas at `https://meli.<domain>/`. It builds and deploys independently, with Meli-specific bindings for the shared cluster, identity and UTCP services. Its work history comes from authorized cluster records.
+Meli is maintained and deployed from its [product repository](https://github.com/znasllc-io/memql-meli).
 
 [MemQL OS](os) is the operations console. Its wiring also serves as the downstream example:
 

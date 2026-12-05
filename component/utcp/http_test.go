@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -180,5 +181,35 @@ func TestAnAppSessionActsAsItsOwnerHoldingNoRole(t *testing.T) {
 	}
 	if cfg.ActingUser != "v1:identity:user:owner" || cfg.ActingRole != "" {
 		t.Fatalf("an app session acts as %q holding %q; the procedure replay reproduces the owner holding no role, and must change with this", cfg.ActingUser, cfg.ActingRole)
+	}
+}
+
+func TestCarrierRoutesRequireVerifiedClaims(t *testing.T) {
+	// Stand in for the verifier's public prefix exemptions and signed request.
+	h := newTestHandlerCfg(t, HTTPConfig{
+		authMiddleware: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" {
+					r = r.WithContext(verifier.AttachToContext(r.Context(), &verifier.VerifiedClaims{UserId: "person", ClaimsMap: map[string]any{"sub": "person"}}))
+				}
+				next.ServeHTTP(w, r)
+			})
+		},
+		AdditionalRoutes: func(mux *http.ServeMux) {
+			serve := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+			mux.HandleFunc("GET /product/record", serve)
+			mux.HandleFunc("GET /healthz/detail", serve)
+		},
+	})
+	for _, path := range []string{"/product/record", "/healthz/detail"} {
+		if got := request(t, h, "GET", path, "", false).Code; got != http.StatusUnauthorized {
+			t.Fatalf("unsigned %s: HTTP %d", path, got)
+		}
+		if got := request(t, h, "GET", path, "", true).Code; got != http.StatusNoContent {
+			t.Fatalf("signed %s: HTTP %d", path, got)
+		}
+	}
+	if got := request(t, h, "GET", "/healthz", "", false).Code; got != http.StatusOK {
+		t.Fatalf("public health: HTTP %d", got)
 	}
 }

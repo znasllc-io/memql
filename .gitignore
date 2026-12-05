@@ -253,5 +253,3 @@ clients/os/local-cockpit-test.json
 # Native public fixture snapshots are retained in the run's Library receipts.
 .memql-fixture/
 .memql-oci-snapshot-*/
-
-/clients/meli/dist/

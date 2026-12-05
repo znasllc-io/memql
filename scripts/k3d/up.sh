@@ -931,7 +931,7 @@ function retired_engine_deployments() {
             base="${base%:*}"
             [[ "$base" == memql-* ]] || continue
             node="${base#memql-}"
-            if [[ "$node" != meli ]] && ! engine_is_node_type "$node"; then
+            if ! engine_is_node_type "$node"; then
                 printf '%s\n' "$name"
                 break
             fi
@@ -1405,26 +1405,6 @@ function kustomize_host_overrides() {
             - op: replace
               path: /spec/tls/0/hosts/0
               value: utcp.${DOMAIN}
-        - target:
-            kind: Ingress
-            name: meli-front-door
-          patch: |-
-            - op: replace
-              path: /spec/rules/0/host
-              value: meli.${DOMAIN}
-            - op: replace
-              path: /spec/tls/0/hosts/0
-              value: meli.${DOMAIN}
-        - target:
-            kind: Ingress
-            name: meli-stream-front-door
-          patch: |-
-            - op: replace
-              path: /spec/rules/0/host
-              value: meli.${DOMAIN}
-            - op: replace
-              path: /spec/tls/0/hosts/0
-              value: meli.${DOMAIN}
         - target:
             kind: Ingress
             name: os-front-door

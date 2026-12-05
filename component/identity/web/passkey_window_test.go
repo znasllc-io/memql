@@ -19,7 +19,7 @@ import (
 
 func passkeyWindowServer() *Server {
 	return &Server{
-		Cfg:    identity.Config{BaseURL: "https://identity.lab.example.com"},
+		Cfg:    identity.Config{BaseURL: "https://identity.lab.example.com", PlanFrameOrigin: "https://canvas.lab.example.com"},
 		Logger: slog.Default(),
 		Store:  &identity.Store{Engine: &setupEngine{}, Logger: slog.Default()},
 	}
@@ -44,7 +44,7 @@ func TestThePasskeyWindowRendersOnIdentitysOwnOrigin(t *testing.T) {
 		t.Errorf("Content-Type = %q", ct)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com https://meli.lab.example.com"`) {
+	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com https://canvas.lab.example.com"`) {
 		t.Errorf("the window must trust exactly the installed first-party client origins:\n%s", body)
 	}
 	if !strings.Contains(body, "/static/passkey-window.js") {
@@ -78,23 +78,23 @@ func TestThePasskeyWindowIgnoresItsQuery(t *testing.T) {
 	if strings.Contains(asked, "evil.example") || strings.Contains(asked, "Bearer") {
 		t.Errorf("the window echoed its query into the page:\n%s", asked)
 	}
-	if len(plain) == 0 || !strings.Contains(asked, `data-opener-origins="https://os.lab.example.com https://meli.lab.example.com"`) {
+	if len(plain) == 0 || !strings.Contains(asked, `data-opener-origins="https://os.lab.example.com https://canvas.lab.example.com"`) {
 		t.Errorf("a query changed who the window trusts:\n%s", asked)
 	}
 }
 
-func TestOnlyGoalPlanButtonMayBeFramedByInstalledMeli(t *testing.T) {
+func TestOnlyGoalPlanButtonMayBeFramedByInstalledClient(t *testing.T) {
 	s := passkeyWindowServer()
 	rec := getPath(s, PlanPasskeyPath+"?parent=https://evil.example")
 	if rec.Code != 200 || rec.Header().Get("X-Frame-Options") != "" || rec.Header().Get("Location") != "" {
 		t.Fatalf("frame unavailable: %d", rec.Code)
 	}
 	policy := rec.Header().Get("Content-Security-Policy")
-	const parent = "https://meli.lab.example.com"
+	const parent = "https://canvas.lab.example.com"
 	if !strings.HasSuffix(policy, "frame-ancestors "+parent) || !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "evil") {
 		t.Fatalf("unsafe policy %q", policy)
 	}
-	if !strings.Contains(rec.Body.String(), `data-meli-origin="`+parent+`"`) || strings.Contains(rec.Body.String(), "evil") {
+	if !strings.Contains(rec.Body.String(), `data-parent-origin="`+parent+`"`) || strings.Contains(rec.Body.String(), "evil") {
 		t.Fatal("frame trusted an unexpected parent")
 	}
 	perms := rec.Header().Get("Permissions-Policy")
@@ -104,5 +104,14 @@ func TestOnlyGoalPlanButtonMayBeFramedByInstalledMeli(t *testing.T) {
 	other := getPath(s, PasskeyWindowPath)
 	if other.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(other.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatal("other identity page became frameable")
+	}
+}
+
+func TestPlanPasskeyFrameNeedsAnInstalledClient(t *testing.T) {
+	s := passkeyWindowServer()
+	s.Cfg.PlanFrameOrigin = ""
+	rec := getPath(s, PlanPasskeyPath)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unconfigured frame returned %d", rec.Code)
 	}
 }

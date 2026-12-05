@@ -176,31 +176,7 @@ quiet cue. Cues represent server execution; they never simulate a cursor or
 issue a second write from the browser. An app without an exact control binding
 still opens and displays its normal live data.
 
-## Reading your Hive in Meli
-
-The **Hive** shows your recorded and planned work. A **comb** groups work by
-year, month, day or hour. A **work cell**, or **cell** for short, represents
-one piece of work. Asking Meli to investigate a release opens one cell.
-Inspecting logs, retrying a test and revising the plan are steps inside it.
-The cell keeps its place when the investigation reopens. Two separate pieces
-of work started in the same session each get a cell.
-
-The cell's status follows the work as a whole. Work that needs feedback,
-review or a decision shows that it needs attention. Scheduled calendar
-occurrences appear as planned work at their scheduled time. The Hive includes
-the next year of upcoming events. Open **Work calendar** to move through
-months and select any day, including dates further in the future.
-
-Drag over the 3D Hive to rotate, use the wheel to zoom, or Shift-drag to pan.
-On touchscreens, drag with one finger to rotate and use two fingers to pan or
-pinch. Select a cell to inspect it. The adjacent history has its own input
-area. Meli requires a browser and device with WebGL 2 support.
-
-**Suggested work** uses recent sessions and upcoming calendar events you can
-access. In an active session Meli can show a count when suggestions are
-available. Open one to see why it was suggested, start work through the
-harness, schedule it on your calendar, or dismiss it. You can pause suggestions
-from the same view.
+The Meli product guide describes how recorded work appears in its Hive. [Using the Meli Hive](https://github.com/znasllc-io/memql-meli/blob/main/docs/hive.md)
 
 ## Messages while work runs
 

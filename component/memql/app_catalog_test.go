@@ -7,7 +7,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 )
 
-func TestMeliAppCatalogRequiresDataAndAppInSameOrganization(t *testing.T) {
+func TestAppCatalogRequiresDataAndAppInSameOrganization(t *testing.T) {
 	global := []auth.Decision{
 		{Verb: auth.VerbRead, Resource: "app:ask", Held: true},
 		{Verb: auth.VerbRead, Resource: "app:pipelines", Held: true},

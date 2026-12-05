@@ -30,9 +30,13 @@ type ChatAIProvider interface {
 	CallChat(ctx context.Context, messages []ChatMessage) (string, error)
 }
 
-// MeliLayoutSchema identifies a text-only visual design request across the
-// Fleet hop. A worker must advertise inference-only execution to receive it.
-const MeliLayoutSchema = "meli_visual_layout"
+// InferenceOnlyLayoutSchema marks a text-only visual design request on the
+// Fleet wire. Keep its identifier stable so older peers also require a
+// tool-free harness at admission and dispatch.
+const InferenceOnlyLayoutSchema = "meli_visual_layout"
+
+// Deprecated: use InferenceOnlyLayoutSchema.
+const MeliLayoutSchema = InferenceOnlyLayoutSchema
 
 // StructuredSchema describes a JSON schema that the provider enforces on
 // the model's output. Used by ChatStructuredProvider for all "logic"

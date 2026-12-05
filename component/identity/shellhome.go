@@ -3,8 +3,6 @@ package identity
 import (
 	"net/url"
 	"strings"
-
-	"github.com/znasllc-io/memql/component/frontdoor"
 )
 
 // shellhome.go -- memql#4144, repointed at MemQL OS by epic memql#4984.
@@ -92,25 +90,13 @@ func DefaultPostLoginLanding(clusterDomain, identityBaseURL string) string {
 // PasskeyClientOrigins lists the installed browser clients that can request a
 // passkey for the identity RP. Neither an OAuth registration nor a request
 // header can add an origin to this list.
-func PasskeyClientOrigins(identityBaseURL string) []string {
-	osOrigin := strings.TrimSuffix(ShellHomeURL("", identityBaseURL), "/")
+func (c Config) PasskeyClientOrigins() []string {
+	osOrigin := strings.TrimSuffix(ShellHomeURL("", c.BaseURL), "/")
 	if osOrigin == "" {
 		return nil
 	}
-	meli := MeliPasskeyOrigin(identityBaseURL)
-	if meli == "" {
-		return []string{osOrigin}
+	if c.PlanFrameOrigin != "" && c.PlanFrameOrigin != osOrigin {
+		return []string{osOrigin, c.PlanFrameOrigin}
 	}
-	return []string{osOrigin, meli}
-}
-
-// MeliPasskeyOrigin is the only top-level origin allowed to embed the cluster plan approval button.
-func MeliPasskeyOrigin(identityBaseURL string) string {
-	osOrigin := strings.TrimSuffix(ShellHomeURL("", identityBaseURL), "/")
-	origin, err := url.Parse(osOrigin)
-	if err != nil || origin.Host == "" || origin.User != nil || origin.Scheme != "https" {
-		return ""
-	}
-	origin.Host = frontdoor.RoleHost(frontdoor.RoleMeli, strings.TrimPrefix(origin.Host, frontdoor.OsSite+"."))
-	return origin.String()
+	return []string{osOrigin}
 }

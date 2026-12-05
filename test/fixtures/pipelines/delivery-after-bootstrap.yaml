@@ -178,12 +178,6 @@ pipeline:
         - component/memql/os_navigation.json
         - Makefile
         - memql-package.yaml
-      meli:
-        - clients/meli/**
-        - sdk/ts/**
-        - deploy/meli/**
-        - component/memql/os_navigation.json
-        - memql-package.yaml
       editor-site:
         - editors/vscode/site/**
         - editors/vscode/themes/**
@@ -571,18 +565,6 @@ pipeline:
             make os-typecheck
             make os-test
             make os-build
-        - name: meli-checks
-          placement: pool
-          memoryMiB: 4096
-          when: { bucket: meli }
-          artifacts: [clients/meli/dist]
-          run: |
-            set -eu
-            scripts/ci/retry.sh -- npm ci --prefix sdk/ts --no-audit --no-fund
-            npm run build --prefix sdk/ts
-            scripts/ci/retry.sh -- npm ci --prefix clients/meli --no-audit --no-fund
-            npm test --prefix clients/meli
-            npm run build --prefix clients/meli
         # The fixed rootless builder validates the same Docker stage as CI.
         # Its OCI archive and metadata are retained by the image-build contract.
         - name: os-image
@@ -1331,20 +1313,6 @@ pipeline:
             context: .
             dockerfile: deploy/toolchain-image/Dockerfile
             target: verified
-
-    # Meli ships with the engine release and has its own browser image.
-    - name: client-images
-      on: [release]
-      steps:
-        - name: meli
-          placement: cluster
-          caches: []
-          cpuMilli: 2000
-          memoryMiB: 4096
-          timeout: 30m
-          imageBuild:
-            context: .
-            dockerfile: deploy/meli/Dockerfile
 
     - name: images
       on: [release]

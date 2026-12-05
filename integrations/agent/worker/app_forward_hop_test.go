@@ -826,7 +826,7 @@ func TestAToolFreeTurnIsJudgedOnTheHoldersMachine(t *testing.T) {
 	}
 }
 
-func TestMeliLayoutsRequireInferenceOnlyAtBothEndsOfTheAppHop(t *testing.T) {
+func TestLayoutsRequireInferenceOnlyAtBothEndsOfTheAppHop(t *testing.T) {
 	for _, tc := range []struct{ app, harness, model string }{
 		{workerservice.AppIdCodex, workerservice.HarnessCodexAppServer, ""},
 		{workerservice.AppIdKimiCode, workerservice.HarnessKimiPrint, "k3.1-pro"},
@@ -840,7 +840,7 @@ func TestMeliLayoutsRequireInferenceOnlyAtBothEndsOfTheAppHop(t *testing.T) {
 			worker := h.registry.WorkerById(hopMachine)
 			worker.SetApps(row.Apps)
 			schema := triageSchema
-			schema.Name = common.MeliLayoutSchema
+			schema.Name = common.InferenceOnlyLayoutSchema
 			turn := memqlengine.AppCallRequest{ActingUserId: hopOwner, AppId: tc.app, Schema: &schema, Model: tc.model, Effort: "low",
 				Messages: []common.ChatMessage{{Role: "user", Content: "Show the options in a list"}}}
 			declared := workerservice.AppDescriptor{Id: tc.app, Harness: tc.harness, StructuredResult: true, InferenceOnly: true}

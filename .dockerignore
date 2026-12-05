@@ -26,5 +26,3 @@ editors/browser/dist
 editors/browser/public/extensions
 editors/browser/src/bundled-extensions.json
 editors/browser/public/licenses
-
-clients/meli/dist

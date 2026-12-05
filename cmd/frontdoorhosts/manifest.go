@@ -98,7 +98,6 @@ func manifest(overlay, domain, pathBlock string) string {
 	b.WriteString(apiGRPCIngress(domain))
 	b.WriteString(identityIngress(domain))
 	b.WriteString(utcpIngress(domain))
-	b.WriteString(meliIngress(domain))
 	for _, site := range frontdoor.PlatformSites() {
 		b.WriteString(platformSiteIngress(site, domain))
 	}
@@ -372,13 +371,6 @@ func identityIngress(domain string) string {
 		"      http:\n" +
 		"        paths:\n" +
 		pathRule("/", "identity", 8085)
-}
-
-func meliIngress(domain string) string {
-	host := frontdoor.RoleHost(frontdoor.RoleMeli, domain)
-	return "---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: meli-front-door\n  namespace: memql\n  annotations:\n" +
-		errorPagesBackend() + "spec:\n  ingressClassName: " + ingressClass + "\n" +
-		tlsBlock(host) + "  rules:\n    - host: " + host + "\n      http:\n        paths:\n" + pathRule("/", "meli", 8080)
 }
 
 func utcpIngress(domain string) string {

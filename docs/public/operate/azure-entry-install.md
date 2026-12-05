@@ -50,9 +50,8 @@ numbers an entry / client install actually wants:
 | Database | `cnpg-db/presets/top` | `cnpg-db/presets/entry` (1 instance, 32+32 GiB) |
 | Mesh replicas | 2 | 1 |
 | UTCP | 2 | 1 |
-| Meli | 1 | 1 |
 
-Pin the released UTCP and Meli images by digest when preparing a cloud installation.
+Pin the released UTCP image by digest when preparing a cloud installation.
 
 ## Domain and hosts
 
@@ -75,7 +74,6 @@ company apex at AKS.** The cluster domain is the install's
 | sites (wildcard) | `*.$MEMQL_DOMAIN` | every other site; certified by `memql-wildcard-tls` over DNS-01 (memql#4347) |
 | sites (apex) | `$MEMQL_DOMAIN` | same edge Service |
 | utcp | `utcp.$MEMQL_DOMAIN` | authenticated tool discovery and execution |
-| meli | `meli.$MEMQL_DOMAIN` | standalone Meli client with same-origin API access |
 
 ## DNS and certificates
 
@@ -97,7 +95,7 @@ because that is how the DNS-01 challenge is answered.
 
 | Certificate | Issuer | Names |
 |---|---|---|
-| `memql-front-door-tls` | `letsencrypt-prod` (HTTP-01) | `api.`, `identity.`, `utcp.`, `meli.`, `os.`, `vscode.`, the apex |
+| `memql-front-door-tls` | `letsencrypt-prod` (HTTP-01) | `api.`, `identity.`, `utcp.`, `os.`, `vscode.`, the apex |
 | `memql-wildcard-tls` | `letsencrypt-dns01` (DNS-01, Azure DNS) | `*.$MEMQL_DOMAIN`, the apex |
 
 - **Do not add a `*.$MEMQL_DOMAIN` dnsName to `memql-front-door-tls`.** ACME
@@ -220,14 +218,13 @@ with the committed default. Install-time patches repoint every host
 the generator emitted, plus the `memql-domain` ConfigMap:
 
 - Certificate `memql-front-door-tls` `spec.dnsNames` → `api.$MEMQL_DOMAIN`,
-  `identity.$MEMQL_DOMAIN`, `utcp.$MEMQL_DOMAIN`, `meli.$MEMQL_DOMAIN`,
+  `identity.$MEMQL_DOMAIN`, `utcp.$MEMQL_DOMAIN`,
   `os.$MEMQL_DOMAIN`, `vscode.$MEMQL_DOMAIN`, `$MEMQL_DOMAIN` in that order
-  (indices 0 through 6)
+  (indices 0 through 5)
 - Ingress `api-front-door` and `api-front-door-grpc` → `api.$MEMQL_DOMAIN`
   (`/spec/rules/0/host` and `/spec/tls/0/hosts/0`)
 - Ingress `identity-front-door` → `identity.$MEMQL_DOMAIN` (same two pointers)
 - Ingress `utcp-front-door` → `utcp.$MEMQL_DOMAIN` (same two pointers)
-- Ingress `meli-front-door` → `meli.$MEMQL_DOMAIN` (same two pointers)
 - Ingress `os-front-door` → `os.$MEMQL_DOMAIN` (same two pointers)
 - Ingress `vscode-front-door` → `vscode.$MEMQL_DOMAIN` (same two pointers)
 - Ingress `edge-front-door` → `/spec/rules/0/host` = `*.$MEMQL_DOMAIN`,
@@ -286,7 +283,7 @@ kustomize refuses a sibling path (load restrictor).
    was about, on every exact host:
 
 ```bash
-for h in identity api os utcp meli vscode; do
+for h in identity api os utcp vscode; do
   openssl s_client -servername "$h.$MEMQL_DOMAIN" -connect "$h.$MEMQL_DOMAIN:443" </dev/null 2>/dev/null \
     | openssl x509 -noout -issuer -subject
 done
@@ -313,7 +310,6 @@ openssl s_client -servername "anything.$MEMQL_DOMAIN" -connect "anything.$MEMQL_
 scripts/install/verify-frontdoor.sh --hosts api.$MEMQL_DOMAIN,identity.$MEMQL_DOMAIN
 ```
 
-Open `https://meli.$MEMQL_DOMAIN/` and verify the Meli sign-in screen loads.
 
 The script establishes dns / tls / grpc / precedence for `api.` and
 `identity.` only. `utcp.` is inconclusive by design (it does not serve
@@ -581,7 +577,7 @@ resources:
 patches:                       # Certificate dnsNames + Ingress hosts (the Argo host-patch list, now in git),
                                # Cluster memql-db serviceAccountTemplate client-id,
                                # ObjectStore memql-db-backup destinationPath
-images:                        # release digests for identity, bff, agent, planner, workbench, edge, utcp and meli
+images:                        # release digests for identity, bff, agent, planner, workbench, edge and utcp
 ```
 
   kustomize shallow-clones the public engine repo at the ref and resolves

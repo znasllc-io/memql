@@ -36,3 +36,11 @@ func TestIsLocalHost(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanFrameOriginRequiresAnExactHTTPSOrigin(t *testing.T) {
+	for _, invalid := range []string{"*", "http://canvas.example.com", "https://*.example.com", "https://canvas.example.com/path"} {
+		if err := (Config{PlanFrameOrigin: invalid}).Validate(); err == nil {
+			t.Errorf("accepted invalid plan approval origin %q", invalid)
+		}
+	}
+}

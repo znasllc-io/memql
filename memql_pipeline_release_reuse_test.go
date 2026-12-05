@@ -78,7 +78,7 @@ func TestEngineVerificationStepsCompileTheSameForAPullRequestAndARelease(t *test
 	for _, key := range []string{
 		"vulnerabilities.go-vulnerabilities", "vulnerabilities.npm-vulnerabilities", "inventory.sbom",
 		"checks.go-checks", "tests.fuzz", "tests.utcp-conformance", "cockpit.docker-integration", "cockpit.computeruse",
-		"tests.os-checks", "images.bff", "client-images.meli", "cockpit-release.headless", "release-files.packages", "build-tools.toolchain",
+		"tests.os-checks", "images.bff", "cockpit-release.headless", "release-files.packages", "build-tools.toolchain",
 	} {
 		step, ok := fromRelease[key]
 		if !ok {

@@ -21,8 +21,7 @@ import (
 // for itself -- the same self-disabling shape this file's placement (see below)
 // exists to avoid.
 var allowedClients = map[string]string{
-	"meli": "the platform's agent-operated work canvas, served on its own host with a dedicated client for the shared cluster harness",
-	"os":   "the platform's own graphical operations console -- the MemQL OS shell; a named front-door site (memql#4705), kind spa, served by component/edge exactly like a customer site",
+	"os": "the platform's own graphical operations console -- the MemQL OS shell; a named front-door site (memql#4705), kind spa, served by component/edge exactly like a customer site",
 }
 
 // TestClientsDirectoryIsAllowlisted is the structural half of engine product

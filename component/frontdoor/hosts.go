@@ -77,12 +77,10 @@ const (
 	RoleIdentity Role = "identity"
 	// RoleUTCP is the UTCP HTTP protocol head.
 	RoleUTCP Role = "utcp"
-	// RoleMeli serves the standalone Meli client.
-	RoleMeli Role = "meli"
 )
 
 // Roles is the closed role set, in the order the generated manifests emit them.
-func Roles() []Role { return []Role{RoleAPI, RoleIdentity, RoleUTCP, RoleMeli} }
+func Roles() []Role { return []Role{RoleAPI, RoleIdentity, RoleUTCP} }
 
 // RoleHost is `<role>.<domain>`.
 func RoleHost(role Role, domain string) string { return string(role) + "." + domain }

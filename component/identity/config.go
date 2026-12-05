@@ -358,6 +358,9 @@ type Config struct {
 	// Env: MEMQL_IDENTITY_BASE_URL (e.g. "https://identity.example.com")
 	BaseURL string
 
+	// PlanFrameOrigin is the installed client allowed to embed the plan approval button.
+	PlanFrameOrigin string
+
 	// JWTAudience is the value placed in the JWT `aud` claim.
 	// Other nodes verify this matches their configured audience.
 	// Env: MEMQL_IDENTITY_JWT_AUDIENCE (default "memql")
@@ -743,6 +746,7 @@ type LiveTokenSettings struct {
 // payload). Missing-but-required values are caught later by Validate.
 func LoadConfigFromEnv() (Config, error) {
 	cfg := Config{
+		PlanFrameOrigin:   strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN")),
 		DeployProvider:    strings.TrimSpace(os.Getenv("MEMQL_DEPLOY_PROVIDER")),
 		Enabled:           envBool("MEMQL_IDENTITY_ENABLED", false),
 		BaseURL:           strings.TrimRight(os.Getenv("MEMQL_IDENTITY_BASE_URL"), "/"),
@@ -869,6 +873,12 @@ func LoadConfigFromEnv() (Config, error) {
 // Returns the first error encountered; the operator fixes one thing
 // at a time.
 func (c Config) Validate() error {
+	if c.PlanFrameOrigin != "" {
+		canonical, err := ValidateCORSOrigin(c.PlanFrameOrigin)
+		if err != nil || canonical != c.PlanFrameOrigin || !strings.HasPrefix(canonical, "https://") {
+			return errors.New("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN must be a canonical HTTPS origin")
+		}
+	}
 	if !c.Enabled {
 		return nil
 	}

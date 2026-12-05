@@ -3,6 +3,7 @@
 package app
 
 import (
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -62,6 +63,12 @@ func (a *App) transportUTCP() {
 	if authServerURL == "" {
 		authServerURL = strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER"))
 	}
+	var mountRoutes func(*http.ServeMux)
+	if mount := a.overrides.AuthenticatedHTTPRoutes; mount != nil {
+		mountRoutes = func(mux *http.ServeMux) {
+			mount(mux, AuthenticatedHTTPRuntime{Engine: a.engine, RequestDB: a.BunDB, GateDB: a.gateDBGetter(), Logger: a.Logger})
+		}
+	}
 	dep, err := utcp.NewHTTPDependency(utcp.HTTPConfig{
 		Addr:             addr,
 		Logger:           a.Logger,
@@ -70,7 +77,7 @@ func (a *App) transportUTCP() {
 		NewServer:        newServer,
 		PublicURL:        strings.TrimSpace(os.Getenv("MEMQL_UTCP_PUBLIC_URL")),
 		AuthServerURL:    authServerURL,
-		AdditionalRoutes: a.registerMeliRoutes,
+		AdditionalRoutes: mountRoutes,
 	})
 	if err != nil {
 		// Default-deny: with no verifier wired (or any other misconfig) we

@@ -84,7 +84,7 @@ type Config struct {
 	// UIOrigins are trusted first-party origins, supplied by installation
 	// wiring. They never come from request headers or registered OAuth clients.
 	UIOrigins []string
-	// PlanFrameOrigin is the configured Meli parent of the identity-hosted approval button.
+	// PlanFrameOrigin is the configured client origin of the identity-hosted approval button.
 	PlanFrameOrigin string
 
 	// DisplayName is the relying-party name the browser shows. Defaults

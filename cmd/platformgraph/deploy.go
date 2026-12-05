@@ -19,7 +19,7 @@ import (
 )
 
 // The deploy pass reads the engine's deployment SHAPE: deploy/k8s/base, which
-// every overlay composes, plus the Meli web-client component and the engine-bff component, which engine-only
+// every overlay composes, plus the engine-bff component, which engine-only
 // overlays add (the bff lives in a component so a product cluster can bring
 // its own). Values an overlay changes -- replicas, images, domains -- are not
 // the shape and are not recorded.
@@ -50,7 +50,6 @@ import (
 // override, a nested component) rather than silently reading around it.
 var (
 	deployBase      = filepath.Join("deploy", "k8s", "base")
-	deployMeli      = filepath.Join("deploy", "k8s", "components", "meli")
 	deployEngineBFF = filepath.Join("deploy", "k8s", "components", "engine-bff")
 )
 
@@ -208,7 +207,7 @@ func portList(name string, port int) string { return name + ":" + strconv.Itoa(p
 
 func deployPass(b *builder, root string) error {
 	var docs []k8sDoc
-	for _, dir := range []string{deployBase, deployEngineBFF, deployMeli} {
+	for _, dir := range []string{deployBase, deployEngineBFF} {
 		d, err := readResources(root, dir)
 		if err != nil {
 			return err

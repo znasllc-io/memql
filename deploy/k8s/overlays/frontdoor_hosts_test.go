@@ -91,7 +91,7 @@ var generatedOverlays = []string{cloudOverlay, entryOverlay}
 // select by Secret name.
 var frontDoorIngressNames = []string{
 	"api-front-door", "api-front-door-grpc", "identity-front-door",
-	"utcp-front-door", "meli-front-door", "os-front-door", "vscode-front-door", "edge-front-door",
+	"utcp-front-door", "os-front-door", "vscode-front-door", "edge-front-door",
 }
 
 // hostsIn returns every Ingress rule host in a rendered stream. Parsed by line

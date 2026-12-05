@@ -6,7 +6,7 @@
 # cluster reconciles: same base, same cnpg-db shape, entry sizes, mesh 1.
 # Do not apply overlays/cloud to an entry install's resource group.
 #
-# UTCP serves Meli’s authorized tools and runs at one replica.
+# UTCP serves authorized tools and runs at one replica.
 #
 # The generated front door lives in THIS directory (memql#4204).
 # cmd/frontdoorhosts writes front-door.generated.yaml here with the
@@ -313,7 +313,7 @@ patches:
 
 images:
   # Engine pins from v0.19.6 (actions run 32514995614). overlays/cloud
-  # is untouched. The install pins the released UTCP and Meli artifacts.
+  # is untouched. The install pins the released UTCP artifact.
   - name: memql-db
     newName: acrmemql.azurecr.io/memql-db
     newTag: 16.15-timescaledb-2.29.1
@@ -331,7 +331,6 @@ images:
     digest: sha256:62774e4a756446cb930f9f1cec912ef0806c86d724820a17bbf9f8bdbbef3e8c
 
 components:
-  - ../../components/meli
   - ../../components/engine-bff
   # AFTER engine-bff: domain-derive patches the `bff` Deployment that component
   # adds, and components apply in listed order.

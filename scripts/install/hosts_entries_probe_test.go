@@ -35,7 +35,6 @@ func TestHostsEntriesSkipsWhenAlreadyResolving(t *testing.T) {
 		"api.lab.example.com":      "127.0.0.1\n",
 		"identity.lab.example.com": "127.0.0.1\n",
 		"utcp.lab.example.com":     "127.0.0.1\n",
-		"meli.lab.example.com":     "127.0.0.1\n",
 		"os.lab.example.com":       "127.0.0.1\n",
 		"vscode.lab.example.com":   "127.0.0.1\n",
 		"lab.example.com":          "127.0.0.1\n",
@@ -124,7 +123,7 @@ func TestHostsEntriesWritesWhenNothingResolves(t *testing.T) {
 	if strings.Contains(body, "portal.memql.localhost") {
 		t.Fatal("hosts file must not recreate the retired platform host")
 	}
-	for _, want := range []string{"api.memql.localhost", "identity.memql.localhost", "utcp.memql.localhost", "meli.memql.localhost", "os.memql.localhost", "vscode.memql.localhost", "memql.localhost"} {
+	for _, want := range []string{"api.memql.localhost", "identity.memql.localhost", "utcp.memql.localhost", "os.memql.localhost", "vscode.memql.localhost", "memql.localhost"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("hosts file missing %q:\n%s", want, body)
 		}

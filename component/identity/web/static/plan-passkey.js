@@ -1,8 +1,8 @@
-// This control runs on the registered RP's origin. Meli prepares the public
+// This control runs on the registered RP's origin. The client prepares the public
 // challenge while the plan is visible. Only a press here starts WebAuthn.
 (() => {
   "use strict";
-  const parentOrigin = document.body.dataset.meliOrigin;
+  const parentOrigin = document.body.dataset.parentOrigin;
   if (window.parent === window || !parentOrigin) return;
   const button = document.querySelector("button");
   const send = (phase, data = {}) => parent.postMessage({ type: "meli:plan-passkey", phase, ...data }, parentOrigin);

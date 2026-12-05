@@ -75,8 +75,8 @@ func TestSitesWildcardAndApex(t *testing.T) {
 // set plus the platform's own sites, and never grows with customer sites.
 func TestHostsIsTheWholeSet(t *testing.T) {
 	hosts := Hosts(domain)
-	if len(hosts) != 8 {
-		t.Errorf("Hosts returns %d rules, want 8 (four roles, the OS shell, the VS Code landing page, the sites wildcard, the apex)", len(hosts))
+	if len(hosts) != 7 {
+		t.Errorf("Hosts returns %d rules, want 7 (three roles, the OS shell, the VS Code landing page, the sites wildcard, the apex)", len(hosts))
 	}
 
 	seen := map[string]bool{}
@@ -187,7 +187,6 @@ func TestCertificateSANsAreExactlyTheExactHosts(t *testing.T) {
 		RoleHost(RoleAPI, domain),
 		RoleHost(RoleIdentity, domain),
 		RoleHost(RoleUTCP, domain),
-		RoleHost(RoleMeli, domain),
 		OsHost(domain),
 		VSCodeHost(domain),
 		Apex(domain),

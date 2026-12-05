@@ -7,13 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"os"
 	"path"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -169,16 +167,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if site == nil {
 		http.NotFound(w, r)
 		return
-	}
-
-	// Old OS bookmarks reach the standalone app. Account front doors and
-	// customer sites can use the same path for their own content.
-	if site.SystemOwned && (r.URL.Path == "/canvas" || r.URL.Path == "/canvas/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		domain := domainFromEnv(os.Getenv)
-		if domain != "" && normalizeHost(r.Host) == frontdoor.OsHost(domain) {
-			http.Redirect(w, r, "https://"+frontdoor.RoleHost(frontdoor.RoleMeli, domain)+"/", http.StatusPermanentRedirect)
-			return
-		}
 	}
 
 	// THE CLUSTER'S OWN SURFACES ARE EXCLUDED, and it is the ROW FIELD that

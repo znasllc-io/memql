@@ -187,7 +187,7 @@ holds. Anything else runs the step.
 
 | Steps | Why |
 |---|---|
-| `images`, `client-images` (Meli), `cockpit-release`, `release-files`, `build-tools` | Every artifact a candidate pins comes from the run it names |
+| `images`, `cockpit-release`, `release-files`, `build-tools` | Every artifact a candidate pins comes from the run it names |
 | Anything that declares artifacts or an image build, such as `os-checks`, `proving` and the editor lanes | The same rule. A report is an artifact |
 | `go-vulnerabilities`, `npm-vulnerabilities`, `sbom` | As above, and a scan is not a function of the tree: advisories change daily, and a release records findings where a pull request fails on them. The release keeps a report from its own day |
 | `go-checks`, `fuzz`, `utcp-conformance` | They do not declare verification. `go-checks` compares against the event's base |

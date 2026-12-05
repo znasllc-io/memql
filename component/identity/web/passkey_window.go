@@ -44,20 +44,20 @@ func (s *Server) passkeyWindowOpeners(r *http.Request) []string {
 			}
 		}
 	}
-	return identity.PasskeyClientOrigins(s.Cfg.BaseURL)
+	return s.Cfg.PasskeyClientOrigins()
 }
 
-// The frame has one purpose: accept a trusted press for a prepared Meli work
+// The frame has one purpose: accept a trusted press for a prepared work
 // approval. No account, login, enrollment, credential or challenge is in the URL.
 const PlanPasskeyPath = "/passkey/goal-plan"
 
 var planPasskeyPage = template.Must(template.New("plan-passkey").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Approve with passkey</title>
 <link rel="stylesheet" href="{{.CSS}}"><script defer src="{{.JS}}"></script></head>
-<body data-meli-origin="{{.Parent}}"><button type="button" disabled>Approve with passkey</button></body></html>`))
+<body data-parent-origin="{{.Parent}}"><button type="button" disabled>Approve with passkey</button></body></html>`))
 
 func (s *Server) handlePlanPasskey(w http.ResponseWriter, r *http.Request) {
-	parent := identity.MeliPasskeyOrigin(s.Cfg.BaseURL)
+	parent := s.Cfg.PlanFrameOrigin
 	if doors := identity.Doors(); doors != nil {
 		if _, account := doors.ReservedNameFor(r.Context(), r.Host); account {
 			parent = ""

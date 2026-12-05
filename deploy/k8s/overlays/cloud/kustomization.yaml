@@ -333,7 +333,6 @@ images:
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 components:
-  - ../../components/meli
   - ../../components/engine-bff
   # THE DOMAIN, delivered once (memql#4281). This overlay used to pin the six
   # domain-shaped identity values to base's example.com placeholders on eleven

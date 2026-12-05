@@ -704,7 +704,7 @@ func canForwardTo(c Candidate, forward *ForwardRouter, self string) bool {
 }
 
 func appRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
-	return req.AppId == workerservice.AppIdKimiCode || (req.Schema != nil && req.Schema.Name == common.MeliLayoutSchema)
+	return req.AppId == workerservice.AppIdKimiCode || (req.Schema != nil && req.Schema.Name == common.InferenceOnlyLayoutSchema)
 }
 
 // appCandidateRefusal says why the PERSISTED row c cannot carry owner's call

@@ -74,15 +74,7 @@ func TestEnginePipelineBuildsEveryReleaseImage(t *testing.T) {
 			t.Fatal(refusal)
 		}
 		got := map[string]bool{}
-		meli := false
 		for _, step := range plan.Steps() {
-			if step.Key == "client-images.meli" {
-				build := step.ImageBuild
-				if build == nil || build.Context != "." || build.Dockerfile != "deploy/meli/Dockerfile" || step.RequiresFleet() || len(step.Secrets) != 0 || !slices.Equal(step.Artifacts, pipelines.ImageBuildArtifacts()) {
-					t.Fatalf("Meli release build lost its web image or retained OCI evidence: %+v", step)
-				}
-				meli = true
-			}
 			if step.ImageBuild == nil || step.Stage != "images" {
 				continue
 			}
@@ -113,9 +105,6 @@ func TestEnginePipelineBuildsEveryReleaseImage(t *testing.T) {
 			if build.Args["GOFLAGS"] != "-p=2" || build.Args["GOMEMLIMIT"] != "1GiB" || build.Args["GOGC"] != "75" {
 				t.Fatalf("%s lost the compiler bound", step.Key)
 			}
-		}
-		if meli != (event == pipelines.EventRelease) {
-			t.Fatalf("%s selects Meli release image: %t", event, meli)
 		}
 		if event == pipelines.EventRelease && len(got) != len(want) {
 			t.Fatalf("release builds %v, node files declare %v", got, want)

@@ -76,7 +76,18 @@ func NewHTTPDependency(cfg HTTPConfig) (common.Dependency, error) {
 		mux.HandleFunc("GET "+path, healthOK)
 	}
 	if cfg.AdditionalRoutes != nil {
-		cfg.AdditionalRoutes(mux)
+		products := http.NewServeMux()
+		cfg.AdditionalRoutes(products)
+		unauthorized := unauthorizedHandler(publicURL)
+		mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Public discovery and probe prefixes carry no verified actor. A
+			// carrier handler always requires one, including beneath a public prefix.
+			if claims, ok := verifier.VerifiedFromContext(r.Context()); !ok || claims == nil {
+				unauthorized(w, r)
+				return
+			}
+			products.ServeHTTP(w, r)
+		}))
 	}
 	return &httpDependency{srv: &http.Server{Handler: authMW(mux), Addr: addr, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}, logger: logger, addr: addr, readyCh: make(chan struct{}), doneCh: make(chan struct{})}, nil
 }
