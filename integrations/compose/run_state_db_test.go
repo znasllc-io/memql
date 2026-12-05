@@ -2,17 +2,13 @@ package compose
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
-	"github.com/uptrace/bun/driver/pgdriver"
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/database/dbtest"
 	"github.com/znasllc-io/memql/component/memql"
 	work "github.com/znasllc-io/memql/integrations/work"
 )
@@ -21,10 +17,10 @@ import (
 // the accepting node. These are the exact owner reads the Materializer joins;
 // the frontend regression exercises their retained graph-event path separately.
 func TestMaterializeDB_AbandonedRunIsReadableOnAnotherReplica(t *testing.T) {
-	accepting := materializeDBEngine(t)
-	surviving := materializeDBEngine(t)
+	accepting, w := materializeWorkEngine(t)
+	surviving, db := materializeDBEngineAndDB(t)
 	accept := New(accepting, accepting.Logger)
-	accept.SetGoalOpener(gatedWork(t, accepting))
+	accept.SetGoalOpener(w)
 	owner := fmt.Sprintf("materializer-abandoned-%d", time.Now().UnixNano())
 	ctx := auth.ContextWithUserActor(context.Background(), owner)
 	accepted, err := accept.materialize(ctx, owner, "", materializeDraft())
@@ -42,8 +38,6 @@ func TestMaterializeDB_AbandonedRunIsReadableOnAnotherReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()))), pgdialect.New())
-	t.Cleanup(func() { _ = db.Close() })
 	var sweeper *work.Integration
 	for _, registration := range memql.RegisteredPlugins() {
 		if registration.Name != "work" {
