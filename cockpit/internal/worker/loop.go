@@ -494,14 +494,11 @@ func (r *Runner) runStream(ctx context.Context, conn *Connection) (healthy bool,
 		defer conn.Close()
 		r.heartbeatLoop(hbCtx, conn, &beat)
 	}()
-	defer func() {
-		hbCancel()
-		<-hbDone
-	}()
 
 	for {
 		msg, err := conn.Recv()
 		if err != nil {
+			hbCancel()
 			// Publish the loss before waiting for owned work to stop. A hung
 			// cleanup is not evidence that this registration is still healthy.
 			r.conn.CompareAndSwap(conn, nil)
@@ -540,6 +537,9 @@ func (r *Runner) runStream(ctx context.Context, conn *Connection) (healthy bool,
 				r.logger.Info("the worker's stream to the cluster was lost; stopping the tool calls in flight", "tool_calls", n)
 			}
 			r.active.Wait()
+			// Recv can end just after a scheduled heartbeat was sent, before
+			// its goroutine records success. Decide the retry only after it exits.
+			<-hbDone
 			return beat.Load(), err
 		}
 		if err := r.handleMessage(ctx, conn, msg); err != nil {
