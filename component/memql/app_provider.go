@@ -147,16 +147,19 @@ const AppDeployableWorkReason = "deployable work: an app session acts in MemQL O
 // earlier rule (no app door at all in a deployable) nothing could serve it.
 // Alternative not built: carrying the destination through the session, above.
 //
-// KNOWN LIMIT. The recording is the deployable's, and the rest of what an
-// answered turn leaves is not: the session's own row (which keeps the prompt
-// and the structured answer), what Cockpit stores in the Library for it and
-// the router's decision record are kinds with no destination, so the person
-// reads them from every destination, MemQL OS included. The credential is
-// still minted and sent with every session. On a turn run without tools
-// Cockpit asks the tools endpoint for nothing, and it uses the credential
-// itself to store in the person's Library the session's transcript and any
-// file the app left in the session's workspace, and a list of them when one
-// was stored or left out, or when a store failed
+// KNOWN LIMIT. The recording is the deployable's; other things an answered
+// turn leaves are not. These kinds are known to have no destination, so the
+// person reads them from every destination, MemQL OS included: the session's
+// own row (which keeps the prompt and the structured answer), what Cockpit
+// stores in the Library for it, and the router's decision record. The
+// credential is still minted and sent with every session. On a turn run
+// without tools Cockpit asks the tools endpoint for nothing, and it uses the
+// credential itself to store in the person's Library the session's
+// transcript, the files the session created or changed in its workspace that
+// Cockpit counts as output (not those under directories it excludes, such as
+// node_modules, nor its own scaffolding) within its size and count limits,
+// and, when it stored such a file, left one out or failed a store, an outputs
+// manifest (app-session-<id>-outputs.json) that lists them
 // (cockpit/internal/worker/appsession). Decision map: "What a call acting in a
 // deployable does not do" (docs/internal/ops/harness-decisions.md).
 func AppDoorForDeployableWork(ctx context.Context, toolFree bool) (shut, onDeclaredMachine bool) {

@@ -872,25 +872,43 @@ func forwardAppCall(
 	}
 }
 
-// appForwardReason renders one failed forward in an operator's terms. An
-// unreachable holder is named, because the repair is on that node, and so is
-// a holder that answered with a refusal of its own. What this node decided or
-// saw for itself is given under its code, with nobody named as having
-// answered.
+// appForwardReason renders one failed forward in an operator's terms. What
+// this node decided or saw for itself is given under its code, with nobody
+// named as having answered; an unreachable holder is named in it, because the
+// repair is on that node. A refusal the holder made names the holder as
+// having answered.
+//
+// Regression: TestAForwardReasonNamesTheHolderOnlyWhenTheHolderAnswered, for
+// every outcome ForwardAppCall makes here. Two also run on their real paths:
+// the destination mismatch
+// (TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination) and
+// the holder that went away (TestAHolderThatGoesAwayMidCallFailsFast). The
+// others are exercised here only. The timeout ends a wait only when the caller
+// has no deadline or more than ten and a half minutes left (the session
+// ceiling plus the grace; a nearer deadline ends the caller's context first),
+// and the walk returns before it renders a reason once its caller has given
+// up, so the caller's own caller_cancelled does not reach this function today.
 func appForwardReason(out AppForwardOutcome, err error, holder string) string {
 	switch {
 	case out.ErrorCode == AppForwardHolderUnreachable || errors.Is(err, ErrNoPeerForNode):
-		return "the agent holding its stream (" + holder + ") is not reachable from this node"
+		// NOT SENT. The transport's words, when it gave any, say which of its
+		// causes it was: no such peer, no connection held, or the send failed.
+		reason := AppForwardHolderUnreachable + ": the agent holding its stream (" + holder + ") is not reachable from this node"
+		if out.ErrorMessage != "" {
+			reason += ": " + out.ErrorMessage
+		}
+		return reason
 	case out.ErrorCode == "no_forwarded_authority" || out.ErrorCode == AppForwardWorkDestinationMismatch ||
-		out.ErrorCode == AppForwardHolderGone || out.ErrorCode == AppForwardTimeout:
-		// MADE HERE, AND NOBODY ANSWERED. The first two refuse before anything
-		// is sent; the last two say that no answer came back, and their own
-		// messages name the holder they waited for. None may read as the
-		// holder's answer. Regression:
-		// TestAForwardReasonNamesTheHolderOnlyWhenTheHolderAnswered, and on the
-		// paths themselves
-		// TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination
-		// and TestAHolderThatGoesAwayMidCallFailsFast.
+		out.ErrorCode == AppForwardHolderGone || out.ErrorCode == AppForwardTimeout ||
+		(out.ErrorCode == ForwardCallerCancelled && err != nil):
+		// MADE HERE, AND NOBODY ANSWERED. Three refuse before anything is sent;
+		// the other two say that no answer came back, and their own messages
+		// name the holder they waited for. None may read as the holder's
+		// answer. caller_cancelled is this node's own only with the caller's
+		// error beside it, which is how ForwardAppCall returns it. The holder
+		// answers under the same code when the caller's deadline passed before
+		// its session opened, and an answer arrives with no error, so that one
+		// keeps the holder's name below.
 		return out.ErrorCode + ": " + out.ErrorMessage
 	case out.ErrorMessage != "" && out.ErrorCode != "" && !strings.HasPrefix(out.ErrorMessage, out.ErrorCode):
 		return out.ErrorCode + ": " + out.ErrorMessage + " (answered by " + holder + ")"

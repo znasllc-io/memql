@@ -468,16 +468,22 @@ func hopTurn(content string) memqlengine.AppCallRequest {
 
 // ownTurn is the prompt one routed call in this file sends.
 //
-// EVERY CALL SENDS ITS OWN. The engine's repeat breaker is one per process and
-// counts identical calls by caller, app, prompt and schema
-// (memqlengine.AppCallFingerprint): the ninth within a minute is blocked, and
-// the route's next source answers in the app's place. Seven routed calls here
-// once shared one prompt with the hop's acceptance test
+// EVERY ROUTED CALL IN THIS FILE SENDS ITS OWN. A routed call goes through the
+// app client, which asks the engine's LLM guard before anything is sent; a
+// call a test makes on h.remote does not. The guard is one per process. Its
+// repeat breaker counts identical calls by caller, app, conversation, schema
+// and images (memqlengine.AppCallFingerprint) and blocks the ninth within a
+// minute, and the route's next source then answers in the app's place. Seven
+// routed calls here once shared one prompt with the hop's acceptance test
 // (TestAPlannerStructuredCallPreferringClaudeCodeIsServedThroughTheForward),
-// which made eight identical calls in the package. A second pass in one
-// process (-count=2) then failed four tests with the backup's answer where
-// the app's was wanted, and a ninth call would have done the same on the
-// first pass.
+// eight identical calls in one pass, and these tests failed when run twice in
+// one process.
+//
+// THE PACKAGE IS STILL RUN ONCE PER PROCESS, as CI runs it (-count=1). The
+// same guard holds a rate ceiling, twenty guarded calls in ten seconds on the
+// interactive lane, which no prompt avoids, and other files in this package
+// repeat their own prompts: run twice in one process, the whole package fails
+// by that ceiling.
 func ownTurn(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf("classify: rename a file (%s, turn %d)", t.Name(), turnsSent.Add(1))
@@ -576,7 +582,7 @@ func TestADeployablesOwnPinnedToolFreeCallIsAnsweredThroughTheHop(t *testing.T) 
 		if !ok {
 			t.Fatalf("the pinned client %T does not serve structured output", resolved.Client)
 		}
-		return client.CallChatStructured(ctx, []common.ChatMessage{{Role: "user", Content: "lay this out"}}, triageSchema)
+		return client.CallChatStructured(ctx, []common.ChatMessage{{Role: "user", Content: ownTurn(t)}}, triageSchema)
 	}
 
 	if _, err := ask(); err == nil || !strings.Contains(err.Error(), "without tools") {
@@ -776,8 +782,8 @@ func TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDecla
 // on the laptop.
 //
 // The sender here chooses in the order an embedded store keeps
-// (selectAppWithStore). A cluster's nodes choose through the engine, which is
-// handed the same doors: TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares.
+// (selectAppWithStore). A cluster's nodes choose through the engine's store,
+// which is handed the same doors: TestTheSelectionStoreIsHandedWhatEachForwardedMachineDeclares.
 func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t *testing.T) {
 	h := newAppHop(t)
 	desktop := laptopRow()
@@ -887,7 +893,7 @@ func (s *selectingStore) SelectAppForCall(_ context.Context, req memqlengine.App
 // nothing by it, so this is about the hand-over and not about the engine's
 // choice. The destination is not read on the way: a call in MemQL OS is handed
 // the same doors.
-func TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares(t *testing.T) {
+func TestTheSelectionStoreIsHandedWhatEachForwardedMachineDeclares(t *testing.T) {
 	for _, destination := range []string{"site:canvas:production", ""} {
 		t.Run("a call acting in "+destinationName(destination), func(t *testing.T) {
 			h := newAppHop(t)

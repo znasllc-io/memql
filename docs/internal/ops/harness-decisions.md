@@ -431,7 +431,7 @@ the session's credential is under *What is kept where*.
   `TestTheRoutingRowReaderKeepsInferenceOnly`.
   `TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`
   covers the embedded store's order.
-  `TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares` shows that
+  `TestTheSelectionStoreIsHandedWhatEachForwardedMachineDeclares` shows that
   a forwarding node hands the store that chooses what each machine's row
   declares, with another replica's machines offered for forwarding.
   `TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop`
@@ -467,18 +467,21 @@ the session's credential is under *What is kept where*.
   a step) is written under the context the call arrived on and is the
   deployable's (`TestAnAppSessionsRecordingIsKeptWhereItsCallActs`; the
   session runner opens the recording, records its actions and closes it
-  under that context, `TestASessionsRecordingIsWrittenUnderTheCallersActor`). The
-  session's own row (`v1:worker:appSession`, which keeps the prompt and the
-  structured answer), its transcript (a Library file, when one is stored) and
-  the router's decision record are kinds with no destination: see the
-  by-products decision under known limitations. The credential is still
-  minted and sent to the machine with every session. On a turn run without
-  tools Cockpit asks the tools endpoint for nothing, so the app is given no
-  MemQL tool that carries it. Cockpit uses it itself to store in the person's
-  Library the session's transcript and any file the app left in the
-  session's workspace, and a list of them when one was stored or left out,
-  or when a store failed (`cockpit/internal/worker/appsession`). Those files
-  have no destination either. For such a turn Cockpit starts Claude Code
+  under that context, `TestASessionsRecordingIsWrittenUnderTheCallersActor`).
+  Other things the session leaves are not. These kinds are known to have no
+  destination: the session's own row (`v1:worker:appSession`, which keeps the
+  prompt and the structured answer), what Cockpit stores in the Library for
+  it, and the router's decision record (see the by-products decision under
+  known limitations). The credential is still minted and sent to the machine
+  with every session. On a turn run without tools Cockpit asks the tools
+  endpoint for nothing, so the app is given no MemQL tool that carries it.
+  Cockpit uses it itself to store in the person's Library the session's
+  transcript; the files the session created or changed in its workspace that
+  Cockpit counts as output (not those under directories it excludes, such as
+  `node_modules`, nor its own scaffolding), within its size and count limits;
+  and, when it stored such a file, left one out or failed a store, an
+  outputs manifest (`app-session-<id>-outputs.json`) that lists them
+  (`cockpit/internal/worker/appsession`). For such a turn Cockpit starts Claude Code
   with an empty tool list, the Codex app-server with its shell, patch,
   multi-agent and web-search features off, and Kimi Code under a profile
   that lists no tools (`cockpit/internal/worker/harness`). That was read in
@@ -648,10 +651,12 @@ matters:
   destination. Stamp them as children of a run, or record that they are
   shared. A deployable's tool-free model call answered by an app is one
   source of them: the app session row keeps that call's prompt and structured
-  answer, and the session's transcript, when one is stored, is a Library
-  file, as is any file the app left in the session's workspace. The person
-  reads them from every destination, MemQL OS included, and so does a
-  cluster owner, as for any session.
+  answer, and Cockpit stores Library files for the session: its transcript,
+  the workspace files it counts as output, within its limits, and an outputs
+  manifest (`app-session-<id>-outputs.json`) when it stored such a file,
+  left one out or failed a store. The person reads them from every
+  destination, MemQL OS included, and so does a cluster owner, as for any
+  session.
 - **Vector search ranks before the destination is applied**
   (`integrations/harnessrecall`, the similarity operator, the training
   corpus). No content crosses, but another destination's rows can fill the
