@@ -1044,6 +1044,9 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 		// opener as a booked call that is due.
 		host: ask.asHost, locked: true, class: callrules.ClassScheduledDue,
 		guestDigest: guestDigest, hostDigest: hostDigest, scheduledCallID: current.ID, title: current.Title,
+		// Its room's capacity hold replaces the booking's (capacity_open.go): a booked call
+		// is never refused for capacity, and the booking's hold goes once the room is written.
+		booking: current,
 	}, out, markStarted, now)
 	return opening{result: result, out: out, seat: seat}, err
 }

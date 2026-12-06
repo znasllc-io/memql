@@ -200,6 +200,9 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 	if available < reserve {
 		return roomFunding{}, callrules.KeyAllowance{}, fundingConflict("insufficient_balance")
 	}
+	// The call's length from its opening. A call whose opener waits for capacity has this
+	// deadline set again from its admission (capacity_open.go capacityTurn), and nothing
+	// counts down to it while it waits (roomRow.deadlineWaits).
 	deadline := now.Add(time.Duration(c.DurationMinutes) * time.Minute)
 	return roomFunding{FundingMode: usageMeteredMode, FundingDeadline: deadline, FundingMaxPeople: c.ParticipantLimit, UsageConfig: encodeUsageConfig(c), UsageReservedCents: reserve, UsageMeter: "[]"}, callrules.KeyAllowance{AvailableUntil: deadline}, nil
 }

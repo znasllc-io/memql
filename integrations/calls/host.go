@@ -920,7 +920,7 @@ func (v roomView) stillWaiting(seat seatRow, now time.Time) bool {
 			continue
 		}
 		placed = true
-		if len(callrules.ExpiredEntries([]callrules.QueueEntry{entry.rule()}, now, v.policy.QueueEntryTTL)) == 0 {
+		if len(callrules.ExpiredEntries([]callrules.QueueEntry{entry.rule()}, now, queueEntryLifetime(v.room, v.policy.QueueEntryTTL))) == 0 {
 			return true
 		}
 	}
@@ -1049,7 +1049,19 @@ func (s *Service) endRows(ctx context.Context, v roomView, reason string, now ti
 	// end was written, so a publish that finds the room ended counts the final speech grace
 	// from that moment rather than from a cutoff recorded as endedAt (final engine review M1).
 	s.stampProcessingEnd(ctx, v.room, written)
-	return s.store.updateRoom(ctx, owner, siteAccount, v.room, fields, memql.VersionTimeAfter(v.room.Version, now))
+	if err := s.store.updateRoom(ctx, owner, siteAccount, v.room, fields, memql.VersionTimeAfter(v.room.Version, now)); err != nil {
+		return err
+	}
+	// THE CALL'S CAPACITY HOLD GOES AFTER THE ROOM ROW SAYS IT ENDED (capacity_open.go's
+	// write order: a hold before its row, its removal after), so the ledger never shows a
+	// running call as free. Best effort: the end is written, and a hold left behind only
+	// over-counts, until its window ends or the hold repair finds no open room for it
+	// (plan task E8, repairHolds: not built yet, so until then the window's end).
+	if err := s.store.deleteHold(ctx, roomHoldID(v.room.ID)); err != nil {
+		s.logger.Warn("calls: an ended call's capacity hold was not released; it counts until its window ends",
+			"room", v.room.ID, "err", err)
+	}
+	return nil
 }
 
 // hostLeftVerdict is what the host-left countdown says of a call now (hostLeft): what to
@@ -1179,7 +1191,7 @@ func (v roomView) abandonedHostAt() time.Time {
 			if seen.IsZero() {
 				seen = entry.EnqueuedAt
 			}
-			if expiry := seen.Add(v.policy.QueueEntryTTL); expiry.After(since) {
+			if expiry := seen.Add(queueEntryLifetime(v.room, v.policy.QueueEntryTTL)); expiry.After(since) {
 				since = expiry
 			}
 		}

@@ -220,7 +220,10 @@ type JoinResult struct {
 	Host, JoinMuted             bool
 	ExpiresIn, RetryAfter       time.Duration
 	Position                    int
-	// Resource names the dimension that was short on a capacity refusal.
+	// Resource names the capacity dimension (seats, calls or talk_load) a call's opener
+	// waits for, on the queue answer whose reason is "capacity" while the call waits for
+	// the capacity ledger (integrations/calls capacity_open.go). A capacity refusal
+	// carries its dimension on the Refusal instead.
 	Resource string
 }
 

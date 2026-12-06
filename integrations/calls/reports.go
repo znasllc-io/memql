@@ -142,9 +142,10 @@ func (s *Service) report(ctx context.Context, site callrules.SiteRef, token, act
 		if seat == nil || room == nil || !room.open() || room.SiteID != site.SiteID || room.ID != q.RoomID || seat.Identity != q.Identity || !seat.occupying() {
 			return none, accountRefusal("report_admission_required")
 		}
-		// Every call is bounded to <=24h; its admission cannot survive the earliest
+		// Every call is bounded to <=24h from its start (roomRow.callStart: its capacity
+		// admission when it waited for one); its admission cannot survive the earliest
 		// one-day case expiry, so a physically purged nonce cannot recreate a case.
-		if s.now().Before(room.OpenedAt) || s.now().Sub(room.OpenedAt) >= 24*time.Hour {
+		if start := room.callStart(); s.now().Before(start) || s.now().Sub(start) >= 24*time.Hour {
 			return none, accountRefusal("report_admission_required")
 		}
 		var target *seatRow

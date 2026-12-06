@@ -194,7 +194,7 @@ func publishSlotPage(t *testing.T, cw *callWorld, k accountTestKey) string {
 
 func newSlotWorld(t *testing.T, name string) *slotWorld {
 	t.Helper()
-	cw, k, c := commerceFixture(t, name)
+	cw, k, c := ledgerCommerceFixture(t, name, 120)
 	if cw == nil {
 		return nil
 	}

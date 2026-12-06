@@ -232,8 +232,80 @@ var confirmed = callrules.Confirmation{Adult: true, NoMinors: true, Terms: "2026
 var tokenShape = regexp.MustCompile(`^[a-z2-7]{32}$`)
 
 // newCallWorld is a world whose ONLY active media server is the bootstrap one, with
-// the given seats, so placement and capacity are the test's to decide.
+// the given seats, so placement and the media server's line are the test's to decide.
+//
+// THE CAPACITY LEDGER STAYS OUT OF THE WAY. Every opening asks the installation's
+// capacity ledger (capacity_open.go), which counts the seats of every media server not
+// removed, so a world of a few seats would make most calls wait for capacity the test
+// is not about. Every call world therefore carries a DRAINING headroom server
+// (addHeadroom): the ledger counts its seats and placement never puts a room on it.
+// A test about the ledger itself builds its world with newLedgerWorld instead.
 func newCallWorld(t *testing.T, name string, seats int) *callWorld {
+	t.Helper()
+	cw := buildCallWorld(t, name, seats)
+	if cw == nil {
+		return nil
+	}
+	cw.addHeadroom()
+	return cw
+}
+
+// newLedgerWorld is a call world whose capacity is exactly its bootstrap server's seats:
+// no headroom server, and no hold or headroom another test left behind (ownTheLedger).
+// The ledger is one installation-wide pool, so a ledger test owns the whole of it.
+func newLedgerWorld(t *testing.T, name string, seats int) *callWorld {
+	t.Helper()
+	cw := buildCallWorld(t, name, seats)
+	if cw == nil {
+		return nil
+	}
+	cw.ownTheLedger()
+	return cw
+}
+
+// headroomSeats is the seats of a call world's draining headroom server.
+const headroomSeats = 100000
+
+// addHeadroom records a DRAINING media server with headroomSeats seats and a sealed
+// credential (a reconcile pass walks every server not removed and asks for each one's).
+// Draining takes it out of placement, so every room still opens on the bootstrap server.
+func (cw *callWorld) addHeadroom() {
+	cw.t.Helper()
+	ctx := context.Background()
+	serverID := "cl-headroom-" + cw.suffix
+	secretName := "calls.media." + serverID
+	cw.servers = append(cw.servers, serverID)
+	sealed, err := MediaCredential{Key: "APIheadroomkey", Secret: testAPISecret}.seal()
+	require.NoError(cw.t, err)
+	require.NoError(cw.t, cw.calls.store.sealSecret(ctx, secretName, sealed, "a call world's headroom server"))
+	cluster, err := asCluster(ctx)
+	require.NoError(cw.t, err)
+	cw.mutate(cluster, "createCallsMediaServer", map[string]any{
+		"mediaServerId": serverID, "provider": "docker-local", "apiUrl": "http://headroom.media.example.test:7880",
+		"publicUrl": "wss://headroom.media.example.test", "seats": headroomSeats, "credentialSecret": secretName,
+		"state": "draining", "versionTime": versionStamp(time.Now()),
+	})
+}
+
+// ownTheLedger clears what an earlier test may have left in the installation-wide pool:
+// every hold, and every headroom server a crashed test did not sweep. The bootstrap
+// server is then the only one counted.
+func (cw *callWorld) ownTheLedger() {
+	cw.t.Helper()
+	ctx := context.Background()
+	_, err := cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", mediaServerConcept).
+		Where("id LIKE ?", mediaServerConcept+":cl-headroom-%").Exec(ctx)
+	require.NoError(cw.t, err)
+	_, err = cw.db.ExecContext(ctx, `DELETE FROM calls_capacity_holds`)
+	require.NoError(cw.t, err)
+	servers, err := cw.calls.store.MediaServersNotRemoved(memql.ContextWithFreshRead(ctx))
+	require.NoError(cw.t, err)
+	require.Len(cw.t, servers, 1, "a media server another test left would add to this test's capacity: %+v", servers)
+}
+
+// buildCallWorld is the world both constructors share: the bootstrap server with the
+// given seats and the calls service over it.
+func buildCallWorld(t *testing.T, name string, seats int) *callWorld {
 	t.Helper()
 	w := newWorld(t, name)
 	if w == nil {

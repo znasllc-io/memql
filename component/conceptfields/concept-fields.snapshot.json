@@ -1484,6 +1484,8 @@
       "file": "calls/concepts.memql",
       "fields": [
         "accountId",
+        "capacityAdmittedAt",
+        "capacityWaiting",
         "deployable",
         "endReason",
         "endedAt",

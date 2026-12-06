@@ -127,7 +127,7 @@ func (s *Service) stopTranscription(ctx context.Context, h acting) error {
 		// A transcribed call whose first admission did not get to write the state (its
 		// reader write failed) is stopped all the same: the state is written stopped, and
 		// later admissions record their readers into it.
-		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: room.OpenedAt}
+		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: room.callStart()}
 	}
 	switch t.Status {
 	case "closed":
@@ -139,6 +139,16 @@ func (s *Service) stopTranscription(ctx context.Context, h acting) error {
 		if err := s.store.saveTranscriptState(fresh, owner, siteAccount, t, now); err != nil {
 			return err
 		}
+	}
+	// THE CALL'S TALK LOAD IS FREED ONCE ITS TRANSCRIPT IS STOPPED (capacity_open.go): the
+	// stopped state is written above and a stop is never undone, so the ledger gives the
+	// call's transcription room to other calls. After the state, for the write order a
+	// hold's removal keeps. Best effort and outside commerceGlobalGate: lowering a hold can
+	// only make a decision that raced it count too much, never take what a call holds, and a
+	// failure leaves the hold counting too much until the call ends and its hold goes.
+	if err := s.store.setHoldTalkLoad(fresh, roomHoldID(room.ID), 0); err != nil {
+		s.logger.Warn("calls: a stopped transcript's talk load was not released from its call's capacity hold",
+			"room", room.ID, "err", err)
 	}
 	// THE STATE FIRST, THEN THE LEASE. The stopped state is what every publish and renewal
 	// reads (seatSpeechAllowed, seatAuthorities), so from this write on no transcript is
@@ -264,7 +274,7 @@ func uncoveredSpeech(room roomRow, seats []seatRow, authority map[string]seatAut
 	}
 	from := coveredUntil
 	if from.IsZero() {
-		from = room.OpenedAt
+		from = room.callStart()
 	}
 	if from.IsZero() || now.Sub(from) <= callrules.TranscriptPauseThreshold {
 		return nil

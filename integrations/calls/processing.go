@@ -225,7 +225,9 @@ func processingWithdrawn(old []processingTrack, authority map[string]seatAuthori
 func processingRoomEligible(r roomRow, p callrules.Policy, now time.Time) bool {
 	// A PRIVATE CALL IS NEVER PROCESSED (private_visit.go's file note): it is never leased
 	// to the worker, so no sampler is ever let into it or exempted from reconciliation.
-	if !p.ProcessingEnabled || !r.open() || familyRoom(r) || r.private() || !r.bounded() || fundingRoomAllowed(r, now) != nil {
+	// Neither is a call whose opener waits for capacity (capacity_open.go): nobody is in it,
+	// and its talk load is held only once it is admitted.
+	if !p.ProcessingEnabled || !r.open() || familyRoom(r) || r.private() || !r.bounded() || r.CapacityWaiting || fundingRoomAllowed(r, now) != nil {
 		return false
 	}
 	c, e := decodeUsageConfig(r.UsageConfig)
@@ -350,7 +352,7 @@ func (s *Service) processingStatus(ctx context.Context, r roomRow, seat seatRow)
 	// journal before a worker's first lease). Only here is the asking seat's own authority
 	// needed, so only here is it worked out.
 	if out.Eligible && !out.Active && out.Reason == "" {
-		since, journal := r.OpenedAt, j
+		since, journal := r.callStart(), j
 		if j != nil {
 			since = j.Version
 		} else {

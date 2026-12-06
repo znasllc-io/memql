@@ -17,7 +17,8 @@ import (
 // # Why configuration and not a measurement
 //
 // The capacity ledger (capacity_store.go) refuses a booking whose near-term window
-// would hold more than the installation carries, so the limit must be a number an
+// would hold more than the installation carries, and an instant start waits in line or is
+// offered other times against it (capacity_open.go), so the limit must be a number an
 // operator stands behind, not a reading that moves under a booking already promised.
 // Three values make it, each from the place that already owns it:
 //
@@ -29,10 +30,11 @@ import (
 //     there (no call could be hosted). Only the ledger counts a draining server: placing
 //     a live room still goes to active servers alone (service.go), unchanged.
 //   - calls and a lower seat ceiling: only when commerce is on, the admission envelope's
-//     MaxOpenCalls and MaxParticipants (commerce_admission.go enforces the same two
-//     numbers on a paid call), so a booking is never accepted that admission would
-//     refuse. Commerce off means no envelope: seats stand alone and calls are 0, which
-//     the rules read as no limit on calls (callrules.Capacity).
+//     MaxOpenCalls and MaxParticipants. The ledger is the only place they are enforced:
+//     commerceCapacity decides money alone (commerce_admission.go), so a call over them
+//     waits for its time or is offered another instead of being refused call_capacity.
+//     Commerce off means no envelope: seats stand alone and calls are 0, which the rules
+//     read as no limit on calls (callrules.Capacity).
 //   - talk load: MEMQL_CALLS_TRANSCRIPTION_TALKERS, how many talkers the speech worker
 //     can transcribe at once, in hundredths (EnvTranscriptionTalkers).
 //
@@ -43,7 +45,9 @@ import (
 // meaning "unlimited".
 //
 // Tests: capacity_test.go (parsing, the lower-of rule). capacityOn itself is the thin
-// join of the store read to capacityFrom and is exercised with the ledger tests (E7).
+// join of the store read to capacityFrom and is exercised with the ledger tests
+// (capacity_booking_db_test.go, capacity_open_db_test.go: TestOpenCallLimitIsTheLedgers
+// holds MaxOpenCalls to the ledger).
 
 // EnvTranscriptionTalkers is the speech worker's capacity: decimal talkers it can
 // transcribe at once. Unset means none, so no transcribed call fits a ledger booking.
@@ -110,8 +114,8 @@ func capacityFrom(seats, talkLoad int, commerce CommerceConfig) callrules.Capaci
 // (commerceConfig: the sandbox destination runs mock, the production destination
 // live, any other site has commerce off), while the media seats and the ledger's holds
 // are one installation-wide pool. A decision for a site applies that site's envelope
-// to the whole pool, which is what commerceCapacity does with open rooms: it counts
-// every open room and applies the limits only when the deciding site's commerce is on.
+// to the whole pool: every hold counts, and the envelope's limits apply only when the
+// deciding site's commerce is on.
 //
 // NO DECISION ON AN INVALID ENVELOPE. When the site's commerce is on and its envelope
 // refuses admission (an envelope that does not parse, the production destination without

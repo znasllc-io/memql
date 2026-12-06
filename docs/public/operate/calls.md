@@ -189,7 +189,9 @@ its media server, in this order:
    or unlocks the call.
 6. A media server carries the seats `MEMQL_CALLS_MEDIA_SEATS` gives it, across every call
    on it. With none free, a join takes a place in the server's line (`queue`, reason
-   `capacity`). The line drains by class -- people joining a call already running, then
+   `capacity`). A call whose opener still waits for the capacity ledger lets nobody in
+   ([Opening a call holds capacity](#opening-a-call-holds-capacity)): every join waits
+   with the opener, in the same line. The line drains by class -- people joining a call already running, then
    booked calls that are due, then new calls -- and by arrival within a class. A waiter
    polls (`GET /queue`) every `queuePoll` (3 seconds), keeps its place for
    `queueEntryTtl` (10 minutes) after its last poll, and is let in on its own poll, the
@@ -220,6 +222,109 @@ MemQL opens the call's media room again, with the call's limits (`maxPeople` +
 `maxAgents` + 1 connections), before it hands out each pass, and everybody who reconnects
 after a restart gets a room that exists. A media server that cannot open the room hands
 out no pass, and the seat keeps its place for the next ask.
+
+### Opening a call holds capacity
+
+Opening a call takes its share of the capacity ledger (`calls_capacity_holds`, the ledger
+[bookings hold](#booking-holds-capacity)) before its room is written, under the cluster-wide
+admission gate every booking decision holds, so two replicas never both take the last of
+it. **The ledger is the one limit on how many calls are open and how many seats they
+take**: the seats of every media server not removed, the speech worker's talk load
+(`MEMQL_CALLS_TRANSCRIPTION_TALKERS`) and, on a deployable whose commerce is on, the
+admission envelope's `MAX_OPEN_CALLS` and `MAX_PARTICIPANTS`
+([Admission configuration](#admission-configuration)). Commerce admission decides money
+only: the call budget and the business reserve. A deployable's limits are read for each
+decision; an envelope that is invalid or stale refuses the decision with its own reason
+and is never read as "no limit".
+
+**What a call holds**, from its opening for its length:
+
+- a configured call: its configuration's seats, one call and, when transcribed, its talk
+  load, for its configured minutes;
+- a call with no configuration: the deployable's room (`maxPeople` plus `maxAgents`
+  seats) and one call, for its booking's length when it is a booked call, 180 minutes for a
+  usage preview, and otherwise a day. Such a call has no end of its own; keeping its hold
+  ahead of it while the room is open is the hold repair's, which is not built yet, so for
+  now a call open longer than a day stops counting once its first day ends;
+- a private room's visit: its configuration's seats (its `ParticipantLimit`) and one call.
+
+The hold goes after the room row says the call ended; a removal that fails is logged.
+Stopping a call's transcript sets its talk load to 0 for the rest of the call. Both are
+best effort for the same reason: a hold left behind over-counts, until its window ends
+for now (the hold repair that is to remove it sooner is not built yet), and never lets
+more in than the ledger carries.
+
+**A booked call always opens.** Its booking has held its time since it was made, so what
+filled the pool since (a server's seats lowered, another booked call opened late) is no
+reason to refuse the call its booking promised. Its room's hold replaces the booking's:
+written before the room, the booking's removed after. A call opened late still runs its
+whole length from its opening, so its hold can reach past the booked end; when that part
+does not fit beside the other holds, the hold is written anyway and marked `overrun`, and
+an `overrun` capacity event is counted for the dimension that was short. A booked call is
+still refused for money or admission, by the checks before this one.
+
+**An instant start gets one of four answers:**
+
+1. **Larger than the whole installation** (it would not fit with nothing else running):
+   `409` `capacity_full` with `resource`. No wait would let it in, so it is not queued.
+   When talk load alone is short and the call is transcribed, the one alternative is the
+   same call now without transcription.
+2. **It fits** for its whole length beside the holds and the claims of the openers
+   waiting ahead of it: its hold is written before its room, and it starts as before.
+3. **It fits now, but only for a shorter call** (10 minutes or a multiple of 15):
+   `409` `capacity_reserved` with `resource`, `fitsNowMinutes`, up to three
+   `alternatives` (the next 15-minute steps at which the whole call can be booked, its
+   hold opening ten minutes early) and `retryAfterMs`. Nothing is opened or held. A
+   private visit and an agent's camera watch cannot be booked and take their length from
+   the saved room, so they are offered the next times the whole visit fits if it is started
+   then, and never a shorter configuration.
+4. **Nothing is free for even 10 minutes**: the room opens with no hold, marked
+   `capacityWaiting`, and its opener waits in the capacity line (`queue`, reason
+   `capacity`, `resource` naming what is short, `position` and `retryAfterMs`). A
+   `start_waited` capacity event is counted once, at the opening, never on a poll. An
+   agent's camera watch is the exception: nobody would wait for it, so it is refused
+   `409` `capacity_full` with `retryAfterMs`, and it opens nothing and sets nothing aside
+   (the agent's delegated operation stays reserved for a retry of the same operation).
+
+A plain start answers the wait in its own reply. A configured start and a private visit
+answer through the opener's poll that follows, with the same fields. An owner entering a
+visit waits like any opener.
+
+**The capacity line.** The openers waiting for capacity on a media server stand in that
+server's queue order. A waiting opener is let in on its own poll (`GET /queue`, or a join
+again on its own seat) when it is first among the waiters whose whole window fits: every
+opener ahead whose whole window fits now claims it, and the poller's must fit beside the
+holds and those claims. An opener too big for what is free therefore does not block a
+smaller one behind it, nobody behind takes what an opener ahead gets on its next poll, and
+a new start stands behind the whole line. Only the opener's own seat takes the turn.
+Everyone else who comes to a waiting call (a guest by link, a guest by a private room's
+code, an approved agent) waits with it, answered `queue`, reason `capacity` and no
+`resource`, and comes in by their own poll once the opener is admitted. A host who comes
+back to the call on another session waits with them.
+
+The admission writes the hold, from now for the call's length, and then the room
+(`capacityWaiting` false, `capacityAdmittedAt` set), so a crash between the two leaves a
+hold that the opener's next poll writes again, and that counts until its window ends if no
+poll comes, never an admitted call with no hold. **A call's time starts at its
+admission**: a waiting call's funding deadline does not run, and is set to the admission
+plus the call's length when it is admitted; every other limit counted from a call's start
+(messages, questions, reports, processing, the transcript's span) counts from the
+admission. A waiting call is never processed.
+
+**When to ask again.** Every capacity answer to a start carries `retryAfterMs`, except
+the refusal of a call larger than the whole installation, which no wait changes. For a
+wait, it is the time until the opener's whole window first fits beside what is held, an
+exact time because the load falls only when a hold ends, at least 30 seconds and
+otherwise at most half the deployable's `queueEntryTtl`, so an opener who asks when told
+keeps its place.
+Every queue entry of a waiting call lives at least 60 seconds whatever `queueEntryTtl`
+says, so the shortest answer still keeps it. For a refusal, it is the time until the whole
+call first fits over the 14 days alternatives are searched in (14 days when nothing fits
+there), at least 30 seconds.
+
+The room row records the wait in `capacityWaiting` and `capacityAdmittedAt`. Regression
+tests: `integrations/calls/capacity_open_db_test.go`, whose note lists them, among them
+`TestOpenCallLimitIsTheLedgers`.
 
 ### Hosts
 
@@ -459,6 +564,8 @@ generation's hold (`scheduledCall.capacityGeneration`) before the row, never cou
 old hold against itself, and removes the old generation after the row; a cancel removes the
 hold after the row says cancelled, and a retried cancel removes one left behind. A hold that
 outlives its booking over-counts until the reconcile pass removes it and never under-counts.
+When the booked call opens, its room's hold replaces the booking's and the call is never
+refused for capacity ([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 
 The seats a booking is held to are those of every media server that is not removed, active
 or draining: a drain for a resize is temporary and does not make the next 14 days
@@ -468,10 +575,13 @@ are refused there. Placing a live room still uses active servers only.
 A booking that does not fit answers `409 conflict` with reason `capacity_full` and three
 more fields: `resource` (`seats`, `calls` or `talk_load`), `alternatives` (up to three
 `{startsAt, minutes, transcription}`, the next 15-minute steps that fit for up to 14 days,
-within the schedule horizon), and, on instant starts only, `fitsNowMinutes`. When talk load
+within the schedule horizon), and, on an instant start refused `capacity_reserved`,
+`fitsNowMinutes`. When talk load
 is the only short resource and the call is transcribed, the first alternative is the same
 time with `transcription: false`. A refusal that carries a retry wait sends it as
-`retryAfterMs` and `Retry-After`; a booking refusal normally carries none. Each refusal is
+`retryAfterMs` and `Retry-After`; a booking refusal normally carries none, and a
+capacity answer to a start carries one unless the call is larger than the whole
+installation. Each refusal is
 counted as a `booking_refused` capacity event. Not verified here: the agent (UTCP) route's
 copy of these fields.
 
@@ -1014,7 +1124,7 @@ history role nor a browser-supplied account id is authorization.
 | `MEMQL_CALLS_MEDIA_SEATS` | bff | how many participants the server carries at once |
 | `MEMQL_CALLS_MEDIA_API_KEY`, `MEMQL_CALLS_MEDIA_API_SECRET` | bff | the key pair rooms and passes are signed with; the secret 32 characters or more |
 | `MEMQL_CALLS_MEDIA_WEBHOOK_KEY`, `MEMQL_CALLS_MEDIA_WEBHOOK_SECRET` | bff | the key pair the server signs its webhooks with, the secret 32 characters or more. Use a key other than the API key: LiveKit holds one secret per key, so a server given the same key twice cannot keep both secrets, and `memql-media configure` refuses it (the bff does not check) |
-| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` | every node (the plug-in is on every node type) | how many talkers the speech worker can transcribe at once, a decimal with at most two places (`16.5`; unset is 0). With the media seats and, when commerce is on, the admission envelope's open calls and participants, it is the capacity a booking is held to; a bad value refuses the boot of any node that reads it |
+| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` | every node (the plug-in is on every node type) | how many talkers the speech worker can transcribe at once, a decimal with at most two places (`16.5`; unset is 0). With the media seats and, when commerce is on, the admission envelope's open calls and participants, it is the capacity every booking and every opening is held to, so unset refuses every transcribed call (`capacity_full`, `talk_load`); a bad value refuses the boot of any node that reads it |
 | `MEMQL_CALLS_MEDIA_HOST_SUFFIX` | edge | the DNS name every media server's host is at or under, which a calls page's policy admits |
 
 **All eight or none.** With none set the bff records no media server, and on a cluster
@@ -1686,6 +1796,24 @@ reaches it.
   of its four write-gate connections and the rest wait in the process, so a burst cannot
   take the connections the process's other features need, and a decision that waits more
   than six seconds answers `502` `failed`.
+- The capacity line of [waiting openers](#opening-a-call-holds-capacity) is kept per media
+  server while the ledger is one pool for the installation, so with more than one server
+  the openers waiting on different servers are not ordered against each other. The ledger
+  also decides before a media server's own line: an admitted call whose server is full
+  waits there with its time running.
+- Only a waiting call's opener, on the seat that opened it, takes the call's turn at the
+  ledger. A host who comes back on another session waits with the guests, and a call whose
+  opener's session is gone is left to its countdown. A waiting opener's poll that cannot
+  read the deployable's limits (its commerce envelope is stale or invalid) is refused with
+  the envelope's reason and its place is not refreshed, so a place outlived by a stale
+  envelope lapses.
+- `retryAfterMs` on a capacity answer assumes every call runs to its limit, so a call that
+  ends early lets a waiter in sooner, at that waiter's next poll. A waiting call's size is
+  worked out from its deployable's policy as it is when the call is admitted, not when it
+  opened.
+- Until the hold repair is built, a hold whose call ended without removing it, or whose
+  room was never written, counts until its window ends (a day for a call with no
+  configuration), and a call with no end of its own stops counting after its first day.
 - The capacity count reads a media server's open rooms and the rooms open on it within
   the last day (a room's superseded versions are deleted after a day). A key's own reads,
   its open rooms when it starts a call and its bookings when it books or moves one, still
@@ -2855,6 +2983,8 @@ except the first.
 | 400 | `invalid_quote` | a start with an ordinary quote, or another room's |
 | 409 | `quote_expired` | a start with a quote older than the room's last change, or an expired one |
 | 409 | `key_in_call` | a start while the Callkey already has a call open, a visit included |
+| 409 | `capacity_reserved` | a visit, or an agent's watch, that fits now only for a shorter call: `resource`, `fitsNowMinutes`, the next times the whole visit fits and `retryAfterMs`, never a shorter configuration ([Opening a call holds capacity](#opening-a-call-holds-capacity)) |
+| 409 | `capacity_full` | a visit larger than the installation; an agent's watch with nothing free now, with `retryAfterMs`, which opens nothing and sets nothing aside. An owner's visit with nothing free now waits instead (`queue`, reason `capacity`, `resource`) |
 | 409 | `room_closed` | a join by room when no visit of it is open |
 | 409 | `room_full` | a third owner seat |
 | 409 | `private_room_camera` | a save that names a source the library does not have; a start or a switch of a source the room does not name |
@@ -3013,6 +3143,10 @@ inert text and grants nothing.
 An exact room-approved agent can join a private visit while its human owner is present without
 a second door review. To open unattended it additionally needs `host`, `frames`, an approved
 camera, both site switches and sufficient call limits. Its start returns no guest or host link.
+It never waits for capacity: with nothing free now it is refused `capacity_full` with
+`retryAfterMs`, and with time free now but not for the whole visit `capacity_reserved`; either
+refusal comes after its delegated operation is reserved and opens nothing
+([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 Only that hosting watch keeps the room open after the owner leaves; all code guests are removed,
 and revocation or reconciliation ends the watch when its authority is gone.
 
@@ -3310,8 +3444,8 @@ operator controller can also supply `Service.SetCommerceConfig`.
 | `MAX_ACCOUNTS` | Passkey-bound durable account count ceiling, below the query's 1000-row guard. |
 | `MAX_PENDING_VERIFICATIONS` | Pending checks. Checkouts hold none. |
 | `MAX_VERIFICATION_ATTEMPTS` | Per-account maximum, 1–20. |
-| `MAX_OPEN_CALLS` | Simultaneously open room ceiling. |
-| `MAX_PARTICIPANTS` | Total configured participant capacity committed to open rooms. |
+| `MAX_OPEN_CALLS` | The capacity ledger's limit on calls at one moment: open calls and booked calls whose time overlaps count alike ([Opening a call holds capacity](#opening-a-call-holds-capacity)). |
+| `MAX_PARTICIPANTS` | The capacity ledger's seat limit, when it is below the media servers' seats. |
 
 Tester codes are deliberately outside this envelope: they are access codes
 managed in MemQL OS, and refreshing the envelope never touches them.
@@ -3320,7 +3454,9 @@ The server requires all values in mock and sandbox modes. Values are not a
 profit forecast or proof of hardware capacity. The global PostgreSQL gate spans
 accounts, provider reservations and room admission across replicas. Room creation
 rechecks the host check (no financial hold, not blocked, a funded account, the
-provider mode), current policy, remaining budget and physical media capacity. It
+provider mode), current policy and remaining budget, and asks the capacity ledger for
+the open calls, seats and talk load (`MAX_OPEN_CALLS` and `MAX_PARTICIPANTS` are its
+limits, never counted again here). It
 rechecks the completed age check only for the kinds the
 [table](#what-needs-the-age-check) lists: a call booked through a public page or
 arranged by an agent, an agent's own start or opening, resource sharing and a

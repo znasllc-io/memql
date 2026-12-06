@@ -14,9 +14,10 @@ type observationPublisher interface {
 	PublishObservation(context.Context, string, []byte, []string) error
 }
 
+// observationAvailable counts the call's day from its start (roomRow.callStart).
 func observationAvailable(r roomRow, now time.Time) bool {
 	c, e := decodeUsageConfig(r.UsageConfig)
-	return e == nil && c.Insights && !familyRoom(r) && r.open() && fundingRoomAllowed(r, now) == nil && now.Before(r.OpenedAt.Add(24*time.Hour))
+	return e == nil && c.Insights && !familyRoom(r) && r.open() && fundingRoomAllowed(r, now) == nil && now.Before(r.callStart().Add(24*time.Hour))
 }
 func observationSameAdmission(p observationParty, seat seatRow) bool {
 	return seat.occupying() && p.SeatID == seat.ID && p.Identity == seat.Identity && p.KeyID == seat.KeyID && p.CredentialID == seat.CredentialID && p.JoinedAt.Equal(seat.JoinedAt) && p.Kind == seat.Kind

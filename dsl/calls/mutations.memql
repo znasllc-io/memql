@@ -125,6 +125,7 @@ mutation room createCallsRoom {
     fundingDeadline datetime
     fundingMaxPeople int
     historyPending bool
+    capacityWaiting bool
     title  string @maxLength(2048)
     roomId  string!
     versionTime  datetime
@@ -145,7 +146,7 @@ mutation room createCallsRoom {
     joinWindowCount  int
   }
   insert {
-    accept { originalHostKind, messageProtocol, usageConfig, usageOperation, usageDigest, usageReservedCents, usageMeter, usageCostCents, fundingMode, fundingPassId, fundingStartedAt, fundingDeadline, fundingMaxPeople, historyPending, title, siteId, deployable, keyId, mediaServerId, mediaRoom, locked, hostSeatId, scheduledCallId, guestDigest, hostDigest, privateRoomId, openedAt, joinWindowStartedAt, joinWindowCount }
+    accept { originalHostKind, messageProtocol, usageConfig, usageOperation, usageDigest, usageReservedCents, usageMeter, usageCostCents, fundingMode, fundingPassId, fundingStartedAt, fundingDeadline, fundingMaxPeople, historyPending, capacityWaiting, title, siteId, deployable, keyId, mediaServerId, mediaRoom, locked, hostSeatId, scheduledCallId, guestDigest, hostDigest, privateRoomId, openedAt, joinWindowStartedAt, joinWindowCount }
     stamp {
       id: args.roomId
       ownerUserId: actor.userId
@@ -165,6 +166,8 @@ mutation room updateCallsRoom {
     fundingStartedAt datetime
     fundingDeadline datetime
     historyPending bool
+    capacityWaiting bool
+    capacityAdmittedAt datetime
     title  string @maxLength(2048)
     roomId  string!
     versionTime  datetime
@@ -182,7 +185,7 @@ mutation room updateCallsRoom {
     shareStartedAt  datetime
   }
   update {
-    accept { spotlightData, usageMeter, usageCostCents, fundingStartedAt, fundingDeadline, historyPending, title, mediaServerId, mediaRoom, status, locked, hostSeatId, hostLeftAt, endedAt, endReason, joinWindowStartedAt, joinWindowCount, shareSeatId, shareStartedAt }
+    accept { spotlightData, usageMeter, usageCostCents, fundingStartedAt, fundingDeadline, historyPending, capacityWaiting, capacityAdmittedAt, title, mediaServerId, mediaRoom, status, locked, hostSeatId, hostLeftAt, endedAt, endReason, joinWindowStartedAt, joinWindowCount, shareSeatId, shareStartedAt }
     stamp {
       id: args.roomId
       createdAt: args.versionTime ?? now

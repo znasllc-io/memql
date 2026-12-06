@@ -15,8 +15,11 @@ type applicationPublisher interface {
 	PublishApplicationMessage(context.Context, string, []byte, []string) error
 }
 
+// messageRoomReady counts the call's day from its start (roomRow.callStart), so a call
+// that waited for capacity keeps its messages for its whole length.
 func messageRoomReady(r roomRow, now time.Time) bool {
-	return r.MessageProtocol == callrules.MessageProtocol && r.open() && !r.OpenedAt.IsZero() && now.Before(r.OpenedAt.Add(24*time.Hour)) && fundingRoomAllowed(r, now) == nil
+	start := r.callStart()
+	return r.MessageProtocol == callrules.MessageProtocol && r.open() && !start.IsZero() && now.Before(start.Add(24*time.Hour)) && fundingRoomAllowed(r, now) == nil
 }
 func (s *Service) ensureMessageReceipt(ctx context.Context, room roomRow, seat seatRow) error {
 	if room.MessageProtocol != callrules.MessageProtocol {
@@ -33,7 +36,7 @@ func (s *Service) ensureMessageReceipt(ctx context.Context, room roomRow, seat s
 		if seat.MessageIdentity == seat.Identity {
 			return accountRefusal("messages_unavailable")
 		}
-		r = &messageReceipt{ID: messageReceiptID(room, seat), SiteID: room.SiteID, RoomID: room.ID, SeatID: seat.ID, Identity: seat.Identity, JoinedAt: seat.JoinedAt, ExpiresAt: room.OpenedAt.Add(25 * time.Hour), State: messageReceiptState{Status: "ready"}}
+		r = &messageReceipt{ID: messageReceiptID(room, seat), SiteID: room.SiteID, RoomID: room.ID, SeatID: seat.ID, Identity: seat.Identity, JoinedAt: seat.JoinedAt, ExpiresAt: room.callStart().Add(25 * time.Hour), State: messageReceiptState{Status: "ready"}}
 		if e = s.store.saveMessageReceipt(ctx, room.OwnerUserID, room.AccountID, r, s.now()); e != nil {
 			return e
 		}

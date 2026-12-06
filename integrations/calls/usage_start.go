@@ -126,9 +126,11 @@ func (s *Service) configuredStartAnswer(ctx context.Context, sess callrules.Sess
 }
 
 // A crash before the final room insert can leave the ordered session/seat/queue
-// writes. No media token has been issued and no hold exists. Before retrying the
-// same deterministic room id, retire those orphan seats so they cannot become
-// phantom occupants when the room is finally created. The payer+room+server
+// writes, and the room's capacity hold, which is written before them (capacity_open.go).
+// No media token has been issued. Before retrying the same deterministic room id, retire
+// those orphan seats so they cannot become phantom occupants when the room is finally
+// created. The hold needs nothing: the retry's ledger decision leaves the room's own hold
+// out (standingHolds) and writes it again, an upsert on the room. The payer+room+server
 // gates exclude a simultaneous winning insert.
 func (s *Service) retireUnopenedSeats(ctx context.Context, owner, siteAccount, roomID string) error {
 	seats, err := s.store.seatsForRoom(ctx, owner, siteAccount, roomID)

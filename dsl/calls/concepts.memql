@@ -138,7 +138,9 @@ concept room {
   usageCostCents int
   fundingPassId string @description("The v1:calls:simulatedWalletEntry activation whose simulated allowance pays for this room; fixed at creation.")
   fundingStartedAt datetime @description("First actual media admission for this funded room. Waiting without an admitted participant consumes no room time.")
-  fundingDeadline datetime @description("Server-enforced latest end: fixed at first admission for legacy passes or room creation for usage preview; never extended by top-up or handover.")
+  fundingDeadline datetime @description("Server-enforced latest end: fixed at first admission for legacy passes or room creation for usage preview; never extended by top-up or handover. A room that opened waiting for capacity (capacityWaiting) has it set again at that admission, to capacityAdmittedAt plus the call's length, so waiting does not spend the call's time.")
+  capacityWaiting bool @description("True while the call's opener waits for the capacity ledger: the room opened with no hold because nothing fitted now, and nobody is admitted to it until the opener's own poll finds its whole window fits and writes its hold (integrations/calls capacity_open.go). Absent on every other room.")
+  capacityAdmittedAt datetime @description("When a room that opened waiting for capacity was admitted and its hold written: the start every limit pinned to the call's opening counts from (roomRow.callStart). Absent on a room that never waited.")
   fundingMaxPeople int @description("Total participant ceiling including the host and invited AI callers, snapshotted from the simulated pass or bounded usage preview.")
   historyPending bool @description("Atomically marks source changes not yet durably projected into private history; only a version-fenced successful projection clears it.")
   siteId  string!  @description("The v1:platform:site (deployable) this row belongs to.")

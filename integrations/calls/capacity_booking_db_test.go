@@ -94,7 +94,7 @@ func startsOf(alts []callrules.Alternative) []time.Time {
 // the seats full until base+60, the booking at base+75 is the first whose hold (opening
 // at base+65) is clear.
 func TestNearTermBookingIntoAFullTimeIsRefusedWithAlternatives(t *testing.T) {
-	cw := newCallWorld(t, "capfull", worldSeats)
+	cw := newLedgerWorld(t, "capfull", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -135,7 +135,7 @@ func TestNearTermBookingIntoAFullTimeIsRefusedWithAlternatives(t *testing.T) {
 // TestFarAheadBookingIsAcceptedPastCapacity: the same full time 20 days out -- beyond the
 // near-term window -- is accepted, and its hold is written past capacity.
 func TestFarAheadBookingIsAcceptedPastCapacity(t *testing.T) {
-	cw := newCallWorld(t, "capfar", worldSeats)
+	cw := newLedgerWorld(t, "capfar", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -159,7 +159,7 @@ func TestFarAheadBookingIsAcceptedPastCapacity(t *testing.T) {
 // talk_load. (reserveBooking is asked directly: the configured paths that carry a talk load
 // are quoted, funded calls, which the existing configured-booking tests cover.)
 func TestTranscriptionFullOffersTheSameTimeWithout(t *testing.T) {
-	cw := newCallWorld(t, "captalk", worldSeats)
+	cw := newLedgerWorld(t, "captalk", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -189,7 +189,7 @@ func TestTranscriptionFullOffersTheSameTimeWithout(t *testing.T) {
 // old hold counted the move would need 60 seats and be refused. It is not: the booking
 // moves to the next generation, whose hold stands and whose predecessor is gone.
 func TestMoveDoesNotCollideWithItsOwnHold(t *testing.T) {
-	cw := newCallWorld(t, "capmoveself", worldSeats)
+	cw := newLedgerWorld(t, "capmoveself", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -217,7 +217,7 @@ func TestMoveDoesNotCollideWithItsOwnHold(t *testing.T) {
 // moved into a full near-term time is refused like a new booking there. Nothing moved: the
 // row keeps its time and generation, its old hold stands, and no new one was written.
 func TestMoveIntoAFullNearTermTimeIsRefused(t *testing.T) {
-	cw := newCallWorld(t, "capmovefull", worldSeats)
+	cw := newLedgerWorld(t, "capmovefull", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -247,7 +247,7 @@ func TestMoveIntoAFullNearTermTimeIsRefused(t *testing.T) {
 // TestCancelReleasesTheHold: cancelling removes the booking's hold after the row says
 // cancelled, and a retried cancel of a cancelled booking removes one that was left.
 func TestCancelReleasesTheHold(t *testing.T) {
-	cw := newCallWorld(t, "capcancel", worldSeats)
+	cw := newLedgerWorld(t, "capcancel", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -279,7 +279,7 @@ func TestCancelReleasesTheHold(t *testing.T) {
 // failed before its row is retried under the same id: the hold's id is deterministic, so
 // the retry writes the same row, never a second.
 func TestRetriedBookingWritesOneHold(t *testing.T) {
-	cw := newCallWorld(t, "capretry", worldSeats)
+	cw := newLedgerWorld(t, "capretry", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -314,7 +314,7 @@ func capacityReplica(t *testing.T, cw *callWorld) *Service {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })
 	return New(Deps{Engine: liveEngine{cw.eng}, GateDB: func() *sql.DB { return pool }, BunDB: func() *bun.DB { return cw.db },
-		ResolveSystemSecret: cw.eng.ResolveSystemSecret, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		TranscriptionTalkers: cw.svc.talkLoad, ResolveSystemSecret: cw.eng.ResolveSystemSecret, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now: cw.clock.Now, NewMediaBackend: cw.media.backend}).Service()
 }
 
@@ -323,7 +323,7 @@ func capacityReplica(t *testing.T, cw *callWorld) *Service {
 // runs under the cluster-wide admission gate and reads the other's hold, so exactly one
 // is accepted and the other is told the time is full.
 func TestTwoReplicasBookTheLastSeat(t *testing.T) {
-	cw := newCallWorld(t, "caprace", worldSeats)
+	cw := newLedgerWorld(t, "caprace", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -368,7 +368,7 @@ func TestTwoReplicasBookTheLastSeat(t *testing.T) {
 // and finish once it is released. A decision that skipped the gate would read the holds
 // while another replica was between its own read and its hold.
 func TestBookingMovingAndCancellingTakeTheAdmissionGate(t *testing.T) {
-	cw := newCallWorld(t, "capgate", worldSeats)
+	cw := newLedgerWorld(t, "capgate", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -413,7 +413,7 @@ func TestBookingMovingAndCancellingTakeTheAdmissionGate(t *testing.T) {
 // booking is accepted; once it is removed the installation has no media capacity and the
 // same booking is refused, naming seats, with no alternative (none would fit).
 func TestADrainingServerStillCountsForBookings(t *testing.T) {
-	cw := newCallWorld(t, "capdrain", worldSeats)
+	cw := newLedgerWorld(t, "capdrain", worldSeats)
 	if cw == nil {
 		return
 	}
@@ -448,7 +448,7 @@ func liveEnvelope(cw *callWorld) CommerceConfig {
 // lift the call limit while every opening is refused). A site whose commerce is off keeps
 // the media seats alone, whatever its envelope says (engine ledger Ruling 20).
 func TestCapacityOnRefusesToDecideOnAnInvalidEnvelope(t *testing.T) {
-	cw := newCallWorld(t, "capinvalid", worldSeats)
+	cw := newLedgerWorld(t, "capinvalid", worldSeats)
 	if cw == nil {
 		return
 	}

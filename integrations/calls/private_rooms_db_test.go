@@ -49,6 +49,19 @@ type privateWorld struct {
 func newPrivateWorld(t *testing.T, name string, on bool) *privateWorld {
 	t.Helper()
 	cw, k, c := commerceFixture(t, name)
+	return privateWorldOver(t, cw, k, c, on)
+}
+
+// newLedgerPrivateWorld is newPrivateWorld over a ledger world (newLedgerWorld): its
+// capacity is exactly the given seats, for a test about the capacity ledger.
+func newLedgerPrivateWorld(t *testing.T, name string, seats int) *privateWorld {
+	t.Helper()
+	cw, k, c := ledgerCommerceFixture(t, name, seats)
+	return privateWorldOver(t, cw, k, c, true)
+}
+
+func privateWorldOver(t *testing.T, cw *callWorld, k accountTestKey, c *CommerceConfig, on bool) *privateWorld {
+	t.Helper()
 	if cw == nil {
 		return nil
 	}

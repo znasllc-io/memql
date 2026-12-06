@@ -1321,6 +1321,10 @@ type callsJoinReply struct {
 	ExpiresInMs  int64  `json:"expiresInMs,omitempty"`
 	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
 	Position     int    `json:"position,omitempty"`
+	// Resource is the capacity dimension a call waits for (seats, calls or talk_load) when
+	// its opener waits in the line for the capacity ledger (reason "capacity",
+	// integrations/calls capacity_open.go). Absent on every other answer.
+	Resource string `json:"resource,omitempty"`
 }
 
 func joinReply(result calls.JoinResult) callsJoinReply {
@@ -1328,6 +1332,7 @@ func joinReply(result calls.JoinResult) callsJoinReply {
 		Outcome: string(result.Outcome), URL: result.URL, Pass: result.Pass, Identity: result.Identity,
 		Reason: result.Reason, Host: result.Host, JoinMuted: result.JoinMuted,
 		ExpiresInMs: callsMs(result.ExpiresIn), RetryAfterMs: callsMs(result.RetryAfter), Position: result.Position,
+		Resource: result.Resource,
 	}
 }
 

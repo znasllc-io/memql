@@ -84,6 +84,8 @@ shape room callsRoomFull {
   fundingDeadline
   fundingMaxPeople
   historyPending
+  capacityWaiting
+  capacityAdmittedAt
   row.id
   row.createdAt
   siteId

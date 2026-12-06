@@ -162,7 +162,7 @@ func (s *Service) recordTranscriptReader(ctx context.Context, room roomRow, seat
 		return err
 	}
 	if t == nil {
-		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: room.OpenedAt}
+		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: room.callStart()}
 	}
 	if t.Status == "closed" {
 		return nil

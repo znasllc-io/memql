@@ -365,6 +365,8 @@ func TestAShopperFormAnAccessCodeAndACallWorkOnASiteWhoseOwnerIsNotInTheAccount(
 			_, _ = rig.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", "v1:calls:mediaServer").Exec(ctx)
 			_, _ = rig.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", "v1:platform:globalSecret").
 				Where("payload->>'name' IN (?)", bun.In([]string{calls.SecretMediaBootstrap, calls.SecretMediaWebhook, calls.SecretKeyPepper})).Exec(ctx)
+			_, _ = rig.db.NewDelete().TableExpr("calls_capacity_holds").
+				Where("site_id IN (?)", bun.In([]string{c.site, "v1:platform:site:" + c.site})).Exec(ctx)
 		}
 		wipe()
 		t.Cleanup(wipe)
@@ -374,6 +376,9 @@ func TestAShopperFormAnAccessCodeAndACallWorkOnASiteWhoseOwnerIsNotInTheAccount(
 		integration := calls.New(calls.Deps{
 			Engine: callsEdgeEngine{rig.eng}, GateDB: func() *sql.DB { return gates },
 			ResolveSystemSecret: rig.eng.ResolveSystemSecret, Logger: slog.New(slog.DiscardHandler),
+			// The capacity ledger every opening is decided against (integrations/calls
+			// capacity_open.go): a start with no ledger database decides nothing.
+			BunDB: func() *bun.DB { return rig.db },
 			NewMediaBackend: func(calls.MediaServer, calls.MediaCredential) (calls.MediaBackend, error) {
 				return callsEdgeMedia{}, nil
 			},

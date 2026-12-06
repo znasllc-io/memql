@@ -465,7 +465,7 @@ func (s *Service) reconcileGatedObserved(ctx context.Context, server MediaServer
 			rows[entry.ID] = entry
 		}
 	}
-	expired := callrules.ExpiredEntries(waiting, now, v.policy.QueueEntryTTL)
+	expired := callrules.ExpiredEntries(waiting, now, queueEntryLifetime(v.room, v.policy.QueueEntryTTL))
 	for _, entryID := range expired {
 		entry := rows[entryID]
 		if err := s.store.updateQueueEntry(fresh, owner, siteAccount, entry, entryExpired, time.Time{}, memql.VersionTimeAfter(entry.Version, now)); err != nil {

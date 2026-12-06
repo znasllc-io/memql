@@ -91,7 +91,10 @@ func (w *callsHopWorld) seatStatuses(roomID string) map[string]string {
 // Every end succeeds, every join is admitted before the end or refused as ended, and no
 // call is left with anybody in it or waiting for it.
 func TestEndingACallOnOneReplicaShutsOutJoinsOnTheOther(t *testing.T) {
-	w := newCallsHopWorld(t, 50)
+	// Sixty seats: every opening reserves its call's whole room in the capacity ledger
+	// (integrations/calls capacity_open.go), ten seats under the default policy, so six
+	// calls need sixty. On fifty the sixth opener would wait for capacity.
+	w := newCallsHopWorld(t, 60)
 	if w == nil {
 		return
 	}

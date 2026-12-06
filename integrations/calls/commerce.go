@@ -155,7 +155,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			// above keep the rule that a check is paid only from the margin of the
 			// person's own payments.
 		}
-		if err = s.commerceCapacity(fresh, c, verificationCost, 0, req.AmountCents, 0); err != nil {
+		if err = s.commerceCapacity(fresh, c, verificationCost, 0, req.AmountCents); err != nil {
 			return callrules.AccountResult{}, err
 		}
 		if c.Mode.Hosted() {
@@ -257,7 +257,7 @@ func (s *Service) completeMockCommerce(ctx context.Context, c CommerceConfig, si
 			// An unfinished mock checkout held nothing, so its room is checked now:
 			// the credit's fulfillment share only. Credit never prices an age
 			// check; verification_begin judges that check's own capacity.
-			if err := s.commerceCapacity(ctx, c, 0, 0, o.AmountCents, 0); err != nil {
+			if err := s.commerceCapacity(ctx, c, 0, 0, o.AmountCents); err != nil {
 				return err
 			}
 		}

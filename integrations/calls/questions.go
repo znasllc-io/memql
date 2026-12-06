@@ -46,8 +46,11 @@ func questionRoomScope(a questionActor) bool {
 func questionModerate(a questionActor) bool {
 	return a.seat.Host && questionRoomScope(a) && (a.grant == nil || a.run.Hold != "human" && slices.Contains(a.grant.State.Request.Scopes, "skills_control") && slices.Contains(a.grant.State.Request.Scopes, "control") && questionPinned(a, a.run.DefinitionID, a.run.DefinitionVersion))
 }
+
+// questionExpiry is an hour after the call's day, counted from its start
+// (roomRow.callStart), or after its funding deadline when that is sooner.
 func questionExpiry(r roomRow) time.Time {
-	return minTime(r.OpenedAt.Add(25*time.Hour), r.FundingDeadline.Add(time.Hour))
+	return minTime(r.callStart().Add(25*time.Hour), r.FundingDeadline.Add(time.Hour))
 }
 
 // questionStamp is the time a transition is recorded at: now, or the newest time it

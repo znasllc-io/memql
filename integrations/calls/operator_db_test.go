@@ -123,10 +123,14 @@ func bootEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB, *Integration) {
 		// `builtin calls...` meets the capability gate and the shared organization
 		// gate on the way to them, as a person's call does.
 		s.in = New(Deps{
-			Engine:              liveEngine{eng},
-			GateDB:              func() *sql.DB { return gates },
-			ResolveSystemSecret: eng.ResolveSystemSecret,
-			Logger:              slog.New(slog.NewTextHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			Engine: liveEngine{eng},
+			GateDB: func() *sql.DB { return gates },
+			BunDB:  func() *bun.DB { return db },
+			// The capacity ledger's database and speech capacity, as every call world's
+			// service has them (capacity_open.go).
+			TranscriptionTalkers: 100000,
+			ResolveSystemSecret:  eng.ResolveSystemSecret,
+			Logger:               slog.New(slog.NewTextHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		})
 		if err := eng.RegisterIntegration(s.in); err != nil {
 			s.bootErr = fmt.Errorf("RegisterIntegration: %w", err)
@@ -152,10 +156,12 @@ func secondReplica(t *testing.T, eng *memql.MemQLEngine) *Integration {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = gates.Close() })
 	return New(Deps{
-		Engine:              liveEngine{eng},
-		GateDB:              func() *sql.DB { return gates },
-		ResolveSystemSecret: eng.ResolveSystemSecret,
-		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Engine:               liveEngine{eng},
+		GateDB:               func() *sql.DB { return gates },
+		BunDB:                func() *bun.DB { return sharedBoot.db },
+		TranscriptionTalkers: 100000,
+		ResolveSystemSecret:  eng.ResolveSystemSecret,
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 }
 

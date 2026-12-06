@@ -285,6 +285,26 @@ type roomRow struct {
 	// every other call. It is written when the room is created and by no update, and it
 	// is what every closure of a private call reads (private; private_visit.go).
 	PrivateRoomID string
+	// CapacityWaiting is true while the call's opener waits for the capacity ledger: the
+	// room opened with no hold because nothing fitted now, nobody is admitted to it, and
+	// its queue entries are held out of the media server's line (serverLoad.queue). It
+	// turns false, and CapacityAdmittedAt is written, on the poll that admits the opener
+	// and writes the hold (capacity_open.go). A room never written waiting has neither.
+	CapacityWaiting    bool
+	CapacityAdmittedAt time.Time
+}
+
+// callStart is when the call's own time began: its capacity admission for a room that
+// opened waiting for capacity, its opening otherwise. EVERY LIMIT PINNED TO A CALL'S
+// START COUNTS FROM HERE (funding, messages, observations, questions, reports, the
+// transcript's opening), so a call that waited for capacity still runs its whole length
+// (design 2026-11-30-calls-capacity.md, "Instant starts wait in line"). A room still
+// waiting answers its opening, and nothing that counts from it runs while it waits.
+func (r roomRow) callStart() time.Time {
+	if !r.CapacityAdmittedAt.IsZero() {
+		return r.CapacityAdmittedAt
+	}
+	return r.OpenedAt
 }
 
 // open is the concept's rule: an absent status reads as open.
@@ -298,32 +318,34 @@ func (r roomRow) private() bool { return r.PrivateRoomID != "" }
 
 func roomFromRow(r map[string]any) roomRow {
 	return roomRow{
-		OriginalHostKind: rowString(r, "originalHostKind"),
-		SpotlightData:    rowString(r, "spotlightData"),
-		MessageProtocol:  rowString(r, "messageProtocol"),
-		roomFunding:      fundingFromRow(r),
-		HistoryPending:   rowBool(r, "historyPending"),
-		ID:               memql.BareShortId(rowString(r, "id")),
-		SiteID:           memql.BareShortId(rowString(r, "siteId")),
-		OwnerUserID:      memql.BareShortId(rowString(r, "ownerUserId")),
-		AccountID:        memql.BareShortId(rowString(r, "accountId")),
-		KeyID:            memql.BareShortId(rowString(r, "keyId")),
-		MediaServerID:    memql.BareShortId(rowString(r, "mediaServerId")),
-		MediaRoom:        rowString(r, "mediaRoom"),
-		Status:           rowString(r, "status"),
-		HostSeatID:       memql.BareShortId(rowString(r, "hostSeatId")),
-		ScheduledCallID:  memql.BareShortId(rowString(r, "scheduledCallId")),
-		EndReason:        rowString(r, "endReason"),
-		Title:            rowString(r, "title"),
-		ShareSeatID:      memql.BareShortId(rowString(r, "shareSeatId")),
-		PrivateRoomID:    memql.BareShortId(rowString(r, "privateRoomId")),
-		Locked:           rowBool(r, "locked"),
-		OpenedAt:         rowTime(r, "openedAt"),
-		HostLeftAt:       rowTime(r, "hostLeftAt"),
-		EndedAt:          rowTime(r, "endedAt"),
-		ShareStartedAt:   rowTime(r, "shareStartedAt"),
-		Window:           callrules.JoinWindow{StartedAt: rowTime(r, "joinWindowStartedAt"), Count: rowInt(r, "joinWindowCount")},
-		Version:          rowTime(r, "createdAt"),
+		OriginalHostKind:   rowString(r, "originalHostKind"),
+		SpotlightData:      rowString(r, "spotlightData"),
+		MessageProtocol:    rowString(r, "messageProtocol"),
+		roomFunding:        fundingFromRow(r),
+		HistoryPending:     rowBool(r, "historyPending"),
+		ID:                 memql.BareShortId(rowString(r, "id")),
+		SiteID:             memql.BareShortId(rowString(r, "siteId")),
+		OwnerUserID:        memql.BareShortId(rowString(r, "ownerUserId")),
+		AccountID:          memql.BareShortId(rowString(r, "accountId")),
+		KeyID:              memql.BareShortId(rowString(r, "keyId")),
+		MediaServerID:      memql.BareShortId(rowString(r, "mediaServerId")),
+		MediaRoom:          rowString(r, "mediaRoom"),
+		Status:             rowString(r, "status"),
+		HostSeatID:         memql.BareShortId(rowString(r, "hostSeatId")),
+		ScheduledCallID:    memql.BareShortId(rowString(r, "scheduledCallId")),
+		EndReason:          rowString(r, "endReason"),
+		Title:              rowString(r, "title"),
+		ShareSeatID:        memql.BareShortId(rowString(r, "shareSeatId")),
+		PrivateRoomID:      memql.BareShortId(rowString(r, "privateRoomId")),
+		Locked:             rowBool(r, "locked"),
+		OpenedAt:           rowTime(r, "openedAt"),
+		HostLeftAt:         rowTime(r, "hostLeftAt"),
+		EndedAt:            rowTime(r, "endedAt"),
+		ShareStartedAt:     rowTime(r, "shareStartedAt"),
+		CapacityWaiting:    rowBool(r, "capacityWaiting"),
+		CapacityAdmittedAt: rowTime(r, "capacityAdmittedAt"),
+		Window:             callrules.JoinWindow{StartedAt: rowTime(r, "joinWindowStartedAt"), Count: rowInt(r, "joinWindowCount")},
+		Version:            rowTime(r, "createdAt"),
 	}
 }
 
@@ -384,8 +406,11 @@ type newRoom struct {
 	GuestDigest, HostDigest, ScheduledCallID, Title                     string
 	PrivateRoomID                                                       string
 	Locked                                                              bool
-	OpenedAt                                                            time.Time
-	Window                                                              callrules.JoinWindow
+	// CapacityWaiting opens the room with its opener waiting for the capacity ledger
+	// (capacity_open.go); it is written only when true.
+	CapacityWaiting bool
+	OpenedAt        time.Time
+	Window          callrules.JoinWindow
 }
 
 func (s *Store) createRoom(ctx context.Context, owner, siteAccount string, n newRoom, versionTime time.Time) error {
@@ -413,6 +438,9 @@ func (s *Store) createRoom(ctx context.Context, owner, siteAccount string, n new
 	}
 	if n.Locked {
 		args["locked"] = true
+	}
+	if n.CapacityWaiting {
+		args["capacityWaiting"] = true
 	}
 	if n.bounded() {
 		if n.FundingPassID != "" {
@@ -933,6 +961,16 @@ func (l serverLoad) queue(now time.Time, ttlFor func(roomRow) time.Duration) (li
 			// of a seat a host admitted, which passes it too (seatRow.passesLock): admitting
 			// a held waiter puts its entry back in line at its own arrival.
 			if l.rooms[roomID].Locked && !passes[rows[entry.ID].SeatID] {
+				held = append(held, entry)
+				continue
+			}
+			// EVERY WAITER OF A CALL WHOSE OPENER WAITS FOR CAPACITY IS HELD TOO, the
+			// opener included. Nobody can be let in until the opener's own poll finds its
+			// whole window fits and writes its hold (capacity_open.go), so a place in this
+			// line would keep a media seat from everyone behind it for as long as the
+			// ledger is full. Held, an entry keeps its arrival and is back in its place
+			// the moment the room's hold is written.
+			if l.rooms[roomID].CapacityWaiting {
 				held = append(held, entry)
 				continue
 			}

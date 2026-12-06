@@ -1648,6 +1648,16 @@ func TestCallsRepliesSpeakLowerCamel(t *testing.T) {
 		}
 	})
 
+	// A call whose opener waits for the capacity ledger answers its place with the
+	// resource that is short (integrations/calls capacity_open.go), beside the place and
+	// when to ask again.
+	t.Run("a wait for capacity names the short resource", func(t *testing.T) {
+		rig := newCallsRig(t)
+		rig.svc.refusals["Queue"] = callsFakeRefusal{result: calls.JoinResult{Outcome: calls.OutcomeQueue, Reason: "capacity", RetryAfter: 5 * time.Minute, Position: 1, Resource: "seats"}}
+		rec := rig.get("/calls/queue", rig.secrets.hostSession)
+		assertCallsReply(t, rec, http.StatusOK, `{"outcome":"queue","reason":"capacity","host":false,"retryAfterMs":300000,"position":1,"resource":"seats"}`)
+	})
+
 	t.Run("a started call", func(t *testing.T) {
 		rig := newCallsRig(t)
 		rec := rig.post("/calls/start", callsStartBody, rig.secrets.hostSession)
