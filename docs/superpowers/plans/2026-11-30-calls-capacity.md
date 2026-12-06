@@ -504,6 +504,16 @@ capacity), `processing_publish.go` (dropped ranges), `dsl/calls/builtins.memql` 
 **Amendment (2026-12-06, Ruling 23).** A private call is never processed (`processing.go`) and
 carries talk load 0.
 
+**Amendment (2026-12-06, Rulings 12 and 13, both repositories).** A transcript event carries an
+optional `live` boolean: E9 accepts it (false = saved to the transcript, never pushed as a live
+caption), because the engine decodes events with DisallowUnknownFields and its epoch is a counter,
+not a clock, so it cannot tell a late line from a live one otherwise; the worker (W4) sends it.
+`callsProcessingRooms` takes an optional `cursor` and answers
+`{limit: 100, rooms: [...], cursor: <string, absent on the last page>}`; `callsProcessingLease`
+takes `managerId`, `capacityTalkers`, `backlogSeconds` and `oldestLagMs` (W3 is built to these
+names). Add `TestAdmissionLeaseOnAnotherManagersRoomIsBusy`: an admission lease on a room another
+manager holds is refused `processing_lease_busy` across managerIds (W3's exclusivity rests on it).
+
 ### Task E10: The speech worker credential
 
 **Files:** Create `component/auth/calls_worker.go`, `component/grpc/calls_worker_stream_interceptor.go`
