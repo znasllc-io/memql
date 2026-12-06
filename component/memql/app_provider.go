@@ -89,6 +89,39 @@ const AppRefusalCode = "no_app_available"
 // name. There is deliberately no shared-app opt-in the way the fleet has one.
 const AppNoOwnerReason = "no owner: an app session acts as a person"
 
+// AppDeployableWorkReason is why an app door is shut to a call acting in a
+// deployable's Work destination.
+//
+// Work is kept apart by destination: MemQL OS, and each installed deployable.
+// An app session runs on the person's machine under a back-channel credential
+// whose subject is that person and which names NO destination, so everything
+// the app reads and writes through it is that person's MemQL OS work. Opened
+// for a deployable's goal, a session would feed MemQL OS work into the
+// deployable's run, and the tools it calls back with would be refused as
+// coming from another destination, so the step could record nothing.
+//
+// Like AppNoOwnerReason it is the reason the chain walk records against the app
+// entry, and the walk then moves on to the route's next source. KNOWN
+// LIMITATION, on purpose: a deployable's work is never served by a person's
+// local app. Lifting it needs the destination carried through the session's
+// credential, the worker stream, the tools endpoint and the session's
+// recording, which is a design of its own.
+const AppDeployableWorkReason = "deployable work: an app session acts in MemQL OS"
+
+// AppDoorShutToDeployableWork reports whether the call on ctx acts in a
+// deployable's Work destination, where no app door opens
+// (AppDeployableWorkReason). It is ONE predicate because four places ask it:
+// the registry when it resolves an app entry, the app client and the session
+// door as defence in depth, and the agent's app gate, which is the last thing
+// in front of a machine.
+//
+// It reads where the ACTOR stands and nothing else. A context with no actor
+// stands in no deployable; whether that call may open a session at all is the
+// ownerless rule's to say (auth.ActsForNoPerson), asked beside this one.
+func AppDoorShutToDeployableWork(ctx context.Context) bool {
+	return currentWorkScope(ctx) != ""
+}
+
 // AppVisionStagingRefusalCode is the stable tag for a vision call through the
 // app door whose images could not be landed in the session workspace (issue
 // memql#5523).
@@ -518,6 +551,13 @@ func (r *ProviderRegistry) appEntry(ctx context.Context, actingUserId, appId, mo
 		entry.err = errors.New(AppNoOwnerReason)
 		return entry, true
 	}
+	// WHERE THE CALL ACTS IS ASKED NEXT, for the same three reasons: no app
+	// door opens for a deployable's work on any node, and no machine read
+	// changes that.
+	if AppDoorShutToDeployableWork(ctx) {
+		entry.err = errors.New(AppDeployableWorkReason)
+		return entry, true
+	}
 	if a == nil {
 		entry.err = errors.New(appSourcesNotOnThisNode())
 		return entry, true
@@ -683,6 +723,11 @@ func (p *appProvider) call(ctx context.Context, req AppCallRequest) (AppCallResu
 	// holds one anyway is refused here, before any machine is asked.
 	if auth.ActsForNoPerson(ctx, req.ActingUserId) {
 		return AppCallResult{}, &AppUnavailable{AppId: p.appId, NoOwner: true}
+	}
+	// The same for a call acting in a deployable: a client resolved in MemQL
+	// OS and used from a deployable's context opens nothing.
+	if AppDoorShutToDeployableWork(ctx) {
+		return AppCallResult{}, &AppUnavailable{AppId: p.appId, DeployableWork: true}
 	}
 	req.Pin = p.pin
 	// THE CALLING RUN AND STEP, filled only if empty -- applyCallAttribution's
@@ -1096,6 +1141,10 @@ type AppUnavailable struct {
 	// machine was asked, so there is nothing to count or consider, and the
 	// refusal says the one thing that is true.
 	NoOwner bool
+	// DeployableWork is true when the call acts in a deployable's Work
+	// destination (AppDeployableWorkReason). As with NoOwner, no machine was
+	// asked and the refusal says the one thing that is true.
+	DeployableWork bool
 	// Considered maps app id -> the reason it was ruled out.
 	Considered map[string]string
 	// Total is how many doors were looked at before filtering, which
@@ -1114,6 +1163,9 @@ func (e *AppUnavailable) Error() string {
 	}
 	if e.NoOwner {
 		return AppRefusalCode + ": " + AppNoOwnerReason
+	}
+	if e.DeployableWork {
+		return AppRefusalCode + ": " + AppDeployableWorkReason
 	}
 	var b strings.Builder
 	if e.AppId == "*" {
@@ -1163,6 +1215,8 @@ func (e *AppUnavailable) AsMap() map[string]any {
 	}
 	if e.NoOwner {
 		out["reason"] = AppNoOwnerReason
+	} else if e.DeployableWork {
+		out["reason"] = AppDeployableWorkReason
 	}
 	if e.LastError != "" {
 		out["lastError"] = e.LastError
@@ -1176,6 +1230,10 @@ func (r *ProviderRegistry) AppRefusal(ctx context.Context, actingUserId, appId s
 	out := &AppUnavailable{AppId: appId, Considered: map[string]string{}}
 	if auth.ActsForNoPerson(ctx, actingUserId) {
 		out.NoOwner = true
+		return out
+	}
+	if AppDoorShutToDeployableWork(ctx) {
+		out.DeployableWork = true
 		return out
 	}
 	if r == nil {

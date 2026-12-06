@@ -69,8 +69,8 @@ type PreferencesReader interface {
 //
 // It is asked BEFORE a machine is selected, and on the session door before a
 // child run is opened, so a refused call never reveals which machines the
-// owner has online and never leaves anything behind. The pin is asked first
-// because it needs no read.
+// owner has online and never leaves anything behind. Who the call acts for,
+// where it acts and the pin are asked first because they need no read.
 //
 // toolFree says the turn is inference-only (appTurnToolFree). When the run's
 // destination refused it only because the goal is set to Auto, the turn is
@@ -85,6 +85,26 @@ func admitAppSession(ctx context.Context, prefs PreferencesReader, logger *slog.
 	// gate, so one rule covers them.
 	if auth.ActsForNoPerson(ctx, owner) {
 		return false, &appGateRefusal{code: AppGateNoOwner, message: memqlengine.AppNoOwnerReason}
+	}
+	// A DEPLOYABLE'S WORK, next and also with no read: the session's
+	// back-channel credential names the person and no Work destination, so the
+	// app would read and write their MemQL OS work for a goal kept somewhere
+	// else (memqlengine.AppDeployableWorkReason). The engine shuts the app
+	// door for such a call before it gets here; this is the last check in
+	// front of a machine, for a caller that came another way -- the holder of
+	// a forwarded call among them, whose context carries the caller's verified
+	// authority and with it where the caller acts.
+	//
+	// IT READS THE CONTEXT'S ACTOR, which a routed Task may not carry. That
+	// way in names its run, and the run's own read below is then what stops
+	// it: a run kept in a deployable is readable only by an actor standing
+	// there (refused here); to an actor standing anywhere else it is not an
+	// accessible run, and a context with no actor reads no run at all (both
+	// refused by CheckAppExecutionDestination, pinned by
+	// TestTheExecutionDestinationCheckFindsARunOnlyWhereItIsKept in
+	// integrations/work).
+	if memqlengine.AppDoorShutToDeployableWork(ctx) {
+		return false, &appGateRefusal{code: AppGateDeployableWork, message: memqlengine.AppDeployableWorkReason}
 	}
 	if refusal := appDoorPinRefusal(pin, owner); refusal != nil {
 		return false, refusal
