@@ -1219,6 +1219,14 @@ type CallsProcessingLeaseArgs struct {
 	Reset     bool
 	ResetSet  bool // set true to send reset; required because zero-value bool is ambiguous
 	MaxTracks int
+	// The speech manager asking and what it reports, all four or none. The lease is granted only while the manager's leased talk load plus this room's stays within capacityTalkers (whole talkers) and oldestLagMs is under three minutes; a renewal is never refused for it.
+	ManagerId          string
+	CapacityTalkers    int
+	CapacityTalkersSet bool // set true to send an explicit zero; nonzero values are always sent
+	BacklogSeconds     float64
+	BacklogSecondsSet  bool // set true to send an explicit zero; nonzero values are always sent
+	OldestLagMs        int
+	OldestLagMsSet     bool // set true to send an explicit zero; nonzero values are always sent
 }
 
 // CallsProcessingLease calls the engine builtin callsProcessingLease.
@@ -1256,6 +1264,34 @@ func CallsProcessingLeaseBuild(args CallsProcessingLeaseArgs) string {
 	}
 	b.WriteString("maxTracks: ")
 	b.WriteString(fmt.Sprintf("%v", args.MaxTracks))
+	if args.ManagerId != "" {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("managerId: ")
+		b.WriteString(quoteMemQL(args.ManagerId))
+	}
+	if args.CapacityTalkersSet || args.CapacityTalkers != 0 {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("capacityTalkers: ")
+		b.WriteString(fmt.Sprintf("%v", args.CapacityTalkers))
+	}
+	if args.BacklogSecondsSet || args.BacklogSeconds != 0 {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("backlogSeconds: ")
+		b.WriteString(fmt.Sprintf("%v", args.BacklogSeconds))
+	}
+	if args.OldestLagMsSet || args.OldestLagMs != 0 {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("oldestLagMs: ")
+		b.WriteString(fmt.Sprintf("%v", args.OldestLagMs))
+	}
 	b.WriteString(")")
 	return b.String()
 }
@@ -1307,6 +1343,8 @@ func CallsProcessingPublishBuild(args CallsProcessingPublishArgs) string {
 // CallsProcessingRooms -- Operator-only bounded discovery for explicitly configured worker sites.
 type CallsProcessingRoomsArgs struct {
 	SiteId string
+	// The cursor of the previous page, from this answer's own cursor field.
+	Cursor string
 }
 
 // CallsProcessingRooms calls the engine builtin callsProcessingRooms.
@@ -1320,6 +1358,13 @@ func CallsProcessingRoomsBuild(args CallsProcessingRoomsArgs) string {
 	b.WriteString("builtin callsProcessingRooms(")
 	b.WriteString("siteId: ")
 	b.WriteString(quoteMemQL(args.SiteId))
+	if args.Cursor != "" {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("cursor: ")
+		b.WriteString(quoteMemQL(args.Cursor))
+	}
 	b.WriteString(")")
 	return b.String()
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	callrules "github.com/znasllc-io/memql/component/calls"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
-	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
 )
@@ -74,7 +73,7 @@ func (i *Integration) processingOperator(ctx context.Context, args map[string]an
 	return site, a.UserId + ":" + a.IdentityId, nil
 }
 func (i *Integration) handleProcessingLease(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	site, actor, e := i.processingOperator(ctx, args, "siteId", "roomId", "leaseId", "reset", "maxTracks")
+	site, actor, e := i.processingOperator(ctx, args, "siteId", "roomId", "leaseId", "reset", "maxTracks", "managerId", "capacityTalkers", "backlogSeconds", "oldestLagMs")
 	if e != nil {
 		return nil, e
 	}
@@ -101,7 +100,11 @@ func (i *Integration) handleProcessingLease(ctx context.Context, args map[string
 	if !ok || maxTracks < 0 || maxTracks > 300 {
 		return nil, callrules.ErrInvalid
 	}
-	out, e := i.service.processingLease(ctx, callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID}, args["roomId"].(string), actor, leaseID, reset, maxTracks)
+	report, e := parseManagerReport(args)
+	if e != nil {
+		return nil, e
+	}
+	out, e := i.service.processingLeaseFor(ctx, callrules.SiteRef{SiteID: site.ID, OwnerUserID: site.OwnerUserID, AccountID: site.AccountID}, args["roomId"].(string), actor, leaseID, reset, maxTracks, report)
 	if e != nil {
 		return nil, e
 	}
@@ -190,6 +193,13 @@ func processingInteger(v any) (int64, bool) {
 // than TranscriptPauseThreshold after it first notes the uncovered time somebody could have
 // been transcribed in as a transcript pause (noteUncoveredSpeech, Task E5).
 func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int) (processingBundle, error) {
+	return s.processingLeaseFor(ctx, site, roomID, actor, leaseID, reset, maxTracks, nil)
+}
+
+// processingLeaseFor is processingLease for a manager that reported its capacity
+// (processing_capacity.go says what that decides); a nil report is a lease granted with no
+// talk-load decision, as before.
+func (s *Service) processingLeaseFor(ctx context.Context, site callrules.SiteRef, roomID, actor, leaseID string, reset bool, maxTracks int, report *managerReport) (processingBundle, error) {
 	none := processingBundle{}
 	fresh := memql.ContextWithFreshRead(ctx)
 	hint, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, roomID)
@@ -218,7 +228,15 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	if e != nil {
 		return none, e
 	}
-	release, e := s.gates(ctx, roomGate(roomID))
+	// THE GATE SET. The room's, and with a report the manager's too: the talk-load decision
+	// sums the manager's leases across rooms, so two replicas leasing two rooms to one
+	// manager must serialize on it. One call names both (gates sorts them, so no order can
+	// deadlock). No ledger write happens here, so commerceGlobalGate is not part of it.
+	keys := []string{roomGate(roomID)}
+	if report != nil {
+		keys = append(keys, managerGate(report.ManagerID))
+	}
+	release, e := s.gates(ctx, keys...)
 	if e != nil {
 		return none, e
 	}
@@ -229,6 +247,18 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 			s.disconnectProcessing(ctx, *hint, oldIdentity)
 		}
 	}()
+	// The manager's report is stored whatever the answer is (advisory evidence for the
+	// operator's reads; no decision reads it back: the arguments of the call itself decide).
+	leasedOther, leasedNow := 0, 0
+	if report != nil {
+		defer func() {
+			err := s.store.touchWorkerReport(fresh, workerReport{ManagerID: report.ManagerID, Capacity: report.capacityHundredths(), Leased: leasedNow,
+				BacklogSeconds: report.BacklogSeconds, OldestLag: report.OldestLag, At: s.now()})
+			if err != nil {
+				s.logger.Warn("calls: a speech manager's report was not stored", "manager", report.ManagerID, "err", err)
+			}
+		}()
+	}
 	room, e := s.store.roomByID(fresh, site.OwnerUserID, site.AccountID, roomID)
 	if e != nil {
 		return none, e
@@ -254,7 +284,12 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	}
 	now := s.now()
 	alive := j.Lease.ID != "" && now.Before(j.Lease.ExpiresAt)
-	if alive && (leaseID != j.Lease.ID || actor != j.Lease.Owner) {
+	// BUSY ACROSS MANAGERS: a live lease belongs to the manager it was granted to. Two
+	// managers share the operator's identity, so the owner check alone would let one renew
+	// or reset the other's lease by naming its id; the manager recorded on the lease is
+	// what keeps their rooms apart (TestAdmissionLeaseOnAnotherManagersRoomIsBusy).
+	otherManager := alive && report != nil && j.Lease.Manager != "" && j.Lease.Manager != report.ManagerID
+	if alive && (leaseID != j.Lease.ID || actor != j.Lease.Owner || otherManager) {
 		return none, accountRefusal("processing_lease_busy")
 	}
 	if reset && (!alive || leaseID != j.Lease.ID || actor != j.Lease.Owner) {
@@ -292,6 +327,7 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	// lease's expiry, up to about forty seconds of cut speech otherwise.
 	if maxTracks == 0 || len(tracks) > maxTracks {
 		oldIdentity = j.Lease.Identity
+		s.releaseRoomLease(fresh, roomID, j.Lease.Manager)
 		j.revoke()
 		j.Reason = "processing_capacity"
 		if j.CoveredUntil.After(now) {
@@ -323,6 +359,7 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 				changed = true
 			case !drain:
 				oldIdentity = j.Lease.Identity
+				s.releaseRoomLease(fresh, roomID, j.Lease.Manager)
 				j.revoke()
 				changed = true
 			}
@@ -348,6 +385,32 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		}
 		return none, accountRefusal("processing_no_consent")
 	}
+	// THE TALK-LOAD DECISION (processing_capacity.go). Only a grant that adds speech load to
+	// the manager is judged: a new lease, or a renewal of a lease that carried no speech until
+	// now. A lease the manager already holds with speech is never refused here.
+	speech := carriesSpeech(tracks)
+	load := 0
+	if speech {
+		load = roomTalkLoad(*room, policy, transcript)
+	}
+	if report != nil {
+		leasedOther, e = s.store.leasedLoadOf(fresh, report.ManagerID, roomID, now)
+		if e != nil {
+			return none, e
+		}
+		leasedNow = leasedOther
+		if load > 0 && (!alive || !carriesSpeech(j.Lease.Tracks)) {
+			switch {
+			case report.OldestLag >= processingManagerLagBound:
+				s.noteCapacityEvent(fresh, "transcription_refused", "lag", site.SiteID, now)
+				return none, accountRefusal("processing_manager_behind")
+			case leasedOther+load > report.capacityHundredths():
+				s.noteCapacityEvent(fresh, "transcription_refused", string(callrules.DimTalkLoad), site.SiteID, now)
+				return none, accountRefusal("processing_manager_capacity")
+			}
+		}
+		leasedNow = leasedOther + load
+	}
 	if rotate {
 		oldIdentity = j.Lease.Identity
 		j.revoke()
@@ -357,6 +420,9 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 		}
 		j.Lease.Identity = "sampler-" + id.NewShortId()
 		j.Lease.Owner = actor
+	}
+	if report != nil {
+		j.Lease.Manager = report.ManagerID
 	}
 	j.depart(j.Lease.Tracks, tracks, now)
 	j.Lease.ExpiresAt = now.Add(processingTTL)
@@ -410,6 +476,14 @@ func (s *Service) processingLease(ctx context.Context, site callrules.SiteRef, r
 	token, e := MintPass(credential.Key, credential.Secret, callrules.KindSampler, room.MediaRoom, j.Lease.Identity, "Callkey processing", map[string]string{mediaAdmissionAttribute: proof}, processingTTL)
 	if e != nil {
 		return none, e
+	}
+	// The load the lease carries is recorded BEFORE the journal that grants it (write order:
+	// what covers, then what is covered), so a crash between them leaves load that expires
+	// with the lease and never a lease that carries none.
+	if report != nil {
+		if e = s.store.putRoomLease(fresh, room.ID, report.ManagerID, load, j.Lease.ExpiresAt); e != nil {
+			return none, e
+		}
 	}
 	if e = s.store.saveProcessing(fresh, site.OwnerUserID, site.AccountID, j, now); e != nil {
 		return none, e
@@ -492,6 +566,25 @@ func processingTracksFor(r roomRow, j *processingJournal, seats []seatRow, autho
 	return tracks, capped, nil
 }
 
+// processingRoomsPageSize is how many rooms one discovery answer carries.
+const processingRoomsPageSize = 100
+
+// handleProcessingRooms lists the rooms a site's worker has something to process in, 100 at
+// a time in a total order, with a cursor to the next page (Ruling 13).
+//
+// THE ORDER (Task E9). Rooms INSIDE THEIR RESERVATION come first: a room whose capacity
+// hold is not an overrun (a booked call inside its booking, an instant start the ledger
+// fitted) was promised its speech, and a worker that cannot take every room must take those
+// before the rooms the ledger never promised (an overrun past a booking's end, a room with
+// no hold). Within a rank, by room id. The cursor names the rank and id of the last room
+// returned, so a page continues exactly where the previous one stopped even while rooms
+// open and close between pages; a room that changes rank between pages may be seen twice
+// or late, never lost for good, because the worker asks again every few seconds.
+//
+// WHY ALL ELIGIBLE ROOMS ARE READ EACH TIME. The order is by a rank no query sorts on, and
+// the candidates query pages by id (100 a page, walked by the engine's cursor, so a site with
+// more than 100 open rooms is no longer cut off at the first page). Open rooms are bounded by
+// the installation's seats, so the walk is bounded; processingRoomsWalkLimit stops a runaway.
 func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	if e := refuseInARun(ctx, "Processing is available only to the trusted worker outside runs."); e != nil {
 		return nil, e
@@ -500,12 +593,25 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 	if !ok || a == nil || !a.IsClusterOwner() {
 		return nil, accountRefusal("processing_operator_required")
 	}
-	if len(args) != 1 {
-		return nil, callrules.ErrInvalid
+	for k := range args {
+		if k != "siteId" && k != "cursor" {
+			return nil, callrules.ErrInvalid
+		}
 	}
 	siteID, ok := args["siteId"].(string)
 	if !ok || siteID == "" || len(siteID) > 128 {
 		return nil, callrules.ErrInvalid
+	}
+	afterRank, afterID, paged := 0, "", false
+	if v, exists := args["cursor"]; exists && v != nil {
+		c, ok := v.(string)
+		if !ok || len(c) > 512 {
+			return nil, callrules.ErrInvalid
+		}
+		if afterRank, afterID, ok = decodeRoomsCursor(c); !ok {
+			return nil, callrules.ErrInvalid
+		}
+		paged = true
 	}
 	site, e := i.siteFor(memql.ContextWithFreshRead(ctx), siteID)
 	if e != nil {
@@ -515,14 +621,13 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 	if e != nil {
 		return nil, e
 	}
-	out := []map[string]string{}
+	var ranked []rankedRoom
 	if p.ProcessingEnabled {
-		call, e := langparser.RenderCall("callsProcessingRoomCandidates", map[string]any{"siteId": site.ID})
-		rows, e := i.store.readAs(auth.ContextWithInternalOrigin(memql.ContextWithFreshRead(ctx)), site.OwnerUserID, site.AccountID, "eligible processing rooms", call, e)
+		rooms, e := i.store.processingCandidates(ctx, site.OwnerUserID, site.AccountID, site.ID)
 		if e != nil {
 			return nil, e
 		}
-		for _, row := range rows {
+		for _, row := range rooms {
 			r := roomFromRow(row)
 			if r.SiteID != site.ID || !processingRoomEligible(r, p, i.now()) {
 				continue
@@ -547,17 +652,39 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 			if e != nil {
 				return nil, e
 			}
+			found := false
 			for _, seat := range seats {
 				authority, e := i.service.seatAuthorities(ctx, r, []seatRow{seat}, j, transcript)
 				if e != nil {
 					return nil, e
 				}
-				if found := authority[seat.Identity]; found.Speech || found.Safety {
-					out = append(out, map[string]string{"room_id": r.ID})
+				if got := authority[seat.Identity]; got.Speech || got.Safety {
+					found = true
 					break
 				}
 			}
+			if !found {
+				continue
+			}
+			rank := 1
+			hold, e := i.store.holdByID(ctx, roomHoldID(r.ID))
+			if e != nil {
+				return nil, e
+			}
+			if hold != nil && !hold.Overrun {
+				rank = 0
+			}
+			ranked = append(ranked, rankedRoom{rank: rank, id: r.ID})
 		}
 	}
-	return i.node("processingRooms", map[string]any{"rooms": out, "limit": 100})
+	page, next := pageRankedRooms(ranked, paged, afterRank, afterID, processingRoomsPageSize)
+	out := make([]map[string]string, 0, len(page))
+	for _, r := range page {
+		out = append(out, map[string]string{"room_id": r.id})
+	}
+	answer := map[string]any{"rooms": out, "limit": processingRoomsPageSize}
+	if next != "" {
+		answer["cursor"] = next
+	}
+	return i.node("processingRooms", answer)
 }

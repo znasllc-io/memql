@@ -932,6 +932,11 @@ export interface CallsProcessingLeaseArgs {
   leaseId?: string;
   reset?: boolean;
   maxTracks: number;
+  /** The speech manager asking and what it reports, all four or none. The lease is granted only while the manager's leased talk load plus this room's stays within capacityTalkers (whole talkers) and oldestLagMs is under three minutes; a renewal is never refused for it. */
+  managerId?: string;
+  capacityTalkers?: number;
+  backlogSeconds?: number;
+  oldestLagMs?: number;
 }
 
 export function buildCallsProcessingLease(args: CallsProcessingLeaseArgs): string {
@@ -941,6 +946,10 @@ export function buildCallsProcessingLease(args: CallsProcessingLeaseArgs): strin
   if (args.leaseId !== undefined) parts.push("leaseId: " + renderMemQLValue(args.leaseId));
   if (args.reset !== undefined) parts.push("reset: " + renderMemQLValue(args.reset));
   parts.push("maxTracks: " + renderMemQLValue(args.maxTracks));
+  if (args.managerId !== undefined) parts.push("managerId: " + renderMemQLValue(args.managerId));
+  if (args.capacityTalkers !== undefined) parts.push("capacityTalkers: " + renderMemQLValue(args.capacityTalkers));
+  if (args.backlogSeconds !== undefined) parts.push("backlogSeconds: " + renderMemQLValue(args.backlogSeconds));
+  if (args.oldestLagMs !== undefined) parts.push("oldestLagMs: " + renderMemQLValue(args.oldestLagMs));
   return "builtin callsProcessingLease(" + parts.join(", ") + ")";
 }
 
@@ -986,11 +995,14 @@ QueryClient.prototype.callsProcessingPublish = function (this: QueryClient, args
 /** Operator-only bounded discovery for explicitly configured worker sites. */
 export interface CallsProcessingRoomsArgs {
   siteId: string;
+  /** The cursor of the previous page, from this answer's own cursor field. */
+  cursor?: string;
 }
 
 export function buildCallsProcessingRooms(args: CallsProcessingRoomsArgs): string {
   const parts: string[] = [];
   parts.push("siteId: " + renderMemQLValue(args.siteId));
+  if (args.cursor !== undefined) parts.push("cursor: " + renderMemQLValue(args.cursor));
   return "builtin callsProcessingRooms(" + parts.join(", ") + ")";
 }
 

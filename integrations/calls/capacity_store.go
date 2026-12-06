@@ -278,3 +278,151 @@ func (s *Store) clockNow() time.Time {
 	}
 	return time.Now()
 }
+
+// ---------------------------------------------------------------------------
+// the speech worker's reports and the talk load its leases carry (Task E9)
+// ---------------------------------------------------------------------------
+
+// workerReport is what one speech manager last told the engine on a lease call: its share
+// of the transcription capacity it declared (hundredths of a talker, the ledger's unit),
+// the talk load the engine had leased to it (hundredths, summed from its live room leases),
+// its catch-up backlog and the age of its oldest waiting speech. Dropped counts the speech
+// ranges it said it dropped unheard (processingPublish's catch_up_dropped).
+//
+// CredentialID is the calling worker credential's id once E10 exists and is empty before
+// (engine Ruling 5): the manager id alone keys the row, so two credentials running the
+// same manager id would share one, which is why a lease owner carries both.
+type workerReport struct {
+	ManagerID, CredentialID string
+	Capacity, Leased        int
+	BacklogSeconds          int
+	OldestLag               time.Duration
+	Dropped                 int
+	At                      time.Time
+}
+
+// putWorkerReport writes one manager's report, replacing its previous one whole (Dropped
+// included: a caller that is not reporting a count passes the one it read).
+func (s *Store) putWorkerReport(ctx context.Context, r workerReport) error {
+	db, err := s.ledger()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO calls_processing_workers (manager_id, credential_id, capacity, leased, backlog_seconds, oldest_lag_ms, dropped, at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (manager_id) DO UPDATE SET
+		   credential_id = EXCLUDED.credential_id, capacity = EXCLUDED.capacity, leased = EXCLUDED.leased,
+		   backlog_seconds = EXCLUDED.backlog_seconds, oldest_lag_ms = EXCLUDED.oldest_lag_ms,
+		   dropped = EXCLUDED.dropped, at = EXCLUDED.at`,
+		r.ManagerID, r.CredentialID, r.Capacity, r.Leased, r.BacklogSeconds, r.OldestLag.Milliseconds(), r.Dropped, r.At.UTC())
+	return err
+}
+
+// touchWorkerReport is a lease call's report: everything putWorkerReport writes except
+// Dropped, which a lease call does not carry and which the publish path counts. A manager
+// seen for the first time starts at zero dropped.
+func (s *Store) touchWorkerReport(ctx context.Context, r workerReport) error {
+	db, err := s.ledger()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO calls_processing_workers (manager_id, credential_id, capacity, leased, backlog_seconds, oldest_lag_ms, dropped, at)
+		 VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+		 ON CONFLICT (manager_id) DO UPDATE SET
+		   credential_id = EXCLUDED.credential_id, capacity = EXCLUDED.capacity, leased = EXCLUDED.leased,
+		   backlog_seconds = EXCLUDED.backlog_seconds, oldest_lag_ms = EXCLUDED.oldest_lag_ms, at = EXCLUDED.at`,
+		r.ManagerID, r.CredentialID, r.Capacity, r.Leased, r.BacklogSeconds, r.OldestLag.Milliseconds(), r.At.UTC())
+	return err
+}
+
+// addWorkerDropped counts one dropped range against a manager, creating its row when it
+// has not reported yet (a drop can be published by a lease that outlived the row's age
+// cleanup). It does not move the row's report time: that is when the manager last asked.
+func (s *Store) addWorkerDropped(ctx context.Context, managerID string, at time.Time) error {
+	db, err := s.ledger()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO calls_processing_workers (manager_id, dropped, at) VALUES (?, 1, ?)
+		 ON CONFLICT (manager_id) DO UPDATE SET dropped = calls_processing_workers.dropped + 1`,
+		managerID, at.UTC())
+	return err
+}
+
+// workerReports is every manager's last report at or after since, oldest manager id first.
+func (s *Store) workerReports(ctx context.Context, since time.Time) ([]workerReport, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT manager_id, credential_id, capacity, leased, backlog_seconds, oldest_lag_ms, dropped, at
+		 FROM calls_processing_workers WHERE at >= ? ORDER BY manager_id`, since.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []workerReport
+	for rows.Next() {
+		var r workerReport
+		var lagMs int64
+		if err := rows.Scan(&r.ManagerID, &r.CredentialID, &r.Capacity, &r.Leased, &r.BacklogSeconds, &lagMs, &r.Dropped, &r.At); err != nil {
+			return nil, err
+		}
+		r.OldestLag, r.At = time.Duration(lagMs)*time.Millisecond, r.At.UTC()
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// putRoomLease records the talk load a manager's live lease of a room carries, until the
+// lease expires; deleteRoomLease removes it when the lease is revoked. leasedLoadOf is the
+// manager's load over its live leases other than exceptRoom's.
+func (s *Store) putRoomLease(ctx context.Context, roomID, managerID string, load int, expires time.Time) error {
+	db, err := s.ledger()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx,
+		`INSERT INTO calls_processing_room_leases (room_id, manager_id, load, expires_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (room_id) DO UPDATE SET manager_id = EXCLUDED.manager_id, load = EXCLUDED.load, expires_at = EXCLUDED.expires_at`,
+		roomID, managerID, load, expires.UTC())
+	return err
+}
+
+func (s *Store) deleteRoomLease(ctx context.Context, roomID string) error {
+	db, err := s.ledger()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM calls_processing_room_leases WHERE room_id = ?`, roomID)
+	return err
+}
+
+func (s *Store) leasedLoadOf(ctx context.Context, managerID, exceptRoom string, now time.Time) (int, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return 0, err
+	}
+	var total int
+	err = db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(load), 0) FROM calls_processing_room_leases WHERE manager_id = ? AND room_id <> ? AND expires_at > ?`,
+		managerID, exceptRoom, now.UTC()).Scan(&total)
+	return total, err
+}
+
+// transcriptionBehindSince says whether a manager reported dropped speech at or after
+// since, from the capacity events the publish path records (kind transcription_behind).
+func (s *Store) transcriptionBehindSince(ctx context.Context, since time.Time) (bool, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return false, err
+	}
+	var n int
+	err = db.QueryRowContext(ctx,
+		`SELECT count(*) FROM calls_capacity_events WHERE kind = ? AND at >= ?`, eventTranscriptionBehind, since.UTC()).Scan(&n)
+	return n > 0, err
+}

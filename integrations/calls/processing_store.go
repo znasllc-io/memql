@@ -93,8 +93,13 @@ type processingConsent struct {
 }
 type processingLeaseState struct {
 	ID, Identity, Owner string
-	ExpiresAt           time.Time
-	Tracks              []processingTrack
+	// Manager is the speech manager the lease was granted to (the lease call's managerId),
+	// "" for a lease granted without a report. Two managers run under one operator identity,
+	// so Owner alone cannot say whose a lease is; a lease call naming another manager is
+	// refused processing_lease_busy even when it names this lease's id (processing_capacity.go).
+	Manager   string `json:",omitempty"`
+	ExpiresAt time.Time
+	Tracks    []processingTrack
 }
 type processingTrack struct {
 	RoomID               string `json:"room_id"`

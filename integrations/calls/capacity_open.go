@@ -255,9 +255,19 @@ func (sh openingShape) window(at time.Time) callrules.Interval {
 
 // shapeOf is an opening's shape. policy is the deployable's policy as funding applies it
 // (fundedPolicy), which openRoom has already done.
+//
+// A PRIVATE CALL CARRIES NO TALK LOAD (Ruling 23). It is never processed (processingRoomEligible
+// keeps it out of the worker's rooms), so reserving transcription for it would hold speech
+// capacity nothing can use. Today a private visit is opened unconfigured, which carries none;
+// the guard makes that a rule of the shape and not an accident of how visits are opened
+// (TestAPrivateCallCarriesNoTalkLoad).
 func shapeOf(o roomOpening, policy callrules.Policy, funding roomFunding) openingShape {
 	if o.configuration != nil {
-		return openingShape{load: callrules.ConfiguredLoad(*o.configuration), minutes: o.configuration.DurationMinutes}
+		sh := openingShape{load: callrules.ConfiguredLoad(*o.configuration), minutes: o.configuration.DurationMinutes}
+		if o.privateRoomID != "" {
+			sh.load.TalkLoad = 0
+		}
+		return sh
 	}
 	sh := openingShape{load: callrules.UnconfiguredLoad(policy), minutes: openEndedMinutes}
 	switch {
@@ -279,7 +289,11 @@ func shapeOfRoom(room roomRow, policy callrules.Policy) (openingShape, error) {
 		if err != nil {
 			return openingShape{}, err
 		}
-		return openingShape{load: callrules.ConfiguredLoad(c), minutes: c.DurationMinutes}, nil
+		sh := openingShape{load: callrules.ConfiguredLoad(c), minutes: c.DurationMinutes}
+		if room.private() {
+			sh.load.TalkLoad = 0 // Ruling 23: see shapeOf
+		}
+		return sh, nil
 	}
 	sh := openingShape{load: callrules.UnconfiguredLoad(fundedPolicy(policy, room.roomFunding)), minutes: openEndedMinutes}
 	if room.FundingMode == usagePreviewMode {
@@ -523,11 +537,21 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 		return openingDecision{hold: hold}, nil
 	}
 
-	capacity, err := s.capacityOn(memql.ContextWithFreshRead(ctx), site.SiteID)
+	// A start now is judged by capacityNow: while the speech worker is behind, no new
+	// transcribed call fits (processing_capacity.go). The booked branch above and every
+	// booking use capacityOn and are unaffected.
+	// The "could this ever fit" test below is against the installation's real capacity
+	// (capacityOn): a behind worker closes the door for two minutes, it does not make a
+	// call larger than the installation, so it must not be refused as one.
+	structural, err := s.capacityOn(memql.ContextWithFreshRead(ctx), site.SiteID)
 	if err != nil {
 		return openingDecision{}, err
 	}
-	if dim, fits := callrules.Shortfall(nil, w, sh.load, capacity); !fits {
+	capacity, err := s.capacityNow(memql.ContextWithFreshRead(ctx), site.SiteID)
+	if err != nil {
+		return openingDecision{}, err
+	}
+	if dim, fits := callrules.Shortfall(nil, w, sh.load, structural); !fits {
 		refusal := &callrules.Refusal{
 			Class: callrules.ErrConflict, Reason: callrules.ReasonCapacityFull, Resource: string(dim),
 			Detail: "the call is larger than this installation can carry: " + string(dim) + " would run out with nothing else running",
@@ -624,7 +648,7 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 // server can take a freed seat first (the file note's known limits). Regression test:
 // TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt.
 func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room roomRow, policy callrules.Policy, load serverLoad, line []string, seatable bool, now time.Time) (roomRow, *capacityWait, error) {
-	capacity, err := s.capacityOn(memql.ContextWithFreshRead(ctx), room.SiteID)
+	capacity, err := s.capacityNow(memql.ContextWithFreshRead(ctx), room.SiteID)
 	if err != nil {
 		return room, nil, err
 	}

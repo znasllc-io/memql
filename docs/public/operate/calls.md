@@ -4169,7 +4169,44 @@ The cluster-owner-only `callsProcessingRooms`, `callsProcessingLease` and
 identities, publication SIDs, sources and generations. Its sampler token can
 receive the whole room, so exact subscription filtering remains the trusted
 worker's duty. A room is discovered when one admission in it has something to
-process, by the same rules the lease uses.
+process, by the same rules the lease uses. Discovery answers `{limit: 100, rooms,
+cursor}`: rooms inside their capacity reservation (a hold that is not an overrun)
+first, then the others, by room id; `cursor` is present while more remain and goes back
+as `cursor` on the next call.
+
+**Transcription by talk load** (`integrations/calls/processing_capacity.go`). A lease
+call from a speech manager carries four arguments, all or none: `managerId`,
+`capacityTalkers` (whole talkers it can transcribe at once), `backlogSeconds` and
+`oldestLagMs`. A **new** lease with speech is granted while the load the manager already
+leases (in other rooms) plus the room's (100 hundredths plus one per seat of a
+transcribed call; 0 for a private call, a stopped transcript and a lease with no
+microphone) stays within `capacityTalkers`, and the manager's oldest waiting speech is
+under 3 minutes old; else `processing_manager_capacity` or `processing_manager_behind`.
+A renewal of a lease the manager holds is never refused for either. The decision runs
+under the room's gate and the manager's (`calls.manager.<id>`), against load recorded in
+`calls_processing_room_leases`, so any replica decides the same. A live lease also
+belongs to its manager: another `managerId` is refused `processing_lease_busy` even when
+it names the lease. Until E10 a lease owner is still the operator identity (the worker
+credential id is empty, so `worker:<credentialId>:<managerId>` cannot be formed).
+
+Dropped speech is reported as a `publish` event of kind `incomplete`, `reason`
+`catch_up_dropped`, with `start_sample` and `end_sample` on the track's 16 kHz clock
+(accepted on `incomplete` with that reason only). It becomes a `paused` transcript gap
+as long as the range (anchored at the time it was received), counts against the
+manager and records a `transcription_behind` event; for 2 minutes after it a new
+transcribed start waits (or is offered the same call without transcription), because
+`capacityNow` answers talk-load capacity equal to what is already committed.
+Bookings are judged by `capacityOn` and are unaffected. A `transcript` event may carry
+`live: false`: it is saved and never pushed as a caption. Tests
+(`processing_capacity_db_test.go`): `TestLeaseRefusedPastTheManagersTalkLoad`,
+`TestLeaseRefusedWhileTheManagerLagsPastTheBound`,
+`TestAdmissionLeaseOnAnotherManagersRoomIsBusy`, `TestAnotherReplicaSeesTheManagersLoad`,
+`TestRoomsInsideTheirReservationLeaseFirst`, `TestProcessingRoomsPagesPastOneHundred`,
+`TestDroppedRangeBecomesATranscriptGap`, `TestLiveFalseTranscriptIsSavedAndNeverCaptioned`,
+`TestBehindWorkerClosesNewTranscribedStarts`, `TestAPrivateCallCarriesNoTalkLoad`.
+Not verified: the live candidate walk past 100 open rooms (the paging is tested over
+values), and the dropped span's wall-clock placement is the receipt time, not the
+track's own.
 
 **A known limit, on a deployable in a client account.** The worker's lease, publish
 and room discovery read the site as the operator, a cluster owner, and the client

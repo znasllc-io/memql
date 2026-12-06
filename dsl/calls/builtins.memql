@@ -267,6 +267,13 @@ builtin callsProcessingLease {
  leaseId string
  reset bool
  maxTracks int!
+ /// The speech manager asking and what it reports, all four or none. The lease is granted
+ /// only while the manager's leased talk load plus this room's stays within capacityTalkers
+ /// (whole talkers) and oldestLagMs is under three minutes; a renewal is never refused for it.
+ managerId string
+ capacityTalkers int
+ backlogSeconds number
+ oldestLagMs int
 }
 
 /// Trusted operator only, refused inside runs. Exact lease/epoch/consent/source
@@ -288,9 +295,11 @@ builtin callsProcessingPublish {
 @sdk
 @executor("integration.calls.processingRooms")
 @requiresCapability("execute", "app:deployables/calls")
-@description("List at most 100 eligible open rooms for one configured site in which an admitted participant has something to process: speech in a transcribed call, or a camera or screen with safety consent. Trusted operator only, outside runs. No media credentials or participant data.")
+@description("List eligible open rooms, 100 to a page (an optional cursor continues, the answer carries a cursor while more remain; rooms inside their capacity reservation come first), for one configured site in which an admitted participant has something to process: speech in a transcribed call, or a camera or screen with safety consent. Trusted operator only, outside runs. No media credentials or participant data.")
 builtin callsProcessingRooms {
  siteId string!
+ /// The cursor of the previous page, from this answer's own cursor field.
+ cursor string
 }
 
 /// Private operator inventory; no descriptions, reporter identities or allegations.
