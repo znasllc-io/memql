@@ -876,6 +876,7 @@ they suspend.
 | Identity's own routes admit a person's own session and no other class: the `/me/*` pages, `/device` and single sign-on; the bearer routes; the admin gate; the PAT verifier's JWT path | `person_session_class_test.go` in `component/identity/web`, `component/identity/http`, `component/identity/admin` and `component/identity/pat` |
 | Device approval, pairing codes and passkey registration, and that no route of either package verifies a token without asking | `component/identity/web/device_standing_test.go`, `component/identity/http/routes_standing_test.go` |
 | The admin gate and `/admin/establish` admit only a session that still stands, and establish takes a token only from identity's own origin | `component/identity/admin/session_standing_test.go`, `component/identity/admin/establish_origin_test.go` |
+| Identity's other pages take an unsafe request only from identity's own origin, MemQL OS's or a program: a sibling site holding a CSRF pair of its own changes nothing through `/device` or `/me/*` and finishes no sign-in through `/auth/magic-link/finish`, and no page on another origin reaches `/login` or `/auth/landing` | `component/identity/web/foreign_origin_test.go` |
 | A live cluster (not run in CI; needs a throwaway session) | `test/clustere2e/session_revocation_test.go` |
 
 #### The index on `tokenHash`

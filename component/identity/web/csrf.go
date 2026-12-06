@@ -29,16 +29,23 @@ import (
 //     in a hidden input, so HttpOnly=true on the cookie is fine
 //     (we don't need JS to read it).
 //
-// Carve-outs (per the issue):
-//   - `/login` and `/setup` POSTs are intentionally NOT gated.
-//     They're unauthenticated entry points; the SameSite=Lax on
-//     `memql_auth` blocks cross-site cookie attachment, and the
-//     attacker who triggers a magic-link POST has no way to read
-//     the resulting email.
+// What the pair cannot do on its own: stop a sibling site. A page
+// under the cluster's domain (a deployable at <slug>.<domain>) is the
+// same site as identity, so the session cookie goes with its requests,
+// and its script can set a memql_csrf cookie of its own for the parent
+// domain, which the browser lists first and ensureCSRFCookie reads.
+// Its form then carries the matching value. On identity's pages that
+// is answered before this middleware runs, by refuseOtherOrigins
+// (origin.go), which admits an unsafe request only from identity's own
+// origin or MemQL OS's; on the admin chain, /admin/establish checks its
+// origin itself (component/identity/admin/handlers.go).
 //
-// Exempt routes are configured by the mount call (see
-// CSRFOptions.ExemptPaths). The middleware ENFORCES on every
-// other unsafe-method request.
+// Carve-outs: the mount call names exact paths whose unsafe requests
+// skip the token comparison (CSRFOptions.ExemptPaths), because the
+// person arriving there has no pair yet: /login and /auth/landing on
+// identity's pages, /admin/establish on the admin chain. An exemption
+// skips only the token; the origin checks above still apply. The
+// middleware ENFORCES on every other unsafe-method request.
 //
 // Reference: memql#111.
 
@@ -73,10 +80,10 @@ type CSRFOptions struct {
 	Secure *bool
 
 	// ExemptPaths is the list of exact request paths whose unsafe-
-	// method calls bypass CSRF enforcement. The issue carves out
-	// `/login` (unauthenticated magic-link request) and `/setup`
-	// (bootstrap-only); add new exemptions here only with an
-	// explicit comment naming why the path is safe without CSRF.
+	// method calls skip the token comparison. Add an exemption only
+	// with a comment at the mount call naming why the path is safe
+	// without the pair, and what checks its origin instead (origin.go
+	// for identity's pages).
 	ExemptPaths []string
 
 	// Logger receives a single Warn line on every rejection

@@ -381,21 +381,29 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// (or carries an existing one through); every POST / PUT /
 	// PATCH / DELETE on a non-exempt path must echo the cookie
 	// value back via the `_csrf` form field or `X-CSRF-Token`
-	// header. The /login and /setup POSTs are explicitly exempted
-	// because they're unauthenticated entry points -- a CSRF on
-	// /login mints a magic link to an attacker-chosen email which
-	// the attacker can't read; SameSite=Lax on the auth cookie
-	// blocks cross-site cookie attachment on those paths too.
+	// header.
+	//
+	// /login and /auth/landing skip the token, because the person
+	// arriving at either has no pair yet: /login is the email form,
+	// /auth/landing the post that approves a link from the page its
+	// email opens. Neither is open to other sites for that:
+	// refuseOtherOrigins (origin.go), in wrap below, holds every unsafe
+	// request to identity's own origin or MemQL OS's, these two
+	// included. Until 2026-12-06 nothing did: a page on any site could
+	// post its author's address to /login from a person's browser and
+	// get a link bound to that browser, and /auth/landing finishes a
+	// link for the browser holding its binding cookie, so a sibling
+	// site could post the token from the author's own mailbox (login
+	// CSRF; the old note here said the author could not read the
+	// email, and the author reads their own).
+	//
+	// /setup is not listed: the branch in wrap holds it, like every
+	// native request, to the token with no exemptions.
 	secure := s.cookieSecure()
 	csrf := CSRFMiddlewareFunc(CSRFOptions{
 		Secure: &secure,
 		ExemptPaths: []string{
 			"/login",
-			"/setup",
-			// /auth/landing is the cross-browser magic-link
-			// confirmation POST -- unauthenticated; same trust
-			// profile as /login. SameSite=Lax on memql_auth blocks
-			// cross-site cookie attachment.
 			"/auth/landing",
 		},
 		Logger: s.Logger,
@@ -412,6 +420,13 @@ func (s *Server) Mount(mux *http.ServeMux) {
 		// CSRF wraps innermost so the cookie minted on a fresh GET
 		// is set BEFORE the security-headers / CSP layer writes
 		// other headers; ordering is otherwise irrelevant.
+		//
+		// refuseOtherOrigins runs before it, inside nativeUI: nativeUI
+		// answers the OS's preflights and refuses a native request from
+		// any origin but the OS's, and refuseOtherOrigins then refuses an
+		// unsafe request of any kind from a page on another origin, a
+		// sibling site under the cluster's domain included, before the
+		// token or the handler is read (origin.go).
 		handler := func(w http.ResponseWriter, r *http.Request) {
 			if nativeRequest(r) || r.URL.Path == "/setup" {
 				CSRFMiddlewareFunc(CSRFOptions{Secure: &secure, Logger: s.Logger})(h)(w, r)
@@ -419,7 +434,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 				csrf(h)(w, r)
 			}
 		}
-		return identity.SystemActorHandlerFunc(SecurityHeadersHandlerFunc(s.cspHandlerFunc(s.nativeUI(handler))))
+		return identity.SystemActorHandlerFunc(SecurityHeadersHandlerFunc(s.cspHandlerFunc(s.nativeUI(s.refuseOtherOrigins(handler)))))
 	}
 
 	for _, path := range []string{"/login", "/authorize", "/setup", "/check-email", "/error", "/logout-complete", "/enroll", "/recover", "/invitation", "/invitation/accept", "/device", "/me/", "/legal/", "/auth/complete", "/auth/landing", "/auth/magic-link/status", "/auth/magic-link/finish", "/auth/setup/state", "/auth/setup/passkey", "/auth/setup/resume"} {
