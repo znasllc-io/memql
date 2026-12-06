@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -11,7 +12,8 @@ import (
 	"github.com/znasllc-io/memql/component/identity/magiclink"
 )
 
-// magicLinkRequest is the JSON body POST /auth/magic-link expects.
+// magicLinkRequest is the JSON body POST /auth/magic-link expects, typed
+// application/json (bodyIsJSON).
 // Mirrors the OAuth code flow: the browser application sends its
 // clientId + redirectURI + state up front so the issuer can stamp the
 // context onto the magic-link row and the verifier knows where to
@@ -95,7 +97,59 @@ func (s *Server) magicLinkTTL() time.Duration {
 	return 10 * time.Minute
 }
 
+// ONLY A BODY TYPED application/json IS READ (2026-12-06;
+// magic_link_foreign_origin_test.go).
+//
+// A browser sends a POST to another origin without asking first (no CORS
+// preflight) only when the body is typed text/plain,
+// application/x-www-form-urlencoded or multipart/form-data, or not typed at all
+// (an untyped Blob); a form can post nothing else. This handler read any of
+// those as JSON, so a page on any site could post its author's own address
+// here from a visitor's browser, by script or by a form posted with
+// enctype="text/plain" whose one field spells a JSON object, and identity bound
+// a link for the author's account to that browser: the first half of a login
+// CSRF. Measured before this check: each of those shapes issued a link and set
+// memql_ml. The browser keeps that SameSite=Lax cookie from a top-level form
+// post on any site and from a script on a deployable under the cluster's domain.
+//
+// Requiring the type leaves a page elsewhere one way to send JSON: a request
+// that asks first, which cors() answers only for an origin on identity's CORS
+// allowlist (TestOnlyTheAllowlistPassesTheJSONAPIPreflight). A program is not
+// held by CORS and only has to type its body; every caller found does
+// (memql-project's web client; nothing in this repository calls the route).
+// The alternative was an Origin check like the one on identity's pages
+// (web/origin.go). It does not fit here: those pages admit only identity's own
+// origin and MemQL OS, while this route's browser callers are other origins on
+// the allowlist, so the check would repeat the allowlist, granted rows
+// included, that the preflight already applies.
+//
+// The check runs inside cors(), so an allowlisted client that sends the wrong
+// type gets the CORS headers it needs to read the refusal. It runs after the
+// abuse layer, so a refused request still counts against its IP address's
+// issue budget, as a refused POST /login does (its origin check also runs
+// after that layer). A missing or unparseable type is refused; capitals and
+// parameters such as a charset are not (mime.ParseMediaType lowercases the
+// type and returns parameters apart from it). Nothing is written and no cookie
+// is set for a refused request.
+func bodyIsJSON(r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && mediaType == "application/json"
+}
+
 func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
+	if !bodyIsJSON(r) {
+		if s.Logger != nil {
+			s.Logger.Warn("identity-http: refusing a magic-link request whose body is not typed application/json",
+				slog.String("contentType", r.Header.Get("Content-Type")),
+				slog.String("origin", r.Header.Get("Origin")),
+				slog.String("secFetchSite", r.Header.Get("Sec-Fetch-Site")),
+				slog.String("remote", clientIP(r)),
+			)
+		}
+		s.writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
+			"request body must be application/json")
+		return
+	}
 	var body magicLinkRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "request body must be JSON")

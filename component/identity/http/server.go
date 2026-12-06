@@ -4,7 +4,7 @@
 //
 // Routes mounted by Server.Mount:
 //
-//	POST /auth/magic-link  -- issue a magic link (or access request)
+//	POST /auth/magic-link  -- issue a magic link (or access request); application/json bodies only
 //	GET  /auth/complete    -- consume a magic link, redirect to client
 //	POST /oauth/token      -- redeem auth code for tokens
 //	POST /register         -- RFC 7591 dynamic client registration (public clients)

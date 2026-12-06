@@ -85,7 +85,7 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /auth/magic-link` | none | Issue a magic link (or an access request). The one route wrapped in the anti-abuse stack |
+| `POST /auth/magic-link` | none | Issue a magic link (or an access request) and bind it to the browser that asked, with the `memql_ml` cookie. Takes only a body typed `application/json`: any other type, or none, is refused `415 unsupported_media_type` before the body is read ([below](#requests-from-another-site)). The one route in this table wrapped in the anti-abuse stack |
 | `GET /auth/complete` | the link | Consume a magic link, redirect to the client with an auth code |
 | `POST /oauth/token` | none | Redeem an auth code, a refresh token, or a `device_code` for tokens |
 | `POST /auth/refresh` | refresh token | Rotate the refresh token. Refused when the session is revoked or past its limits, and when the session's person is no longer active (see [What ends a session early](#what-ends-a-session-early)) |
@@ -181,6 +181,36 @@ sends in each case are in `component/identity/web/foreign_origin_test.go`.
 Nothing here was tried in a real browser, and the forged sign-in was measured
 in its pieces (the link issued and bound, `/auth/landing` taking the post, the
 sibling's finish signing the browser in), not run in one piece.
+
+**The JSON API's sign-in start.** `POST /auth/magic-link` binds a link to the
+browser that asks, as `POST /login` does, but it belongs to the auth-flow API,
+whose browser callers are clients on another origin, so the check above does
+not fit it. It reads only a body typed `application/json` (case and a
+`charset` parameter do not matter) and refuses any other type, or none, with
+`415 unsupported_media_type` before the body is read; nothing is written and
+no cookie is set. A browser sends JSON typed that way to another origin only
+after a CORS preflight, which identity answers only for an origin on its
+allowlist ([Cross-origin access](#cross-origin-access-cors)), so a page
+elsewhere cannot have a body read there, and a program that types its body is
+not affected. The refusal is logged as `identity-http: refusing a magic-link
+request whose body is not typed application/json`, with the type, the
+`Origin`, the `Sec-Fetch-Site` and the client's IP address. It answers inside
+the CORS middleware, so a client on the allowlist that sends the wrong type
+can read why. It answers after the anti-abuse stack, so a refused request still
+counts against its IP address's issue budget, as a refused `POST /login` does.
+
+Until 2026-12-06 the route read any body as JSON. A page on any site could
+post its author's own address there as `text/plain`, a form type, multipart
+or an untyped Blob, none of which asks first, or as a form posted with
+`enctype="text/plain"` whose one field spells a JSON object, and identity
+issued a link for the author's account and set `memql_ml` for the visitor's
+browser. A browser keeps that cookie from a top-level form post on any site
+and from a script on a deployable under the cluster's domain. Since
+`/auth/landing` and `/auth/magic-link/finish` refuse posts from other origins,
+no way was found to finish such a link, so this closes the start as defense in
+depth. The requests are in
+`component/identity/http/magic_link_foreign_origin_test.go`; no browser was
+tried.
 
 ## Required environment variables
 
