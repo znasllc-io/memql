@@ -112,12 +112,15 @@ Identity or Settings door admitted; an explicit Profile deny wins. Saved deep
 links resolve before destination-section admission. Desktop documents do not
 persist windows.
 
-This is the Profile and shell UI piece. Account switching, account-bound
-sessions/desktops and the primary-account-only administration boundary still
-depend on the unimplemented sign-in/separation piece. The UI does not simulate
-those boundaries with a local account selection. Import and storage top-ups
-remain separate unfinished pieces; production stamping/export activation stays
-under its existing operator hold.
+This is the Profile and shell UI piece. The engine's first account-switching
+push now records, defaults and switches a session's account, announces switches
+across nodes, binds the account at the stream, HTTP and UTCP entry points, and
+reports it through `MyAccess`; the `myAccounts` and `accountSwitch` builtins
+exist. The OS account chooser, dock name and Profile account list, account-bound
+desktops and the primary-account-only authorization boundary remain later
+pushes. The UI does not simulate those boundaries with a local account
+selection. Import and storage top-ups remain separate unfinished pieces;
+production stamping/export activation stays under its existing operator hold.
 
 Passkeys keep their existing RP IDs. The identity host publishes
 `/.well-known/webauthn` for WebAuthn Related Origin Requests from OS. Passkey

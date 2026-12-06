@@ -1,7 +1,7 @@
 ---
 title: Account switching -- a session acts in one account, chosen at sign-in and from Profile
 audience: internal
-status: approved by the owner on 2026-12-01; nothing is built; building starts once client approval push B (with the Option A interim rule) is on main; plan docs/superpowers/plans/2026-12-01-account-switching.md
+status: approved by the owner on 2026-12-01; Push 1 (the engine records and carries the session's account) is implemented on claude/account-switching and not yet on main; Pushes 2-4 remain; plan docs/superpowers/plans/2026-12-01-account-switching.md
 area: design
 owner: znas
 ---

@@ -193,6 +193,11 @@ type sessionAccountRetentionCandidate struct {
 // only the newest authSession version, in either the bare spelling a first
 // token carries or the canonical spelling a refreshed token carries. An older
 // revocation or expiry must not delete a session whose newest version stands.
+//
+// staged-data: MUST-NOT-GATE -- authSession is engine-owned identity state,
+// not promoted authoring data. Gating this read could hide an ended session
+// and leave its session_account row permanently unprunable, while withholding
+// no data from a caller: the sweep alone sees the payload.
 func readSessionAccountRetentionBatch(ctx context.Context, tx *sql.Tx, after string, limit int) ([]sessionAccountRetentionCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `
 SELECT sa.session_id, latest.payload
