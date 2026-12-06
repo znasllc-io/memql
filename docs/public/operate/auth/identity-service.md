@@ -94,7 +94,7 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
 | `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
-| `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
+| `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407). It answers the page that ran it: a page that is neither identity's nor MemQL OS gets a code for a callback on its own origin and nothing else ([sign-in-paths.md](sign-in-paths.md#passkey)) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
 | `POST /pair/codes` | Bearer JWT of a session that still stands | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
@@ -422,7 +422,8 @@ replicas, and a challenge can be redeemed once.
 
 - The cluster passkey RP ID comes from the hostname of
   `MEMQL_IDENTITY_BASE_URL`. OS can prompt via a configured related origin
-  or open the prompt on the identity host. A verified account front door
+  or open the prompt on the identity host; that window answers MemQL OS and
+  no other passkey client. A verified account front door
   has its own reserved RP scope. Existing credentials retain the RP ID at
   which they were registered.
 - Enrolment tokens are 15 minutes by default with a 24-hour ceiling; a longer

@@ -157,15 +157,34 @@ Properties worth knowing as an operator:
   than guess.
 - Challenges are server-minted, single-use, ceremony-tagged (a registration
   challenge cannot be redeemed as a login assertion), and TTL'd at 5 minutes.
-- The challenge store is **in-memory and therefore per-replica**. That is
-  correct for identity as deployed -- a ceremony is two requests seconds apart --
-  but it is the thing that has to move to the graph if identity is ever put
-  behind a round-robin mid-ceremony.
+- The challenge store is **shared**: challenges live in PostgreSQL, so the two
+  requests of a ceremony can reach different identity replicas, and a challenge
+  is redeemed once whichever replica finishes it.
 - A **sign-count regression** is refused and audited as the cloned-authenticator
   signal. A counter that is zero on both sides is NOT that case: iCloud Keychain
   and Windows Hello never implement counters and report 0 forever.
 - The login ceremony ends in the same OAuth auth code `/auth/complete` produces,
   PKCE binding intact. **No client learns which factor ran.**
+- **The ceremony answers the page that ran it, so what it hands over depends on
+  the page.** Every other sign-in sends the browser to the client's registered
+  callback; this one returns its code to its caller, who chose the client, the
+  callback and the PKCE challenge. So:
+  - On one of identity's own pages (identity's origin, or MemQL OS, which renders
+    the sign-in screen for every client) the sign-in is for whichever client the
+    page names, and it leaves identity's browser session, as a sign-in link does.
+  - On any other page the installation allows to prompt for a passkey (a
+    product's front page named in `MEMQL_IDENTITY_PLAN_FRAME_ORIGIN`) it produces
+    a code for a callback **on that page's own origin** and nothing else. A
+    callback anywhere else is refused (`403 callback_elsewhere`), the sign-in
+    that mints no code is refused (`403 first_party_elsewhere`), and identity's
+    browser session is not started. Each refusal is audited as
+    `passkey_login_denied` with the page and the client it asked for.
+
+  The page is read from the assertion the passkey signed, not from the request's
+  `Origin` header: a server can send any header, and cannot make a passkey sign
+  for a page the person was not on. Identity's passkey window (`/passkey`)
+  answers MemQL OS only, for the same reason: an assertion made there reads as
+  identity's own.
 
 The `/login` passkey button is a progressive enhancement twice over: the block
 renders hidden and only `passkey-login.js` reveals it, and it renders at all

@@ -172,6 +172,7 @@ func (s *Server) webauthnCeremony() (*webauthn.Ceremony, error) {
 		s.webauthnCeremonyValue, s.webauthnCeremonyErr = webauthn.New(webauthn.Config{
 			BaseURL:          s.Cfg.BaseURL,
 			UIOrigins:        s.passkeyUIOrigins(),
+			ShellOrigin:      s.Cfg.ShellOrigin(),
 			PlanFrameOrigin:  s.Cfg.PlanFrameOrigin,
 			PlanFrameOrigins: s.Cfg.PlanFrameOrigins,
 			DisplayName:      s.Cfg.BrandName,
