@@ -96,30 +96,35 @@ func TestSessionAccountRetentionDeletesOnlyEndedSessionsAndKeepsLastAccount(t *t
 		{name: "a-malformed", versions: []map[string]any{live(map[string]any{"expiresAt": "not-a-timestamp"})}},
 		{name: "b-revoked", canonical: true, ended: true, versions: []map[string]any{
 			live(nil),
-			live(map[string]any{"revokedAt": now.Add(-time.Minute).Format(time.RFC3339Nano)}),
+			live(map[string]any{"revokedAt": now.Add(-25 * time.Hour).Format(time.RFC3339Nano)}),
 		}},
 		{name: "c-latest-live", versions: []map[string]any{
-			live(map[string]any{"revokedAt": now.Add(-time.Minute).Format(time.RFC3339Nano)}),
+			live(map[string]any{"revokedAt": now.Add(-25 * time.Hour).Format(time.RFC3339Nano)}),
 			live(nil),
 		}},
 		{name: "d-expired", ended: true, versions: []map[string]any{live(map[string]any{
+			"expiresAt": now.Add(-25 * time.Hour).Format(time.RFC3339Nano),
+		})}},
+		// Recently expired is still within the safety window: a refresh that
+		// validated just before the deadline must not lose the account choice.
+		{name: "d2-recently-ended", versions: []map[string]any{live(map[string]any{
 			"expiresAt": now.Add(-time.Minute).Format(time.RFC3339Nano),
 		})}},
 		{name: "e-idle", ended: true, versions: []map[string]any{live(map[string]any{
-			"lastRefreshedAt": now.Add(-15 * 24 * time.Hour).Format(time.RFC3339Nano),
+			"lastRefreshedAt": now.Add(-15*24*time.Hour - 25*time.Hour).Format(time.RFC3339Nano),
 		})}},
 		{name: "f-max-age", ended: true, versions: []map[string]any{live(map[string]any{
-			"firstAuthenticatedAt": now.Add(-91 * 24 * time.Hour).Format(time.RFC3339Nano),
+			"firstAuthenticatedAt": now.Add(-90*24*time.Hour - 25*time.Hour).Format(time.RFC3339Nano),
 		})}},
 		{name: "g-max-created-at", ended: true, versions: []map[string]any{live(map[string]any{
 			"firstAuthenticatedAt": "",
-			"createdAt":            now.Add(-91 * 24 * time.Hour).Format(time.RFC3339Nano),
+			"createdAt":            now.Add(-90*24*time.Hour - 25*time.Hour).Format(time.RFC3339Nano),
 		})}},
 		{name: "h-live", versions: []map[string]any{live(nil)}},
 		{name: "i-missing-session-row"},
 		{name: "j-no-idle-stamp", versions: []map[string]any{live(map[string]any{"lastRefreshedAt": ""})}},
 		{name: "k-canonical-expired", canonical: true, ended: true, versions: []map[string]any{live(map[string]any{
-			"expiresAt": now.Add(-time.Minute).Format(time.RFC3339Nano),
+			"expiresAt": now.Add(-25 * time.Hour).Format(time.RFC3339Nano),
 		})}},
 	}
 
@@ -175,7 +180,7 @@ func TestSessionAccountRetentionHonoursTheLease(t *testing.T) {
 	sessionID := seedRetentionSession(t, db, suffix, retentionSessionSeed{
 		name: "lease", ended: true,
 		versions: []map[string]any{retentionFields(now, map[string]any{
-			"expiresAt": now.Add(-time.Minute).Format(time.RFC3339Nano),
+			"expiresAt": now.Add(-25 * time.Hour).Format(time.RFC3339Nano),
 		})},
 	}, now)
 
@@ -264,5 +269,46 @@ func TestSessionAccountRetentionKeepsMalformedSessionJSON(t *testing.T) {
 	}
 	if !retentionSessionExists(t, db, sessionID) {
 		t.Fatal("a wrong-shaped session row was treated as ended")
+	}
+}
+
+func TestSessionAccountRetentionDoesNotDeleteARefreshThatCommitsDuringTheSweep(t *testing.T) {
+	engine := sessionAccountCast(t)
+	db := engine.database().DB
+	suffix := id.NewShortId()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	sessionID := seedRetentionSession(t, db, suffix, retentionSessionSeed{
+		name: "refresh-race", ended: true,
+		versions: []map[string]any{retentionFields(now, map[string]any{
+			"expiresAt": now.Add(-25 * time.Hour).Format(time.RFC3339Nano),
+		})},
+	}, now)
+
+	pruner := &SessionAccountPruner{
+		DB: func() *sql.DB { return db }, Logger: retentionTestLogger(),
+		Now: func() time.Time { return now },
+	}
+	pruner.beforeDelete = func() {
+		// The old version was selected as long-ended. A refresh commits AFTER
+		// that selection but BEFORE the DELETE: the version fence must notice.
+		payload, err := json.Marshal(retentionFields(now, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`
+INSERT INTO "MemoryNodes" (id, "createdAt", "createdBy", schema, payload, metadata, "type", concept)
+VALUES ($1, $2, 'test', '{}'::jsonb, $3::jsonb, '{}'::jsonb, 'object', 'v1:identity:authSession')`, sessionID, now, string(payload)); err != nil {
+			t.Fatalf("refresh version: %v", err)
+		}
+	}
+	deleted, err := pruner.PruneOnce(context.Background())
+	if err != nil {
+		t.Fatalf("PruneOnce: %v", err)
+	}
+	if deleted != 0 {
+		t.Errorf("deleted = %d, want 0 after a refresh landed in the selection gap", deleted)
+	}
+	if !retentionSessionExists(t, db, sessionID) {
+		t.Fatal("the session renewed between selection and deletion lost its account row")
 	}
 }

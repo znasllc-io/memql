@@ -5,10 +5,12 @@ package memql
 //
 // session_account is useful only while its v1:identity:authSession stands. This
 // daily pass removes rows whose LATEST session version proves that the session
-// ended: revoked, past expiresAt, past the configured idle limit, or past the
-// configured absolute limit. The limits are identity's, supplied by the app;
-// the absolute rule uses firstAuthenticatedAt and falls back to the session
-// row's createdAt exactly as the refresh path does.
+// ended at least 24 hours ago: revoked, past expiresAt, past the configured
+// idle limit, or past the configured absolute limit. The limits are identity's,
+// supplied by the app; the absolute rule uses firstAuthenticatedAt and falls
+// back to the session row's createdAt exactly as the refresh path does. The
+// safety window keeps an expiry-boundary refresh out of deletion, and every
+// DELETE carries a latest-version fence in case one commits during the sweep.
 //
 // A missing session row or malformed JSON/timestamp is NOT evidence of an ended
 // session. It stays for a later pass. This matters during a rolling deploy and
@@ -42,6 +44,13 @@ const (
 	defaultSessionAccountRetentionInterval  = 24 * time.Hour
 	defaultSessionAccountRetentionBatchSize = 1000
 
+	// sessionAccountRetentionSafetyWindow keeps a recently-ended session's row
+	// for 24 hours after the end condition. Refresh can validate just before an
+	// expiry boundary and commit just after it; deleting only long-ended rows
+	// keeps that ordinary race away from retention. The latest-version fence in
+	// deleteEndedSessionAccounts covers a refresh landing during the sweep.
+	sessionAccountRetentionSafetyWindow = 24 * time.Hour
+
 	// sessionAccountRetentionLeaseKey is a stable cluster-wide lock name in
 	// PostgreSQL's bigint advisory-lock namespace ("memql_SA"). Do not reuse or
 	// change it: replicas running adjacent releases must exclude one another.
@@ -67,6 +76,10 @@ type SessionAccountPruner struct {
 
 	// Now is injectable for tests. Nil uses the current UTC time.
 	Now func() time.Time
+
+	// beforeDelete is a test-only seam for a refresh committing between a
+	// batch read and its DELETE. It is nil in production.
+	beforeDelete func()
 }
 
 // Run sweeps immediately and then on every Interval until ctx ends. The
@@ -152,18 +165,21 @@ func (p *SessionAccountPruner) pruneOnce(ctx context.Context) (deleted int64, le
 		if err != nil {
 			return 0, true, err
 		}
-		ids := make([]string, 0, len(batch))
+		ended := make([]sessionAccountRetentionCandidate, 0, len(batch))
 		for _, candidate := range batch {
-			ended, bad := sessionAccountRetentionEnded(candidate.payload, now, p.IdleTimeout, p.MaxAge)
+			isEnded, bad := sessionAccountRetentionEnded(candidate.payload, now, p.IdleTimeout, p.MaxAge)
 			if bad {
 				unreadable++
 			}
-			if ended {
-				ids = append(ids, candidate.sessionID)
+			if isEnded {
+				ended = append(ended, candidate)
 			}
 		}
-		if len(ids) > 0 {
-			n, err := deleteEndedSessionAccounts(ctx, tx, ids)
+		if len(ended) > 0 {
+			if p.beforeDelete != nil {
+				p.beforeDelete()
+			}
+			n, err := deleteEndedSessionAccounts(ctx, tx, ended)
 			if err != nil {
 				return 0, true, err
 			}
@@ -187,6 +203,7 @@ func (p *SessionAccountPruner) pruneOnce(ctx context.Context) (deleted int64, le
 type sessionAccountRetentionCandidate struct {
 	sessionID string
 	payload   []byte
+	version   time.Time
 }
 
 // readSessionAccountRetentionBatch reads a keyset page. The lateral join sees
@@ -200,10 +217,10 @@ type sessionAccountRetentionCandidate struct {
 // no data from a caller: the sweep alone sees the payload.
 func readSessionAccountRetentionBatch(ctx context.Context, tx *sql.Tx, after string, limit int) ([]sessionAccountRetentionCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `
-SELECT sa.session_id, latest.payload
+SELECT sa.session_id, latest.payload, latest."createdAt"
   FROM session_account sa
   LEFT JOIN LATERAL (
-    SELECT n.payload
+    SELECT n.payload, n."createdAt"
       FROM "MemoryNodes" n
      WHERE n.concept = 'v1:identity:authSession'
        AND n.id IN (sa.session_id, 'v1:identity:authSession:' || sa.session_id)
@@ -220,9 +237,11 @@ SELECT sa.session_id, latest.payload
 	var out []sessionAccountRetentionCandidate
 	for rows.Next() {
 		var candidate sessionAccountRetentionCandidate
-		if err := rows.Scan(&candidate.sessionID, &candidate.payload); err != nil {
+		var version sql.NullTime
+		if err := rows.Scan(&candidate.sessionID, &candidate.payload, &version); err != nil {
 			return nil, fmt.Errorf("session account retention: scan batch: %w", err)
 		}
+		candidate.version = version.Time
 		out = append(out, candidate)
 	}
 	if err := rows.Err(); err != nil {
@@ -231,9 +250,10 @@ SELECT sa.session_id, latest.payload
 	return out, nil
 }
 
-// sessionAccountRetentionEnded mirrors refresh/rotate.go's end conditions.
-// The second return reports malformed evidence. It does not veto a different,
-// well-formed condition that independently proves the session ended.
+// sessionAccountRetentionEnded mirrors refresh/rotate.go's end conditions,
+// then waits one safety window before calling the row disposable. The second
+// return reports malformed evidence. It does not veto a different, well-formed
+// condition that independently proves the session ended.
 func sessionAccountRetentionEnded(payload []byte, now time.Time, idleTimeout, maxAge time.Duration) (ended, unreadable bool) {
 	if len(payload) == 0 {
 		// No authSession row is unknown, not ended. Never infer deletion from it.
@@ -251,16 +271,18 @@ func sessionAccountRetentionEnded(payload []byte, now time.Time, idleTimeout, ma
 	}
 
 	if strings.TrimSpace(row.RevokedAt) != "" {
-		if _, ok := parseSessionAccountRetentionTime(row.RevokedAt); ok {
+		revoked, ok := parseSessionAccountRetentionTime(row.RevokedAt)
+		if !ok {
+			unreadable = true
+		} else if now.After(revoked.Add(sessionAccountRetentionSafetyWindow)) {
 			return true, false
 		}
-		unreadable = true
 	}
 	if strings.TrimSpace(row.ExpiresAt) != "" {
 		expires, ok := parseSessionAccountRetentionTime(row.ExpiresAt)
 		if !ok {
 			unreadable = true
-		} else if now.After(expires) {
+		} else if now.After(expires.Add(sessionAccountRetentionSafetyWindow)) {
 			return true, unreadable
 		}
 	}
@@ -268,7 +290,7 @@ func sessionAccountRetentionEnded(payload []byte, now time.Time, idleTimeout, ma
 		last, ok := parseSessionAccountRetentionTime(row.LastRefreshedAt)
 		if !ok {
 			unreadable = true
-		} else if now.After(last.Add(idleTimeout)) {
+		} else if now.After(last.Add(idleTimeout).Add(sessionAccountRetentionSafetyWindow)) {
 			return true, unreadable
 		}
 	}
@@ -286,7 +308,7 @@ func sessionAccountRetentionEnded(payload []byte, now time.Time, idleTimeout, ma
 				unreadable = true
 			}
 		}
-		if ok && now.After(first.Add(maxAge)) {
+		if ok && now.After(first.Add(maxAge).Add(sessionAccountRetentionSafetyWindow)) {
 			return true, unreadable
 		}
 	}
@@ -302,21 +324,34 @@ func parseSessionAccountRetentionTime(value string) (time.Time, bool) {
 	return parsed, err == nil
 }
 
-func deleteEndedSessionAccounts(ctx context.Context, tx *sql.Tx, ids []string) (int64, error) {
-	// An explicit placeholder list is deliberate: pgdriver does not encode a
-	// bare []string as a PostgreSQL array. One batch stays far below the
-	// protocol's parameter limit.
+func deleteEndedSessionAccounts(ctx context.Context, tx *sql.Tx, candidates []sessionAccountRetentionCandidate) (int64, error) {
+	// The version fence is part of the DELETE, not another read before it. A
+	// refresh that commits ANY newer authSession version between the batch read
+	// and this statement makes the candidate ineligible. The next pass judges
+	// that new version instead of deleting a renewed session's account.
+	//
+	// Explicit value pairs rather than a Go slice parameter: pgdriver does not
+	// encode a bare []string as a PostgreSQL array. One batch stays far below
+	// the protocol's parameter limit.
 	var statement strings.Builder
-	args := make([]any, 0, len(ids))
-	statement.WriteString(`DELETE FROM session_account WHERE session_id IN (`)
-	for i, sessionID := range ids {
+	args := make([]any, 0, 2*len(candidates))
+	statement.WriteString(`DELETE FROM session_account AS sa USING (VALUES `)
+	for i, candidate := range candidates {
 		if i > 0 {
 			statement.WriteByte(',')
 		}
-		fmt.Fprintf(&statement, "$%d", i+1)
-		args = append(args, sessionID)
+		fmt.Fprintf(&statement, "($%d,$%d)", 2*i+1, 2*i+2)
+		args = append(args, candidate.sessionID, candidate.version)
 	}
-	statement.WriteByte(')')
+	statement.WriteString(`) AS candidates(session_id, latest_version)
+WHERE sa.session_id = candidates.session_id
+  AND NOT EXISTS (
+    SELECT 1
+      FROM "MemoryNodes" AS n
+     WHERE n.concept = 'v1:identity:authSession'
+       AND n.id IN (sa.session_id, 'v1:identity:authSession:' || sa.session_id)
+       AND n."createdAt" > candidates.latest_version::timestamptz
+  )`)
 	result, err := tx.ExecContext(ctx, statement.String(), args...)
 	if err != nil {
 		return 0, fmt.Errorf("session account retention: delete ended sessions: %w", err)

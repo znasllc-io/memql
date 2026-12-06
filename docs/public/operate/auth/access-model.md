@@ -1082,13 +1082,15 @@ Push 1 does not reject a write merely because it names another account.
 ### Retention
 
 A daily engine pass on the identity replicas removes `session_account` rows
-whose latest `authSession` version is revoked, past `expiresAt`, past the
-configured idle limit, or past the configured absolute maximum. The absolute
-rule uses `firstAuthenticatedAt`, falling back to the session row's `createdAt`
-as refresh does. One replica holds a transaction-scoped PostgreSQL lease at a
-time; a crashed holder releases it automatically. Missing or malformed session
-data is kept rather than treated as ended, and `account_last_used` is always
-preserved.
+whose latest `authSession` version has been ended for at least **24 hours**:
+revoked, past `expiresAt`, past the configured idle limit, or past the
+configured absolute maximum. The absolute rule uses `firstAuthenticatedAt`,
+falling back to the session row's `createdAt` as refresh does. The safety window
+keeps a refresh racing the expiry boundary out of deletion, and a latest-version
+fence in the `DELETE` skips any candidate whose session version advances during
+the sweep. One replica holds a transaction-scoped PostgreSQL lease at a time; a
+crashed holder releases it automatically. Missing or malformed session data is
+kept rather than treated as ended, and `account_last_used` is always preserved.
 
 Regression coverage lives in `component/memql/session_account_db_test.go`,
 `component/memql/account_switch_builtin_db_test.go`,

@@ -63,9 +63,11 @@ package memql
 // # Retained data
 //
 // SessionAccountPruner (session_account_retention.go, Task 1.9) removes a
-// session's row once the latest authSession version proves the session ended:
-// revoked, expired, idle too long, or past the absolute maximum. Unknown or
-// malformed session data is kept rather than guessed away. A person's last
+// session's row once the latest authSession version proves the session has been
+// ended for at least 24 hours: revoked, expired, idle too long, or past the
+// absolute maximum. A latest-version fence in the DELETE protects a refresh
+// that commits during the sweep. Unknown or malformed session data is kept
+// rather than guessed away. A person's last
 // account is kept until their next choice overwrites it. Neither table is
 // exported or backed up (record section 1), so a restored cluster starts every
 // session again by section 2's rules.
