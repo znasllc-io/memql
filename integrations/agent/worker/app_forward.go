@@ -872,16 +872,25 @@ func forwardAppCall(
 	}
 }
 
-// appForwardReason renders one failed forward in an operator's terms, naming
-// the holding agent: the repair for an unreachable holder is on that node.
+// appForwardReason renders one failed forward in an operator's terms. An
+// unreachable holder is named, because the repair is on that node, and so is
+// a holder that answered with a refusal of its own. What this node decided or
+// saw for itself is given under its code, with nobody named as having
+// answered.
 func appForwardReason(out AppForwardOutcome, err error, holder string) string {
 	switch {
 	case out.ErrorCode == AppForwardHolderUnreachable || errors.Is(err, ErrNoPeerForNode):
 		return "the agent holding its stream (" + holder + ") is not reachable from this node"
-	case out.ErrorCode == "no_forwarded_authority" || out.ErrorCode == AppForwardWorkDestinationMismatch:
-		// Refused HERE, before anything was sent: nobody answered, so the line
-		// must not name the holder as the one that did. Regression for the
-		// second code: TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination.
+	case out.ErrorCode == "no_forwarded_authority" || out.ErrorCode == AppForwardWorkDestinationMismatch ||
+		out.ErrorCode == AppForwardHolderGone || out.ErrorCode == AppForwardTimeout:
+		// MADE HERE, AND NOBODY ANSWERED. The first two refuse before anything
+		// is sent; the last two say that no answer came back, and their own
+		// messages name the holder they waited for. None may read as the
+		// holder's answer. Regression:
+		// TestAForwardReasonNamesTheHolderOnlyWhenTheHolderAnswered, and on the
+		// paths themselves
+		// TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination
+		// and TestAHolderThatGoesAwayMidCallFailsFast.
 		return out.ErrorCode + ": " + out.ErrorMessage
 	case out.ErrorMessage != "" && out.ErrorCode != "" && !strings.HasPrefix(out.ErrorMessage, out.ErrorCode):
 		return out.ErrorCode + ": " + out.ErrorMessage + " (answered by " + holder + ")"

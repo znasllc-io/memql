@@ -94,10 +94,12 @@ func admitAppSession(ctx context.Context, prefs PreferencesReader, logger *slog.
 	// session's back-channel credential names the person and no Work
 	// destination, so an app that used it would read and write their MemQL OS
 	// work for a goal kept somewhere else. A step, and a turn with a picture or
-	// a file, are refused here. A TOOL-FREE turn uses no credential and is
-	// admitted, only on a machine that declares it runs the app without tools:
-	// a Cockpit that predates the declaration would run the same turn with its
-	// tools, which is the case the refusal is for.
+	// a file, are refused here. A TOOL-FREE turn gives the app no MemQL tool
+	// and is admitted, only on a machine that declares it runs the app without
+	// tools: a Cockpit that predates the declaration would run the same turn
+	// with its tools, which is the case the refusal is for. The credential is
+	// still sent with the session, and Cockpit uses it itself to store the
+	// session's transcript (memqlengine.AppDoorForDeployableWork, KNOWN LIMIT).
 	//
 	// The engine's router and app client ask the same rule before a call gets
 	// here; this is the last check in front of a machine, and the only one a

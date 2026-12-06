@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -465,6 +466,25 @@ func hopTurn(content string) memqlengine.AppCallRequest {
 	}
 }
 
+// ownTurn is the prompt one routed call in this file sends.
+//
+// EVERY CALL SENDS ITS OWN. The engine's repeat breaker is one per process and
+// counts identical calls by caller, app, prompt and schema
+// (memqlengine.AppCallFingerprint): the ninth within a minute is blocked, and
+// the route's next source answers in the app's place. Seven routed calls here
+// once shared one prompt with the hop's acceptance test
+// (TestAPlannerStructuredCallPreferringClaudeCodeIsServedThroughTheForward),
+// which made eight identical calls in the package. A second pass in one
+// process (-count=2) then failed four tests with the backup's answer where
+// the app's was wanted, and a ninth call would have done the same on the
+// first pass.
+func ownTurn(t *testing.T) string {
+	t.Helper()
+	return fmt.Sprintf("classify: rename a file (%s, turn %d)", t.Name(), turnsSent.Add(1))
+}
+
+var turnsSent atomic.Int64
+
 // THE ACCEPTANCE: a structured, tool-free call made from a deployable, whose
 // route prefers the app, is answered by the app on the laptop through the
 // agent holding the laptop's stream. It crosses through every place that asks
@@ -480,7 +500,7 @@ func TestADeployablesToolFreeCallIsAnsweredThroughTheHop(t *testing.T) {
 	ctx, cancel := callerCtx(t, destination)
 	defer cancel()
 
-	text, resolved, err := triage(t, ctx, rtr, "classify: rename a file")
+	text, resolved, err := triage(t, ctx, rtr, ownTurn(t))
 	if err != nil {
 		t.Fatalf("the deployable's call failed: %v", err)
 	}
@@ -516,7 +536,7 @@ func TestADeployablesToolFreeCallMovesOnFromALaptopThatMayRunTools(t *testing.T)
 	ctx, cancel := callerCtx(t, "site:canvas:production")
 	defer cancel()
 
-	text, _, err := triage(t, ctx, rtr, "classify: rename a file")
+	text, _, err := triage(t, ctx, rtr, ownTurn(t))
 	if err != nil {
 		t.Fatalf("the deployable's call failed instead of moving on: %v", err)
 	}
@@ -797,16 +817,31 @@ func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t 
 
 	inOS, cancelOS := callerCtx(t, "")
 	defer cancelOS()
-	if _, _, err := triage(t, inOS, rtr, "classify: rename a file"); err != nil {
+	// THE MACHINE IS CHOSEN, AND NOT REACHED BY A WALK. A call that named no
+	// machine would be walked across both, and the deployable's would still
+	// end on the laptop once the holder had passed the desktop over. One
+	// envelope a call, naming its machine, is what tells the two apart.
+	crossed := func() []string {
+		_, envelopes, _ := h.link.sent()
+		var machines []string
+		for _, envelope := range envelopes {
+			machines = append(machines, envelope.GetRegistrationId())
+		}
+		return machines
+	}
+	if _, _, err := triage(t, inOS, rtr, ownTurn(t)); err != nil {
 		t.Fatalf("the call in MemQL OS failed: %v", err)
 	}
 	if got := where(); len(got) != 1 || got[0] != "desktop" {
 		t.Fatalf("the call in MemQL OS opened on %v, want the desktop: unless it comes first, the deployable's call below shows nothing", got)
 	}
+	if got := crossed(); len(got) != 1 || got[0] != "desktop" {
+		t.Fatalf("the call in MemQL OS crossed the hop for %v, want one envelope, naming the desktop", got)
+	}
 
 	ctx, cancel := callerCtx(t, "site:canvas:production")
 	defer cancel()
-	text, _, err := triage(t, ctx, rtr, "classify: rename a file")
+	text, _, err := triage(t, ctx, rtr, ownTurn(t))
 	if err != nil {
 		t.Fatalf("the deployable's call failed: %v", err)
 	}
@@ -815,6 +850,9 @@ func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t 
 	}
 	if got := where(); len(got) != 2 || got[1] != "laptop" {
 		t.Fatalf("sessions opened on %v, want the deployable's on the laptop", got)
+	}
+	if got := crossed(); len(got) != 2 || got[1] != hopMachine {
+		t.Fatalf("envelopes crossed the hop for %v, want one more, naming the laptop: selection gives the deployable's call its machine, and the desktop is never asked", got)
 	}
 	if sessions, _ := h.harness.sessions(); len(sessions) != 2 || !sessions[1].InferenceOnly {
 		t.Fatalf("the deployable's session must open inference-only: %+v", sessions)
@@ -836,52 +874,69 @@ func (s *selectingStore) SelectAppForCall(_ context.Context, req memqlengine.App
 	return memqlengine.AppSelection{AppId: req.AppId, RegistrationId: hopMachine}, nil
 }
 
-// THE ENGINE'S CHOICE, ON A NODE THAT FORWARDS. Every node of a cluster chooses
-// through the engine's store, which chooses among the doors it is handed. On a
-// node that holds no stream those doors are read off the persisted rows, and
-// every machine on them is one to forward to. What each row says about running
-// the app without tools has to arrive with them: the engine's preference
+// WHAT A STORE THAT CHOOSES IS HANDED, ON A NODE THAT FORWARDS. Every node of a
+// cluster chooses through the engine's store, which chooses among the doors it
+// is handed. On a node that holds no stream those doors are read off the
+// persisted rows, and a machine whose row names another node as its holder is
+// one to forward to. What each row says about running the app without tools
+// has to arrive with them: the engine's preference
 // (TestAppSelectionDBGivesADeployablesToolFreeTurnAMachineThatDeclaresIt,
 // which includes machines another replica holds) reads nothing else.
+//
+// The store here is a stand-in that records what it was asked and chooses
+// nothing by it, so this is about the hand-over and not about the engine's
+// choice. The destination is not read on the way: a call in MemQL OS is handed
+// the same doors.
 func TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares(t *testing.T) {
-	h := newAppHop(t)
-	desktop := laptopRow()
-	desktop.RegistrationId, desktop.Name = "desktop", "desktop"
-	desktop.AppDescriptors = toolFreeLaptop(false)
-	laptop := laptopRow()
-	laptop.AppDescriptors = toolFreeLaptop(true)
-	store := &selectingStore{fakeFleet: &fakeFleet{machines: []Candidate{desktop, laptop}, owner: hopOwner}}
-	remote := NewRemoteAppInference(store, nil, h.link.router, hopPlanner, testLogger())
-	remote.clock = fleetNow
-	ctx, cancel := callerCtx(t, "site:canvas:production")
-	defer cancel()
+	for _, destination := range []string{"site:canvas:production", ""} {
+		t.Run("a call acting in "+destinationName(destination), func(t *testing.T) {
+			h := newAppHop(t)
+			desktop := laptopRow()
+			desktop.RegistrationId, desktop.Name = "desktop", "desktop"
+			desktop.AppDescriptors = toolFreeLaptop(false)
+			laptop := laptopRow()
+			laptop.AppDescriptors = toolFreeLaptop(true)
+			store := &selectingStore{fakeFleet: &fakeFleet{machines: []Candidate{desktop, laptop}, owner: hopOwner}}
+			remote := NewRemoteAppInference(store, nil, h.link.router, hopPlanner, testLogger())
+			remote.clock = fleetNow
+			ctx, cancel := callerCtx(t, destination)
+			defer cancel()
 
-	if _, err := remote.SelectApp(ctx, hopTurn("classify"), false, nil); err != nil {
-		t.Fatalf("selection failed: %v", err)
-	}
-	if store.asked != 1 || store.localOnly {
-		t.Fatalf("the store that chooses was asked %d time(s), local only = %v; want once, with machines on other replicas allowed", store.asked, store.localOnly)
-	}
-	want := map[string]bool{"desktop": false, hopMachine: true}
-	handed := 0
-	for _, door := range store.doors {
-		if door.AppId != workerservice.AppIdClaudeCode {
-			continue
-		}
-		for _, m := range door.Machines {
-			handed++
-			declares, known := want[m.RegistrationId]
-			if !known || m.InferenceOnly != declares {
-				t.Errorf("machine %q was handed to the engine's selector as running the app without tools = %v, want %v", m.RegistrationId, m.InferenceOnly, declares)
+			if _, err := remote.SelectApp(ctx, hopTurn("classify"), false, nil); err != nil {
+				t.Fatalf("selection failed: %v", err)
 			}
-			if m.LocalStream || !m.Forwardable {
-				t.Errorf("machine %q was handed over as local = %v, forwardable = %v; on this node every machine is reached through its holder", m.RegistrationId, m.LocalStream, m.Forwardable)
+			if store.asked != 1 || store.localOnly {
+				t.Fatalf("the store that chooses was asked %d time(s), local only = %v; want once, with machines on other replicas allowed", store.asked, store.localOnly)
 			}
-		}
+			want := map[string]bool{"desktop": false, hopMachine: true}
+			handed := 0
+			for _, door := range store.doors {
+				if door.AppId != workerservice.AppIdClaudeCode {
+					continue
+				}
+				for _, m := range door.Machines {
+					handed++
+					declares, known := want[m.RegistrationId]
+					if !known || m.InferenceOnly != declares {
+						t.Errorf("machine %q was handed to the store that chooses as running the app without tools = %v, want %v", m.RegistrationId, m.InferenceOnly, declares)
+					}
+					if m.LocalStream || !m.Forwardable {
+						t.Errorf("machine %q was handed over as local = %v, forwardable = %v; on this node every machine is reached through its holder", m.RegistrationId, m.LocalStream, m.Forwardable)
+					}
+				}
+			}
+			if handed != len(want) {
+				t.Fatalf("%d of %d machines were handed to the store that chooses, so the rest were not checked", handed, len(want))
+			}
+		})
 	}
-	if handed != len(want) {
-		t.Fatalf("%d of %d machines were handed to the engine's selector, so the rest were not checked", handed, len(want))
+}
+
+func destinationName(destination string) string {
+	if destination == "" {
+		return "MemQL OS"
 	}
+	return destination
 }
 
 // THE SENDER AND THE HOLDER MUST AGREE ON WHERE THE CALL ACTS. The node that
@@ -910,7 +965,7 @@ func TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination(t *testi
 			moved.WorkScope = c.standing
 			ctx := auth.ContextWithAccessAsGiven(bound, &moved)
 
-			text, _, err := triage(t, ctx, rtr, "classify: rename a file")
+			text, _, err := triage(t, ctx, rtr, ownTurn(t))
 			if err != nil {
 				t.Fatalf("the call failed instead of moving to the route's next source: %v", err)
 			}
@@ -921,7 +976,7 @@ func TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination(t *testi
 			// this node's own refusal under its own code, and nobody's answer.
 			// A context that had lost its authority altogether would be stopped
 			// one check earlier and read the same above.
-			_, err = h.remote.Call(ctx, hopTurn("classify: rename a file"))
+			_, err = h.remote.Call(ctx, hopTurn(ownTurn(t)))
 			var unavailable *memqlengine.AppUnavailable
 			if !errors.As(err, &unavailable) {
 				t.Fatalf("the call was not refused as unavailable: %v", err)

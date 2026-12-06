@@ -425,8 +425,10 @@ the session's credential is under *What is kept where*.
   runs the engine's selector on a database, on one node: machines that node
   holds, machines the doors mark as held by another replica, and a declaring
   machine that scores lower than the other.
-  `TestTheDoorsSayWhichMachinesRunTheAppWithoutTools` covers reading a row's
-  declaration into the doors.
+  `TestTheDoorsSayWhichMachinesRunTheAppWithoutTools` covers carrying a
+  registration's declaration into the doors; reading it off the stored row is
+  `TestInferenceOnlySurvivesTheRegistrationRow` and
+  `TestTheRoutingRowReaderKeepsInferenceOnly`.
   `TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`
   covers the embedded store's order.
   `TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares` shows that
@@ -441,9 +443,11 @@ the session's credential is under *What is kept where*.
   the older conditions that also need such a machine (an Auto goal's waiver
   for a tool-free turn, Kimi Code, and the inference-only layout schema) are
   decided after selection and get no such preference; and when the declaring
-  machine is set aside for a lapsed sign-in, the app client selects again,
-  the call goes to a machine that does not declare, and the caller is given
-  that machine's refusal and not the sign-in one.
+  machine is set aside for a lapsed sign-in, or under a route that takes any
+  app (`app:*`) its app is set aside for a usage limit, the app client
+  selects again, the call can go to a machine that does not declare, and the
+  caller is then given that machine's refusal and not the sign-in or
+  usage-limit one.
 - *The sender and the holder read one destination.* The forwarding node
   applies the rule to the actor on its context, and the holder to the actor
   it builds from the forwarded authority. `ForwardAppCall` refuses before
@@ -471,11 +475,15 @@ the session's credential is under *What is kept where*.
   minted and sent to the machine with every session. On a turn run without
   tools Cockpit asks the tools endpoint for nothing, so the app is given no
   MemQL tool that carries it. Cockpit uses it itself to store in the person's
-  Library the session's transcript and, when the app leaves files in the
-  session's workspace, those files and a list of them
-  (`cockpit/internal/worker/appsession`). Cockpit starts Claude Code and
-  Codex for such a turn with their own tools switched off
-  (`cockpit/internal/worker/harness`); that was read in the code and not run.
+  Library the session's transcript and any file the app left in the
+  session's workspace, and a list of them when one was stored or left out,
+  or when a store failed (`cockpit/internal/worker/appsession`). Those files
+  have no destination either. For such a turn Cockpit starts Claude Code
+  with an empty tool list, the Codex app-server with its shell, patch,
+  multi-agent and web-search features off, and Kimi Code under a profile
+  that lists no tools (`cockpit/internal/worker/harness`). That was read in
+  the code and not run, and whether those switches cover every tool each app
+  has was not established.
 - *Consequence, on purpose.* A deployable's steps, and its turns with pictures
   or files, go to the route's next source, which may be a paid vendor account,
   and a route that names only apps fails them with the reason.
@@ -641,8 +649,9 @@ matters:
   shared. A deployable's tool-free model call answered by an app is one
   source of them: the app session row keeps that call's prompt and structured
   answer, and the session's transcript, when one is stored, is a Library
-  file. The person reads both from every destination, MemQL OS included,
-  and so does a cluster owner, as for any session.
+  file, as is any file the app left in the session's workspace. The person
+  reads them from every destination, MemQL OS included, and so does a
+  cluster owner, as for any session.
 - **Vector search ranks before the destination is applied**
   (`integrations/harnessrecall`, the similarity operator, the training
   corpus). No content crosses, but another destination's rows can fill the

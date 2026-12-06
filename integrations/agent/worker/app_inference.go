@@ -279,12 +279,13 @@ func (a *AppInference) SelectApp(ctx context.Context, req memqlengine.AppCallReq
 // still holds the stream, and that the app is still allowed and signed in
 // there. Every refusal before the session starts says so, so the sender's
 // walk may go on. A call selection gave one machine has no other machine in
-// that walk: the app client selects again after a usage-limit refusal, a
-// sign-in refusal or a stop partway through a step (memqlengine's
-// appRefusalExclusion), and after any other refusal the route's next source
-// is tried. Only a call that names no machine is walked across the owner's
-// machines. It NEVER forwards again: a call crosses the mesh at most once, so
-// two replicas can never pass one call back and forth.
+// that walk: the app client selects again after a usage-limit or a sign-in
+// refusal (memqlengine's appRefusalExclusion; the stop partway through a step
+// that rule also lists comes from the session door and not from this one),
+// and any other refusal goes back to the route, which tries its next source
+// when it has one. Only a call that names no machine is walked across the
+// owner's machines. It NEVER forwards again: a call crosses the mesh at most
+// once, so two replicas can never pass one call back and forth.
 func (a *AppInference) ServeForwardedAppCall(ctx context.Context, registrationId string, req memqlengine.AppCallRequest) (memqlengine.AppCallResult, bool, error) {
 	if a == nil || a.runner == nil {
 		return memqlengine.AppCallResult{}, true,

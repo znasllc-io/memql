@@ -683,6 +683,9 @@ func TestAHolderThatGoesAwayMidCallFailsFast(t *testing.T) {
 		if err == nil || !errors.Is(err, memqlengine.ErrAppUnavailable) || !strings.Contains(err.Error(), hopHolder) {
 			t.Fatalf("err = %v, want a shut door naming the holder that went away", err)
 		}
+		if strings.Contains(err.Error(), "answered by") {
+			t.Fatalf("err = %v: the holder went away before it answered, so nothing in it was answered by the holder", err)
+		}
 		if ctx.Err() != nil {
 			t.Fatal("the call returned only because its own deadline passed")
 		}

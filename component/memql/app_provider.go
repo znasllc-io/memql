@@ -147,15 +147,16 @@ const AppDeployableWorkReason = "deployable work: an app session acts in MemQL O
 // earlier rule (no app door at all in a deployable) nothing could serve it.
 // Alternative not built: carrying the destination through the session, above.
 //
-// KNOWN LIMIT. The recording is the deployable's, and three things about an
-// answered turn are not: the session's own row (which keeps the prompt and the
-// structured answer), its transcript in the Library and the router's decision
-// record are kinds with no destination, so the person reads them from every
-// destination, MemQL OS included. The credential is still minted and sent
-// with every session. On a turn run without tools Cockpit asks the tools
-// endpoint for nothing, and it uses the credential itself to store in the
-// person's Library the session's transcript and, when the app leaves files in
-// the session's workspace, those files and a list of them
+// KNOWN LIMIT. The recording is the deployable's, and the rest of what an
+// answered turn leaves is not: the session's own row (which keeps the prompt
+// and the structured answer), what Cockpit stores in the Library for it and
+// the router's decision record are kinds with no destination, so the person
+// reads them from every destination, MemQL OS included. The credential is
+// still minted and sent with every session. On a turn run without tools
+// Cockpit asks the tools endpoint for nothing, and it uses the credential
+// itself to store in the person's Library the session's transcript and any
+// file the app left in the session's workspace, and a list of them when one
+// was stored or left out, or when a store failed
 // (cockpit/internal/worker/appsession). Decision map: "What a call acting in a
 // deployable does not do" (docs/internal/ops/harness-decisions.md).
 func AppDoorForDeployableWork(ctx context.Context, toolFree bool) (shut, onDeclaredMachine bool) {
