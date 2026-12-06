@@ -182,32 +182,35 @@ func (c *Connector) clearDeadGrant(ctx context.Context, store Store) error {
 	return err
 }
 
-// disconnectPersonalConnections marks the store owner's saved Shopify
-// connections to this store `disconnected`, so Settings -> Connections and the
-// storefront's store picker stop offering it as connected. A reinstall's
-// savePersonalConnection writes the same row back to active.
+// disconnectPersonalConnections marks every saved Shopify connection to this
+// store `disconnected` -- its owner's and those of the people listed under
+// connectedPeopleKey (a client account's managers, who may connect it:
+// mayReconnectStore) -- so Settings -> Connections and the storefront's store
+// picker stop offering it as connected. A reinstall's savePersonalConnection
+// writes the reinstalling person's row back to active.
 //
-// The OWNER's alone, read under their borrowed identity: a saved connection is
-// owner-tier and readable by nobody else, and Connect Shopify lets only the
-// store's owner connect a store that exists (managedTarget), so theirs is the
-// one there is.
+// Each person's rows are read under their own borrowed identity: a saved
+// connection is owner-tier and readable by nobody else. The first failure
+// stops the walk and is returned.
 func (c *Connector) disconnectPersonalConnections(ctx context.Context, store Store) error {
-	owner := strings.TrimSpace(store.OwnerUserID)
-	if owner == "" {
-		return nil
+	people := connectedPeople(store)
+	if owner := strings.TrimSpace(store.OwnerUserID); owner != "" {
+		people = append([]string{owner}, people...)
 	}
-	person := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, owner))
-	res, err := c.engine.Execute(person, "query externalConnectionsMine()")
-	if err != nil {
-		return fmt.Errorf("read the owner's saved connections: %w", err)
-	}
-	for _, row := range memql.MaterializeRows(res) {
-		if mapString(row, "provider") != ConnectorName || memql.BareShortId(mapString(row, "resourceId")) != store.ID || mapString(row, "status") != "active" {
-			continue
+	for _, who := range people {
+		person := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, who))
+		res, err := c.engine.Execute(person, "query externalConnectionsMine()")
+		if err != nil {
+			return fmt.Errorf("read a person's saved connections: %w", err)
 		}
-		call := renderCall("markExternalConnectionDisconnected", map[string]any{"connectionId": mapString(row, "id")})
-		if _, err := c.engine.Execute(person, call); err != nil {
-			return fmt.Errorf("mark a saved connection disconnected: %w", err)
+		for _, row := range memql.MaterializeRows(res) {
+			if mapString(row, "provider") != ConnectorName || memql.BareShortId(mapString(row, "resourceId")) != store.ID || mapString(row, "status") != "active" {
+				continue
+			}
+			call := renderCall("markExternalConnectionDisconnected", map[string]any{"connectionId": mapString(row, "id")})
+			if _, err := c.engine.Execute(person, call); err != nil {
+				return fmt.Errorf("mark a saved connection disconnected: %w", err)
+			}
 		}
 	}
 	return nil

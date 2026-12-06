@@ -147,11 +147,53 @@ func (c *Connector) managedTarget(ctx context.Context, shop, clientID string) (C
 	if err != nil {
 		return target, false
 	}
-	if found && (memql.BareShortId(prior.OwnerUserID) != memql.BareShortId(actor) || prior.AppClientID != clientID) {
+	if found && (prior.AppClientID != clientID || !c.mayReconnectStore(ctx, prior, storeID, actor)) {
 		return target, false
 	}
 	return ConnectTarget{ShopDomain: domain, StoreID: storeID, Store: prior, StoreFound: found}, true
 }
+
+// storeAccountReader is the engine's own read of the account a store row
+// records (memql.MemQLEngine.RecordedAccountOfRow) and of the role a client
+// account gave a person (InClientAccount), asked as an optional interface. An
+// engine that cannot answer reconnects nobody but the store's owner.
+type storeAccountReader interface {
+	RecordedAccountOfRow(ctx context.Context, concept, id string) (string, bool, error)
+	InClientAccount(ctx context.Context, userID, accountID string) auth.AccountRole
+}
+
+// mayReconnectStore is who may connect a store that already has a row, on the
+// same app (managedTarget checks the app). The connect keeps the row's owner
+// (connect_write.go step 12), so this decides only whose Shopify approval may
+// replace the store's grant:
+//
+//   - the store's owner, as before;
+//   - for a store recorded under a CLIENT account, a person that account added
+//     as Admin or above (Admin, Developer, Owner): the people the account
+//     itself trusts to manage it (MayManageClientAccount's floor). Being primary
+//     staff is not enough, which is the client boundary's rule: a client's
+//     store is the client's, and the account decides who works on it.
+//
+// Anyone else is refused, as before: a primary-account store, or one that
+// names no owner, stays its owner's (or a cluster owner's, through the
+// per-storefront flow). A row whose account cannot be read is a no.
+func (c *Connector) mayReconnectStore(ctx context.Context, prior Store, storeID, actor string) bool {
+	owner := memql.BareShortId(strings.TrimSpace(prior.OwnerUserID))
+	if owner != "" && owner == memql.BareShortId(actor) {
+		return true
+	}
+	reader, ok := c.engine.(storeAccountReader)
+	if !ok {
+		return false
+	}
+	account, found, err := reader.RecordedAccountOfRow(ctx, conceptShopifyStore, storeID)
+	if err != nil || !found {
+		return false
+	}
+	// InClientAccount answers "" for the primary account and for no account.
+	return auth.AccountRoleRank(reader.InClientAccount(ctx, actor, account)) >= auth.AccountRoleRank(auth.AccountAdmin)
+}
+
 func (i *Integration) handleAccountConnectBegin(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	c := i.connector
 	actor, err := callerUserID(ctx)
@@ -233,7 +275,56 @@ func (c *Connector) writeManagedConnection(ctx context.Context, state *identity.
 	if kept != "" && !c.savePersonalConnection(ctx, state, grant.StoreID, role) {
 		return connectReasonExchangeFailed, kept
 	}
+	if kept != "" {
+		c.recordConnectedPerson(ctx, grant.StoreID, state.UserId)
+	}
 	return result, kept
+}
+
+// connectedPeopleKey is the store health key listing the people, other than
+// its owner, who connected the store through Settings -> Connections
+// (mayReconnectStore lets a client account's managers do so). Each has a saved
+// connection of their own, which an uninstall marks disconnected along with the
+// owner's (disconnectPersonalConnections). Health, not a store field, for the
+// reason storefrontKeyScopesKey gives.
+const connectedPeopleKey = "connectedUserIds"
+
+// recordConnectedPerson adds a person who connected the store to
+// connectedPeopleKey unless they own it or are listed. A failure is logged:
+// the connect stands, and only that person's saved connection would outlive an
+// uninstall.
+//
+// ponytail: read-then-write without a lock; two people connecting the same
+// store at the same instant can drop one name. Take acquireConnectApp's lock
+// here if that ever matters.
+func (c *Connector) recordConnectedPerson(ctx context.Context, storeID, userID string) {
+	person := strings.TrimSpace(userID)
+	store, found, err := c.storeByID(operatorContext(ctx), storeID)
+	if err != nil || !found || memql.BareShortId(person) == "" || memql.BareShortId(store.OwnerUserID) == memql.BareShortId(person) {
+		return
+	}
+	people := connectedPeople(store)
+	for _, p := range people {
+		if memql.BareShortId(p) == memql.BareShortId(person) {
+			return
+		}
+	}
+	if err := c.recordStoreHealthKey(ctx, storeID, connectedPeopleKey, toAny(append(people, person)), nil); err != nil {
+		c.logger.Warn("shopify: Connect could not record who connected the store; an uninstall would leave their saved connection", "store", storeID, "error", err.Error())
+	}
+}
+
+// connectedPeople is connectedPeopleKey's list, each id spelled as Connect
+// had it (the signed-in person's own), blanks dropped. Compare by bare id.
+func connectedPeople(store Store) []string {
+	raw, _ := store.Health[connectedPeopleKey].([]any)
+	var out []string
+	for _, v := range raw {
+		if s, _ := v.(string); memql.BareShortId(strings.TrimSpace(s)) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
 }
 
 // Install links are operator configuration, never a caller-selected redirect.
