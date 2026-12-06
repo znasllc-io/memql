@@ -793,6 +793,14 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		return nil, meta, err
 	}
 
+	// A STORED JOB IS SET UP FROM MEMQL OS (work_stored_jobs.go). Here, with
+	// the checks above and for their reasons: the answer is a property of the
+	// concept and of where the caller acts, so it covers the named mutations
+	// and a raw write alike, and a refused write reads nothing.
+	if err := guardStoredJobWrite(ctx, conceptMeta.Name); err != nil {
+		return nil, meta, err
+	}
+
 	// RETIRED CONCEPT: registered, readable, CLOSED TO NEW WRITES (memql#3756).
 	// A promoted concept demoted while rows already existed under it keeps its
 	// registry entry precisely so those rows stay readable -- which means the
