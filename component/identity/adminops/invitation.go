@@ -67,8 +67,6 @@ type UserInvitation struct {
 	// TTLSeconds overrides the default lifetime. 0 uses invitation.DefaultTTL;
 	// anything above invitation.MaxTTL is clamped down to it.
 	TTLSeconds int
-	// SourceIP is the origin address, for the audit trail.
-	SourceIP string
 	// GroupIds are the groups the recipient JOINS on acceptance (epic
 	// memql#5165, section G). Empty is the ordinary case and joins nobody.
 	//

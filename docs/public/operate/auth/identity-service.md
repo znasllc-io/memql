@@ -1274,6 +1274,13 @@ every request.
   `v1:identity:auditEvent` (in addition to slog). Retention is
   controlled by `MEMQL_IDENTITY_AUDIT_LOG_RETENTION_DAYS` (default 365).
   Routine mechanics land on a SECOND concept -- see below.
+- An identity admin action (`IdentityAdminMsg`) records the address it came
+  from on every audit event it writes, and an enrolment link's row records
+  the same address. The stream hands it over, never the message: the address
+  the bff's WebSocket bridge vouched for (MemQL OS's streams come from the
+  bridge over loopback), else the right-most `X-Forwarded-For` entry, else
+  the peer (`streamSourceAddress`, `component/grpc/source_address.go`;
+  [MemQL OS](../memql-os.md#cross-origin-xhr-only)).
 
 ## Two logs: decisions, and mechanics
 

@@ -61,6 +61,12 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 	if ac := s.ensureAccess(ctx); ac != nil {
 		ctx = auth.ContextWithAccess(ctx, ac)
 	}
+	// The address the request came from, for every audit event the action
+	// writes and for the enrolment link's row (adminops.ContextWithSourceIP).
+	// It is read from the stream (streamSourceAddress, source_address.go) and
+	// never from the message: an audit field a caller can set is an audit
+	// field a caller can forge.
+	ctx = adminops.ContextWithSourceIP(ctx, streamSourceAddress(ctx))
 
 	var res adminops.Result
 	switch req := msg.GetRequest().(type) {
@@ -117,17 +123,12 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 		res = svc.IssueEnrolmentLink(ctx, adminops.EnrolmentLink{
 			UserId:     p.GetUserId(),
 			TTLSeconds: int(p.GetTtlSeconds()),
-			// The stream's peer address, not a caller-supplied value: an
-			// audit field a caller can set is an audit field a caller can
-			// forge.
-			SourceIP: extractRequestMeta(ctx).ClientIP,
 		})
 	case *memqlv1.IdentityAdminMsg_RevokeEnrolmentLink:
 		res = svc.RevokeEnrolmentLink(ctx, req.RevokeEnrolmentLink.GetEnrolmentTokenId())
 	case *memqlv1.IdentityAdminMsg_RotateRecoveryKey:
-		// No SourceIP threaded through: the recovery-key row has no sourceIP
-		// field, and the audit event this writes gets the address from the
-		// stream's own metadata the same way every other admin event does.
+		// The recovery-key row has no sourceIP field; the audit event this
+		// writes names the address from ctx, as every admin event does.
 		res = svc.RotateRecoveryKey(ctx, req.RotateRecoveryKey.GetUserId())
 	case *memqlv1.IdentityAdminMsg_IssueUserInvitation:
 		p := req.IssueUserInvitation
@@ -137,9 +138,10 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 			TTLSeconds: int(p.GetTtlSeconds()),
 			// The groups the recipient joins on acceptance (epic
 			// memql#5165, section G). A caller-supplied value, and
-			// deliberately so -- unlike SourceIP below, this is a CHOICE the
-			// inviter is making, and every id is validated against an active
-			// group and against the rank rule before anything is written.
+			// deliberately so -- unlike the address on ctx, this is a CHOICE
+			// the inviter is making, and every id is validated against an
+			// active group and against the rank rule before anything is
+			// written.
 			GroupIds: p.GetGroupIds(),
 			// The account the recipient joins and the role it gives them
 			// there (client approval, steps 2 and 4): the inviter's CHOICE,
@@ -147,10 +149,6 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 			// about them in that account, asked by adminops as this caller.
 			AccountId:   p.GetAccountId(),
 			AccountRole: p.GetAccountRole(),
-			// The stream's peer address, not a caller-supplied value, for the
-			// reason IssueEnrolmentLink states: an audit field a caller can
-			// set is an audit field a caller can forge.
-			SourceIP: extractRequestMeta(ctx).ClientIP,
 		})
 	case *memqlv1.IdentityAdminMsg_RevokeUserInvitation:
 		res = svc.RevokeUserInvitation(ctx, req.RevokeUserInvitation.GetInvitationId())

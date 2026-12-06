@@ -225,6 +225,27 @@ would let a caller choose the address behind an ingress that appends to the
 header. The test is `TestIdentityKeysAnOSSignInOnItsVisitor`
 (`component/edge/identity_proxy_client_address_test.go`).
 
+**The bff hears it too, and admin actions record it** (2026-12-06). The
+relay to the bff (`newBFFProxy`: the stream, shopper forms, access codes and
+calls) sends the same single entry where it used to send the ingress pod
+(`TestTheBFFHearsTheVisitor`, `component/edge/proxy_client_address_test.go`).
+The bff's WebSocket bridge opens each browser's stream to its own process, so
+the stream itself comes from loopback. The bridge therefore vouches for the
+address its request came from, in stream metadata carrying a key only that
+process holds, so a client cannot vouch for itself
+(`TestTheBridgeVouchesForTheAddressItsRequestCameFrom`,
+`component/server/memqlws/client_address_test.go`). Every identity admin
+action (`IdentityAdminMsg`: roles and profiles, invitations, enrolment links,
+recovery keys, tokens, cluster settings) records that address on each audit
+event it writes, and an enrolment link's row records it too
+(`TestAnAdminActionNamesTheAddressItCameFrom`,
+`component/grpc/identity_admin_source_address_test.go`). The rows a person
+writes do not: the `geo.ip` in their metadata stays the stream's own view,
+the bridge's loopback address, because the privacy notice describes a network
+address on security records and not on what a person writes. A caller inside
+the cluster can still reach the bff without passing the ingress and write the
+header itself; what it can misstate is where it was, never who it is.
+
 ### Clusters with authentication disabled
 
 `MEMQL_IDENTITY_ENABLED=false` makes every node admit its stream as a synthetic

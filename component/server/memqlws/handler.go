@@ -17,6 +17,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/metrics"
+	"github.com/znasllc-io/memql/core/clientaddr"
 	"github.com/znasllc-io/memql/core/grpclimits"
 	"github.com/znasllc-io/memql/core/id"
 	"google.golang.org/grpc"
@@ -327,6 +328,22 @@ func (h *Handler) openStream(ctx context.Context, r *http.Request) (memqlv1.Memq
 
 	client := memqlv1.NewMemqlServiceClient(conn)
 	md := metadataFromRequest(r)
+	// THE STREAM LEARNS WHERE ITS REQUEST CAME FROM (2026-12-06;
+	// TestTheBridgeVouchesForTheAddressItsRequestCameFrom). This stream's peer
+	// is loopback, the bridge itself, for every browser, so on its own the
+	// stream names no address on the security records an action taken on it
+	// writes (the identity admin audit events and enrolment link rows, read
+	// through component/grpc's streamSourceAddress). The bridge vouches for
+	// the address the HTTP request came from: the
+	// right-most X-Forwarded-For entry, which the ingress writes for a direct
+	// request and the edge for one MemQL OS relays, else the peer. Its own key,
+	// never x-forwarded-for, because the stream records that one on every row a
+	// person writes (component/metadata, geo.ip). A caller cannot set it: the
+	// metadata is built here, from nothing the browser sent under that name,
+	// and the value carries this process's key (core/clientaddr).
+	if addr, ok := clientaddr.FromRequest(r); ok {
+		md.Set(clientaddr.VouchKey, clientaddr.Vouch(addr))
+	}
 	streamCtx := metadata.NewOutgoingContext(ctx, md)
 
 	stream, err := client.Stream(streamCtx)
