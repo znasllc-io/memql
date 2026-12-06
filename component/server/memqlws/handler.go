@@ -1170,6 +1170,12 @@ func metadataFromRequest(r *http.Request) metadata.MD {
 		if door := strings.TrimSpace(r.Header.Get(frontdoor.DoorAccountHeader)); door != "" {
 			md.Set(strings.ToLower(frontdoor.DoorAccountHeader), door)
 		}
+		// Preserve the request's actual host as well as the edge's account
+		// stamp. The stream requires them to agree before treating the session
+		// as door-scoped; a native api.<door> stream needs no stamp at all.
+		if host := strings.TrimSpace(r.Host); host != "" {
+			md.Set(strings.ToLower(frontdoor.RequestHostHeader), host)
+		}
 	}
 	return md
 }

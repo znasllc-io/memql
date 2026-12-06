@@ -1072,8 +1072,10 @@ Stream open and rotation read through `SessionAccountFor`. HTTP and UTCP use a
 bounded two-second per-node memo, which the announcement invalidates. A failed
 read binds no account, is logged, and is not cached, so the next request tries
 again. On an account front door, the edge strips any client-supplied door
-header and stamps its own; the engine accepts it only after confirming a live
-door row.
+header and stamps its own. The engine accepts that stamp only when it matches
+the account resolved from the request's actual host. A native
+`api.<reservedName>` request reaches the BFF directly and resolves the same live
+door from its host alone.
 
 New rows follow the bound account through `CallAccount`, and organization-owned
 writes use it as their default organization. This is stamping, not narrowing:

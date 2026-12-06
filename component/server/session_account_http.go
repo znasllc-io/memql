@@ -20,8 +20,9 @@ package server
 // (auth.ContextWithSessionAccount records whom).
 //
 // THE DOOR. The edge stamps frontdoor.DoorAccountHeader; anything that reaches
-// the bff's API host directly can write it, so it counts only when a live door
-// row names that account (MemQLEngine.LiveDoorAccount).
+// the bff's ordinary API host directly can write it, so it counts only when it
+// matches DoorAccountForHost(r.Host). A direct api.<reservedName> request needs
+// no stamp: its host alone resolves the live door row.
 //
 // A FAILED READ BINDS NOTHING for that request and logs a warning with the
 // subject. The next request reads again (nothing is cached on failure), so
@@ -37,13 +38,14 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/frontdoor"
+	memqlengine "github.com/znasllc-io/memql/component/memql"
 )
 
 // HTTPSessionAccounts is the engine's half of the HTTP binding. The engine
 // implements it; the interface lets a test answer without a database.
 type HTTPSessionAccounts interface {
 	BoundSessionAccount(ctx context.Context, sessionID, userID, door string) (auth.SessionAccount, error)
-	LiveDoorAccount(ctx context.Context, account string) bool
+	DoorAccountForHost(ctx context.Context, host string) string
 }
 
 // bindSessionAccount returns r carrying the session's account when r is a
@@ -63,9 +65,15 @@ func bindSessionAccount(r *http.Request, src HTTPSessionAccounts, logger *slog.L
 	if sid == "" {
 		return r
 	}
-	door := ""
-	if h := strings.TrimSpace(r.Header.Get(frontdoor.DoorAccountHeader)); h != "" && len(r.Header.Values(frontdoor.DoorAccountHeader)) == 1 && src.LiveDoorAccount(ctx, h) {
-		door = h
+	fromHost := src.DoorAccountForHost(ctx, r.Host)
+	door := fromHost
+	if values := r.Header.Values(frontdoor.DoorAccountHeader); len(values) > 0 {
+		// A stamp is only evidence about THIS request when it agrees with the
+		// request's own host. Multiple or contradictory stamps bind no door.
+		door = ""
+		if len(values) == 1 && memqlengine.BareShortId(strings.TrimSpace(values[0])) != "" && memqlengine.BareShortId(strings.TrimSpace(values[0])) == fromHost {
+			door = fromHost
+		}
 	}
 	got, err := src.BoundSessionAccount(ctx, sid, userID, door)
 	if err != nil {

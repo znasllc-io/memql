@@ -21,18 +21,17 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/frontdoor"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
-	memqlengine "github.com/znasllc-io/memql/component/memql"
 )
 
 const accountStreamUser = "v1:identity:user:account-stream"
 
 // fakeSessionAccounts answers per session id and records every question.
 type fakeSessionAccounts struct {
-	mu      sync.Mutex
-	answers map[string]auth.SessionAccount // by bare session id
-	err     error
-	asked   []fakeSessionAsk
-	doors   map[string]bool
+	mu        sync.Mutex
+	answers   map[string]auth.SessionAccount // by bare session id
+	err       error
+	asked     []fakeSessionAsk
+	doorHosts map[string]string // exact request host -> bare account
 }
 
 type fakeSessionAsk struct{ sid, user, door string }
@@ -47,10 +46,10 @@ func (f *fakeSessionAccounts) SessionAccountFor(_ context.Context, sid, user, do
 	return f.answers[sid], nil
 }
 
-func (f *fakeSessionAccounts) LiveDoorAccount(_ context.Context, account string) bool {
+func (f *fakeSessionAccounts) DoorAccountForHost(_ context.Context, host string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.doors[memqlengine.BareShortId(account)]
+	return f.doorHosts[host]
 }
 
 func (f *fakeSessionAccounts) calls() []fakeSessionAsk {
@@ -179,15 +178,22 @@ func TestATokenWithNoSessionIdBindsNothing(t *testing.T) {
 	}
 }
 
+func doorMetadata(host, account string) metadata.MD {
+	md := metadata.Pairs(strings.ToLower(frontdoor.RequestHostHeader), host)
+	if account != "" {
+		md.Set(strings.ToLower(frontdoor.DoorAccountHeader), account)
+	}
+	return md
+}
+
 // The door the stream arrived through starts the session in that account, but
-// only a live door is believed.
+// only when the host and the edge's stamp resolve to the same account.
 func TestADoorHeaderWithALiveDoorStartsTheSessionInThatAccount(t *testing.T) {
 	src := &fakeSessionAccounts{
-		answers: map[string]auth.SessionAccount{"sess-4": {Account: "client", SetBy: auth.SessionAccountDoor}},
-		doors:   map[string]bool{"client": true},
+		answers:   map[string]auth.SessionAccount{"sess-4": {Account: "client", SetBy: auth.SessionAccountDoor}},
+		doorHosts: map[string]string{"app.memql.client.test": "client", "api.memql.client.test": "client"},
 	}
-	md := metadata.Pairs("x-memql-door-account", "client")
-	s := accountStream(t, src, ownClaims("sess-4"), md)
+	s := accountStream(t, src, ownClaims("sess-4"), doorMetadata("app.memql.client.test", "client"))
 	if ctx, _ := s.callerContext(); true {
 		if got, ok := boundAccount(t, ctx); !ok || got.Account != "client" || got.SetBy != auth.SessionAccountDoor {
 			t.Fatalf("carried %+v (bound %v)", got, ok)
@@ -198,21 +204,40 @@ func TestADoorHeaderWithALiveDoorStartsTheSessionInThatAccount(t *testing.T) {
 	}
 }
 
+// A native api.<reservedName> request reaches the bff directly: the host alone
+// resolves the door, without an edge stamp.
+func TestANativeAPIDoorStartsTheSessionInItsAccount(t *testing.T) {
+	src := &fakeSessionAccounts{
+		answers:   map[string]auth.SessionAccount{"sess-api": {Account: "client", SetBy: auth.SessionAccountDoor}},
+		doorHosts: map[string]string{"api.memql.client.test": "client"},
+	}
+	s := accountStream(t, src, ownClaims("sess-api"), metadata.Pairs(":authority", "api.memql.client.test"))
+	if ctx, _ := s.callerContext(); true {
+		if got, ok := boundAccount(t, ctx); !ok || got.Account != "client" || got.SetBy != auth.SessionAccountDoor {
+			t.Fatalf("carried %+v (bound %v)", got, ok)
+		}
+	}
+	if c := src.calls(); len(c) != 1 || c[0].door != "client" {
+		t.Fatalf("the engine was asked %+v, want the API door", c)
+	}
+}
+
 func TestADoorHeaderNamingNoLiveDoorIsIgnored(t *testing.T) {
 	src := &fakeSessionAccounts{
-		answers: map[string]auth.SessionAccount{"sess-5": {Account: "self", SetBy: auth.SessionAccountDefault}},
-		doors:   map[string]bool{"client": true},
+		answers:   map[string]auth.SessionAccount{"sess-5": {Account: "self", SetBy: auth.SessionAccountDefault}},
+		doorHosts: map[string]string{"app.memql.client.test": "client", "api.memql.client.test": "client"},
 	}
-	// A client reaching the API host directly writes the header: an account
-	// with no live door, two copies, and the header's own spelling.
+	twoCopies := doorMetadata("app.memql.client.test", "client")
+	twoCopies.Append(strings.ToLower(frontdoor.DoorAccountHeader), "client")
 	for name, md := range map[string]metadata.MD{
-		"no live door":   metadata.Pairs("x-memql-door-account", "third"),
-		"two copies":     metadata.Pairs("x-memql-door-account", "client", "x-memql-door-account", "client"),
-		"blank":          metadata.Pairs("x-memql-door-account", "  "),
-		"not the header": metadata.Pairs("x-memql-door", "client"),
+		"another door":        doorMetadata("app.memql.client.test", "third"),
+		"ordinary host":       doorMetadata("example.com", "client"),
+		"two copies":          twoCopies,
+		"blank":               doorMetadata("app.memql.client.test", "  "),
+		"wrong metadata name": metadata.Pairs("x-memql-door", "client", strings.ToLower(frontdoor.RequestHostHeader), "example.com"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			fresh := &fakeSessionAccounts{answers: src.answers, doors: src.doors}
+			fresh := &fakeSessionAccounts{answers: src.answers, doorHosts: src.doorHosts}
 			s := accountStream(t, fresh, ownClaims("sess-5"), md)
 			ctx, _ := s.callerContext()
 			if _, ok := boundAccount(t, ctx); !ok {
@@ -223,7 +248,6 @@ func TestADoorHeaderNamingNoLiveDoorIsIgnored(t *testing.T) {
 			}
 		})
 	}
-	_ = frontdoor.DoorAccountHeader // the metadata key is its lower-cased spelling
 }
 
 // A rotation reads the row again for the credential rotated in, and a rotation

@@ -24,10 +24,10 @@ package memql
 // forwards none.
 //
 // THE DOOR. The edge stamps the account whose front door a request came through
-// (frontdoor.DoorAccountHeader). The WebSocket bridge hands it to the stream as
-// gRPC metadata. It is a pointer to verify, never a credential: it is used only
-// when LiveDoorAccount finds a live door row for that account, because a client
-// that reaches the bff's own API host can write the header itself.
+// (frontdoor.DoorAccountHeader). The WebSocket bridge hands it and the original
+// host to the stream as gRPC metadata. The stamp is used only when it matches
+// the account resolved from that host. A native api.<reservedName> stream needs
+// no stamp: its host alone resolves the same live door row.
 //
 // A FAILED READ BINDS NOTHING for that request and logs a warning naming the
 // subject. It is retried by a later request, no sooner than
@@ -65,7 +65,7 @@ const sessionAccountRetryEvery = 2 * time.Second
 // exists so a stream test can answer without a database.
 type sessionAccountSource interface {
 	SessionAccountFor(ctx context.Context, sessionID, userID, door string) (auth.SessionAccount, error)
-	LiveDoorAccount(ctx context.Context, account string) bool
+	DoorAccountForHost(ctx context.Context, host string) string
 }
 
 var _ sessionAccountSource = (*memqlengine.MemQLEngine)(nil)
@@ -115,8 +115,10 @@ func ownSessionID(ctx context.Context, ac *auth.AccessContext) string {
 	return sessionIdFromClaims(ctx)
 }
 
-// doorAccountFromStream is the account named by the door header the stream
-// arrived with, kept only when a live front door row confirms it.
+// doorAccountFromStream resolves the stream's actual host. A native
+// api.<reservedName> stream needs no stamp; an edge-stamped account is accepted
+// only when it is the SAME account that host resolves to. A live door elsewhere
+// in the cluster cannot make an ordinary-host header true.
 func (s *streamSession) doorAccountFromStream(src sessionAccountSource) string {
 	if src == nil || s.stream == nil {
 		return ""
@@ -126,12 +128,29 @@ func (s *streamSession) doorAccountFromStream(src sessionAccountSource) string {
 	if !ok {
 		return ""
 	}
+	hostValues := md.Get(strings.ToLower(frontdoor.RequestHostHeader))
+	if len(hostValues) > 1 {
+		return ""
+	}
+	host := ""
+	if len(hostValues) == 1 {
+		host = strings.TrimSpace(hostValues[0])
+	}
+	if host == "" {
+		if authority := md.Get(":authority"); len(authority) == 1 {
+			host = strings.TrimSpace(authority[0])
+		}
+	}
+	fromHost := src.DoorAccountForHost(ctx, host)
 	vals := md.Get(strings.ToLower(frontdoor.DoorAccountHeader))
+	if len(vals) == 0 {
+		return fromHost
+	}
 	if len(vals) != 1 {
 		return ""
 	}
 	door := memqlengine.BareShortId(strings.TrimSpace(vals[0]))
-	if door == "" || !src.LiveDoorAccount(ctx, door) {
+	if door == "" || door != fromHost {
 		return ""
 	}
 	return door

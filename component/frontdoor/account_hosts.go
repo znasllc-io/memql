@@ -133,42 +133,37 @@ func AccountCertificateSANs(reservedName string) []string {
 	return out
 }
 
-// AccountReservedNameFromAppHost is the inverse of
-// AccountRoleHost(AccountRoleApp, name): it recovers the reserved name from
-// the `app.` host the edge was asked for, and reports whether the host was one
-// at all.
-//
-// # WHY THE EDGE STRIPS RATHER THAN THE QUERY COMPOSING
-//
-// A row stores `memql.acme.com`, not `app.memql.acme.com`, and a DSL filter
-// compiles to SQL over stored fields -- it cannot prepend a label. So one side
-// has to do the composition, and doing it HERE keeps the pair together: the
-// label appears once, in AccountRoleApp, and a round-trip test pins the two
-// functions against each other. The alternative, a denormalized `appHost`
-// column, is a second spelling that drifts the first time the label changes.
-//
-// ONLY the `app.` label is recognised, and that is not an omission. `api.` and
-// `id.` are routed by Ingress straight to the bff and the identity service and
-// never reach the edge at all, so a host arriving here under either of those
-// labels is not a front door being resolved -- it is a request that should
-// 404, exactly as it does today.
-//
-// A bare reserved name with no label ("memql.acme.com") is NOT a match: the
-// front door serves three hosts beneath the name and nothing at the name
-// itself, and answering there would be the cluster claiming an apex nobody
-// asked it to serve.
-func AccountReservedNameFromAppHost(host string) (string, bool) {
-	name, ok := strings.CutPrefix(host, string(AccountRoleApp)+".")
+// AccountReservedNameFromHost recovers the reserved name from one of the
+// three role hosts, stripping a port and a trailing dot. The host is only a
+// CANDIDATE: every caller must still look the name up against a live door row.
+func AccountReservedNameFromHost(host string, role AccountRole) (string, bool) {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" {
+		return "", false
+	}
+	if i := strings.LastIndex(h, ":"); i > 0 && !strings.Contains(h[i:], "]") {
+		h = h[:i]
+	}
+	h = strings.TrimSuffix(h, ".")
+	name, ok := strings.CutPrefix(h, string(role)+".")
 	if !ok || name == "" {
 		return "", false
 	}
 	// A reserved name is a client's own multi-label domain. One label after
-	// the prefix would mean the host was `app.<tld>`, which no reservation can
-	// produce and no guard would have admitted.
+	// the prefix would mean `app.<tld>`, which no reservation can produce.
 	if !strings.Contains(name, ".") {
 		return "", false
 	}
 	return name, true
+}
+
+// AccountReservedNameFromAppHost is the inverse of
+// AccountRoleHost(AccountRoleApp, name): it recovers the reserved name from
+// the `app.` host the edge was asked for, and reports whether the host was one
+// at all. ONLY the `app.` label is recognised here: `api.` and `id.` are routed
+// by Ingress straight to the bff and identity, never to this edge resolver.
+func AccountReservedNameFromAppHost(host string) (string, bool) {
+	return AccountReservedNameFromHost(host, AccountRoleApp)
 }
 
 // DoorAccountHeader carries the BARE id of the account whose live front door
@@ -180,7 +175,13 @@ func AccountReservedNameFromAppHost(host string) (string, bool) {
 // starts in the door's account (account switching design, section 2), and the
 // edge is the one place that knows the door, from its own host resolution.
 //
-// THE BFF MUST STILL CHECK IT against a live door row before believing it: a
-// client can reach the bff's own API host directly and write any header there,
-// so the header is a pointer to verify, never a credential.
+// THE BFF MUST STILL CHECK IT against the account resolved from the request's
+// own host: a client can reach the bff's ordinary API host directly and write
+// any header there, so the header is a pointer to verify, never a credential.
 const DoorAccountHeader = "X-Memql-Door-Account"
+
+// RequestHostHeader carries the original HTTP Host from the WebSocket bridge
+// to the gRPC stream. It is metadata, not an HTTP header the edge accepts as
+// proof. The stream resolves it against a live door row and requires it to
+// agree with DoorAccountHeader when that stamp is present.
+const RequestHostHeader = "X-Memql-Request-Host"

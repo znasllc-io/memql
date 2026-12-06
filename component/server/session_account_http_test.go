@@ -34,11 +34,11 @@ func (s *recordingArtifactStore) Artifact(ctx context.Context, _ string) (*Libra
 }
 
 type fakeHTTPSessionAccounts struct {
-	mu     sync.Mutex
-	asked  [][3]string
-	answer auth.SessionAccount
-	err    error
-	doors  map[string]bool
+	mu        sync.Mutex
+	asked     [][3]string
+	answer    auth.SessionAccount
+	err       error
+	doorHosts map[string]string
 }
 
 func (f *fakeHTTPSessionAccounts) BoundSessionAccount(_ context.Context, sid, user, door string) (auth.SessionAccount, error) {
@@ -48,15 +48,23 @@ func (f *fakeHTTPSessionAccounts) BoundSessionAccount(_ context.Context, sid, us
 	return f.answer, f.err
 }
 
-func (f *fakeHTTPSessionAccounts) LiveDoorAccount(_ context.Context, account string) bool {
-	return f.doors[account]
+func (f *fakeHTTPSessionAccounts) DoorAccountForHost(_ context.Context, host string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.doorHosts[host]
 }
 
 func driveArtifactRead(t *testing.T, src HTTPSessionAccounts, claims map[string]any, header http.Header) context.Context {
 	t.Helper()
+	return driveArtifactReadHost(t, src, claims, header, "example.com")
+}
+
+func driveArtifactReadHost(t *testing.T, src HTTPSessionAccounts, claims map[string]any, header http.Header, host string) context.Context {
+	t.Helper()
 	store := &recordingArtifactStore{LibraryStore: newFakeLibraryStore()}
 	h := NewArtifactHandler(ArtifactHandlerOptions{Store: store, SessionAccounts: src})
 	req := httptest.NewRequest(http.MethodGet, "/artifacts/artifact-1/content", nil)
+	req.Host = host
 	for k, vs := range header {
 		for _, v := range vs {
 			req.Header.Add(k, v)
@@ -77,10 +85,13 @@ const httpAccountUser = "v1:identity:user:http-account"
 func TestAPersonsHttpRouteCarriesTheSessionsAccount(t *testing.T) {
 	src := &fakeHTTPSessionAccounts{
 		answer: auth.SessionAccount{Account: "client", SetBy: auth.SessionAccountChosen},
-		doors:  map[string]bool{"client": true},
+		doorHosts: map[string]string{
+			"app.memql.client.test": "client",
+			"api.memql.client.test": "client",
+		},
 	}
 	claims := map[string]any{"sub": httpAccountUser, "role": "writer", "sid": "v1:identity:authSession:sess-h"}
-	ctx := driveArtifactRead(t, src, claims, http.Header{frontdoor.DoorAccountHeader: {"client"}})
+	ctx := driveArtifactReadHost(t, src, claims, http.Header{frontdoor.DoorAccountHeader: {"client"}}, "app.memql.client.test")
 	got, ok := auth.SessionAccountFromContext(ctx)
 	if !ok || got.Account != "client" || got.SetBy != auth.SessionAccountChosen {
 		t.Fatalf("the route's store ran under %+v (bound %v)", got, ok)
@@ -89,11 +100,25 @@ func TestAPersonsHttpRouteCarriesTheSessionsAccount(t *testing.T) {
 		t.Fatalf("asked %+v", src.asked)
 	}
 
-	// A door header naming no live door is ignored, never believed.
-	src.asked = nil
-	driveArtifactRead(t, src, claims, http.Header{frontdoor.DoorAccountHeader: {"third"}})
-	if len(src.asked) != 1 || src.asked[0][2] != "" {
-		t.Fatalf("an unconfirmed door reached the engine: %+v", src.asked)
+	for _, test := range []struct {
+		name, host, stamped, wantDoor string
+	}{
+		{"another door", "app.memql.client.test", "third", ""},
+		{"ordinary host", "example.com", "client", ""},
+		{"direct API door", "api.memql.client.test", "", "client"},
+		{"contradictory stamp", "api.memql.client.test", "third", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			src.asked = nil
+			header := http.Header{}
+			if test.stamped != "" {
+				header.Set(frontdoor.DoorAccountHeader, test.stamped)
+			}
+			driveArtifactReadHost(t, src, claims, header, test.host)
+			if len(src.asked) != 1 || src.asked[0][2] != test.wantDoor {
+				t.Fatalf("engine asked %+v, want door %q", src.asked, test.wantDoor)
+			}
+		})
 	}
 }
 

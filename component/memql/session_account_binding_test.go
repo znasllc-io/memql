@@ -29,7 +29,7 @@ func (c *bindingClock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newDoorEngine(read func(context.Context) (map[string]bool, error)) (*MemQLEngine, *bindingClock) {
+func newDoorEngine(read func(context.Context) (map[string]string, error)) (*MemQLEngine, *bindingClock) {
 	clock := &bindingClock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
 	e := &MemQLEngine{}
 	e.liveDoors.read = read
@@ -41,9 +41,9 @@ func newDoorEngine(read func(context.Context) (map[string]bool, error)) (*MemQLE
 // however often: a header a stranger chooses must not cost a read.
 func TestALiveDoorIsReadAtMostOnceAMinute(t *testing.T) {
 	reads := 0
-	e, clock := newDoorEngine(func(context.Context) (map[string]bool, error) {
+	e, clock := newDoorEngine(func(context.Context) (map[string]string, error) {
 		reads++
-		return map[string]bool{"acme": true}, nil
+		return map[string]string{"memql.acme.test": "acme"}, nil
 	})
 	ctx := context.Background()
 	for i := 0; i < 20; i++ {
@@ -53,6 +53,10 @@ func TestALiveDoorIsReadAtMostOnceAMinute(t *testing.T) {
 	require.Equal(t, 1, reads)
 	require.True(t, e.LiveDoorAccount(ctx, "v1:accounts:account:acme"), "the canonical spelling is the same account")
 	require.False(t, e.LiveDoorAccount(ctx, ""), "an empty account is never a door")
+	require.Equal(t, "acme", e.DoorAccountForHost(ctx, "app.memql.acme.test"))
+	require.Equal(t, "acme", e.DoorAccountForHost(ctx, "API.MEMQL.ACME.TEST:443"))
+	require.Empty(t, e.DoorAccountForHost(ctx, "id.memql.acme.test"))
+	require.Empty(t, e.DoorAccountForHost(ctx, "example.com"))
 	require.Equal(t, 1, reads)
 
 	clock.advance(59 * time.Second)
@@ -67,12 +71,12 @@ func TestALiveDoorIsReadAtMostOnceAMinute(t *testing.T) {
 // the next caller tries again.
 func TestAFailedDoorRefreshKeepsTheLastSet(t *testing.T) {
 	reads, fail := 0, false
-	e, clock := newDoorEngine(func(context.Context) (map[string]bool, error) {
+	e, clock := newDoorEngine(func(context.Context) (map[string]string, error) {
 		reads++
 		if fail {
 			return nil, errors.New("database unreachable")
 		}
-		return map[string]bool{"acme": true}, nil
+		return map[string]string{"memql.acme.test": "acme"}, nil
 	})
 	ctx := context.Background()
 	require.True(t, e.LiveDoorAccount(ctx, "acme"))
@@ -100,6 +104,8 @@ func TestTheLiveDoorSetIsReadFromTheRows(t *testing.T) {
 	require.True(t, e.LiveDoorAccount(ctx, "client"))
 	require.False(t, e.LiveDoorAccount(ctx, "other"))
 	require.False(t, e.LiveDoorAccount(ctx, "third"))
+	require.Equal(t, "client", e.DoorAccountForHost(ctx, "api.memql.client.test"))
+	require.Empty(t, e.DoorAccountForHost(ctx, "api.memql.other.test"))
 }
 
 func switchRow(t *testing.T, e *MemQLEngine, session, account string) {

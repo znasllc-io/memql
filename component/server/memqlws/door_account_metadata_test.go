@@ -19,6 +19,7 @@ func TestTheDoorAccountRidesTheStreamAsMetadata(t *testing.T) {
 	r.Header.Set(frontdoor.DoorAccountHeader, "client")
 	md := metadataFromRequest(r)
 	require.Equal(t, []string{"client"}, md.Get("x-memql-door-account"))
+	require.Equal(t, []string{"example.com"}, md.Get("x-memql-request-host"))
 	require.Equal(t, []string{"Bearer abc"}, md.Get("authorization"))
 
 	r = httptest.NewRequest(http.MethodGet, "/memql/ws", nil)
@@ -26,7 +27,10 @@ func TestTheDoorAccountRidesTheStreamAsMetadata(t *testing.T) {
 	r.Header.Set(frontdoor.DoorAccountHeader, "client")
 	md = metadataFromRequest(r)
 	require.Equal(t, []string{"client"}, md.Get("x-memql-door-account"))
+	require.Equal(t, []string{"example.com"}, md.Get("x-memql-request-host"))
 
 	r = httptest.NewRequest(http.MethodGet, "/memql/ws", nil)
-	require.Empty(t, metadataFromRequest(r).Get("x-memql-door-account"))
+	missing := metadataFromRequest(r)
+	require.Empty(t, missing.Get("x-memql-door-account"))
+	require.Equal(t, []string{"example.com"}, missing.Get("x-memql-request-host"))
 }
