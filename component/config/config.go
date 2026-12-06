@@ -106,8 +106,7 @@ func loadFromEnv() *busv1.ConfigSnapshot {
 
 		// Object storage is Azure Blob (memql#801); the agent node reads
 		// MEMQL_AZURE_BLOB_CONTAINER + MEMQL_AZURE_STORAGE_CONNECTION_STRING
-		// directly in app/transport_agent.go. (The legacy ConfigSnapshot
-		// GcsBucket field is unused and left unset.)
+		// directly in app/transport_agent.go.
 
 		// Runtime-mutable
 		DemoMode: envBool("MEMQL_DEMO_MODE"),

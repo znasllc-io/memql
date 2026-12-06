@@ -772,7 +772,6 @@ Registered `component: edge`. The eight `MEMQL_CALLS_MEDIA_*` values the bff rea
 |----------------------|---------------------------|----------------------------------------------------------------------------------|
 | `MEMQL_ENVIRONMENT`  | `development`             | Stamped on `system.startup` events and metadata enrichment.                      |
 | `MEMQL_REGION`       | `local` (cascades from `MEMQL_ENVIRONMENT`) | Region label for events / metadata.                            |
-| `K_REVISION`         | `os.Hostname()`           | Cloud Run injects this; falls back to hostname when running off-Cloud-Run.       |
 | `MEMQL_GEOIP_DB_PATH`| none                      | Path to a GeoIP database; absent = no GeoIP enrichment.                          |
 | `VERSION`            | not read                  | Ignored since memql#3998: the release is the link-time stamp in `core/buildinfo`, and neither this variable nor the `VERSION` file changes it. |
 
@@ -1048,8 +1047,8 @@ when an encrypted secret is accessed, the process logs a fatal error.
 The seeded k8s Secret puts the key into the env before the pod's gRPC
 server starts. Inside the pod, the value is just an env var.
 
-For non-dev installs, set `MEMQL_MASTER_KEY` directly on the deploy
-target (Cloud Run env, Kubernetes secret, etc.). The yaml is never
+For non-dev installs, set `MEMQL_MASTER_KEY` as a key on the
+installation's Kubernetes Secret (`memql-secrets`). The yaml is never
 deployed.
 
 ---

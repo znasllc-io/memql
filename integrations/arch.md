@@ -4,7 +4,7 @@
 
 External-service adapters and DSL-callable capabilities. The
 `integrations/` package bridges protocols MemQL doesn't speak natively
-(LiveKit, OpenAI WebSocket, Microsoft Graph, GCS)
+(LiveKit, OpenAI WebSocket, Microsoft Graph, Azure Blob Storage)
 into the MemQL DSL via typed capability functions.
 
 For the broader pattern (when to write Go vs MemQL DSL,

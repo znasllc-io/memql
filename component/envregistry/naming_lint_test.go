@@ -17,7 +17,6 @@ var knownExternalRegistryNames = map[string]bool{
 	"NPM_PACKAGES_READ_TOKEN": true,
 
 	"GITHUB_STEP_SUMMARY": true,
-	"K_REVISION":          true,
 	"VERSION":             true,
 	"HOME":                true,
 	"PATH":                true,

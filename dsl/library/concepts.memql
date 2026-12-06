@@ -123,7 +123,7 @@ concept generatedOutput {
   title             string!  @description("Display title for the output, e.g. 'Ten most beautiful birds'.")
   summary           string  @description("Optional short description / preview of the output.")
   body              string  @description("Inline text content for text-style outputs (markdown / plain text) produced directly without a file. File-backed outputs leave this empty and carry bytes on the attachment.")
-  attachmentId      string  @description("Back-reference to v1:common:attachment when the output is file-backed (a generated .docx / .pdf / .xlsx). The bytes live on the attachment row in GCS; this concept carries the metadata projection.")
+  attachmentId      string  @description("Back-reference to v1:common:attachment when the output is file-backed (a generated .docx / .pdf / .xlsx). The bytes live in blob storage behind the attachment row; this concept carries the metadata projection.")
   format            enum("markdown", "document", "pdf", "spreadsheet", "image", "text", "other")!  @description("Content classification -- picks the Library viewer. Mirrors the artifact.format vocabulary.")
   mimeType          string  @description("MIME type of the backing bytes when attachment-backed.")
   source            enum("workbench_generated", "computer_use", "agent_generated", "derived", "user_created")!  @description("Provenance -- where the output was produced. Copied onto the artifact index row's source field. user_created is the portal's own create path: a person typed the content rather than a tool producing it, and calling that 'derived' would render a false provenance label on their own row.")

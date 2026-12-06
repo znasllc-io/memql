@@ -2240,8 +2240,6 @@ type ConfigSnapshot struct {
 	NodeParentAddress  string `protobuf:"bytes,73,opt,name=node_parent_address,json=nodeParentAddress,proto3" json:"node_parent_address,omitempty"`
 	NodeLabels         string `protobuf:"bytes,74,opt,name=node_labels,json=nodeLabels,proto3" json:"node_labels,omitempty"`
 	NodeServiceAddress string `protobuf:"bytes,75,opt,name=node_service_address,json=nodeServiceAddress,proto3" json:"node_service_address,omitempty"`
-	// GCS
-	GcsBucket string `protobuf:"bytes,80,opt,name=gcs_bucket,json=gcsBucket,proto3" json:"gcs_bucket,omitempty"`
 	// Runtime-mutable
 	LogLevel     string            `protobuf:"bytes,90,opt,name=log_level,json=logLevel,proto3" json:"log_level,omitempty"`
 	DemoMode     bool              `protobuf:"varint,91,opt,name=demo_mode,json=demoMode,proto3" json:"demo_mode,omitempty"`
@@ -2425,13 +2423,6 @@ func (x *ConfigSnapshot) GetNodeLabels() string {
 func (x *ConfigSnapshot) GetNodeServiceAddress() string {
 	if x != nil {
 		return x.NodeServiceAddress
-	}
-	return ""
-}
-
-func (x *ConfigSnapshot) GetGcsBucket() string {
-	if x != nil {
-		return x.GcsBucket
 	}
 	return ""
 }
@@ -3032,7 +3023,7 @@ const file_bus_proto_rawDesc = "" +
 	"\n" +
 	"automation\x18\x01 \x01(\tR\n" +
 	"automation\x12\x15\n" +
-	"\x06run_id\x18\x02 \x01(\tR\x05runId\"\xc9\n" +
+	"\x06run_id\x18\x02 \x01(\tR\x05runId\"\xbc\n" +
 	"\n" +
 	"\x0eConfigSnapshot\x12\x15\n" +
 	"\x06db_dsn\x18\x01 \x01(\tR\x05dbDsn\x12)\n" +
@@ -3056,9 +3047,7 @@ const file_bus_proto_rawDesc = "" +
 	"\x13node_parent_address\x18I \x01(\tR\x11nodeParentAddress\x12\x1f\n" +
 	"\vnode_labels\x18J \x01(\tR\n" +
 	"nodeLabels\x120\n" +
-	"\x14node_service_address\x18K \x01(\tR\x12nodeServiceAddress\x12\x1d\n" +
-	"\n" +
-	"gcs_bucket\x18P \x01(\tR\tgcsBucket\x12\x1b\n" +
+	"\x14node_service_address\x18K \x01(\tR\x12nodeServiceAddress\x12\x1b\n" +
 	"\tlog_level\x18Z \x01(\tR\blogLevel\x12\x1b\n" +
 	"\tdemo_mode\x18[ \x01(\bR\bdemoMode\x12`\n" +
 	"\rfeature_flags\x18\\ \x03(\v2;.znasllc.memql.internal.v1.ConfigSnapshot.FeatureFlagsEntryR\ffeatureFlags\x12\x18\n" +
@@ -3067,7 +3056,8 @@ const file_bus_proto_rawDesc = "" +
 	"\x17cognition_fit_threshold\x18n \x01(\x01R\x15cognitionFitThreshold\x1a?\n" +
 	"\x11FeatureFlagsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\f\x10\rJ\x04\b<\x10=J\x04\b=\x10>J\x04\b?\x10@J\x04\b@\x10AJ\x04\b\x14\x10\x15R\x19engine_step_cache_enabledR\x19polyphon_bridge_agent_urlR\x17polyphon_voice_providerR\x19polyphon_openai_tts_modelR\x19polyphon_openai_tts_voice\"R\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\f\x10\rJ\x04\b<\x10=J\x04\b=\x10>J\x04\b?\x10@J\x04\b@\x10AJ\x04\b\x14\x10\x15J\x04\bP\x10QR\x19engine_step_cache_enabledR\x19polyphon_bridge_agent_urlR\x17polyphon_voice_providerR\x19polyphon_openai_tts_modelR\x19polyphon_openai_tts_voiceR\n" +
+	"gcs_bucket\"R\n" +
 	"\fConfigUpdate\x12\x14\n" +
 	"\x05field\x18\x01 \x01(\tR\x05field\x12,\n" +
 	"\x05value\x18\x02 \x01(\v2\x16.google.protobuf.ValueR\x05value\"\x82\x02\n" +

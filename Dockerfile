@@ -454,8 +454,8 @@ ENTRYPOINT ["./memql"]
 # is a second line of defence rather than the mechanism.
 FROM gcr.io/distroless/base-debian12@sha256:fabbf1c0c357a3d42550111351daed089b20a2c954df13ee2fcff60602515e84 AS runtime
 
-# Environment variables are injected by Cloud Run via service.yaml
-# No ENV block needed here - Cloud Run overrides at the service level
+# Environment variables come from the Kubernetes manifests (deploy/k8s/),
+# so the image sets no ENV of its own.
 
 WORKDIR /app
 
@@ -465,7 +465,7 @@ COPY --from=builder /app/bin/healthcheck ./healthcheck
 # providers, shapes, tools, policies) are //go:embed-baked into the
 # binary at compile time. The on-disk copy is only needed if
 # MEMQL_DSL_PATH is set at runtime to override the embedded tree
-# (dev/per-deploy patches). Cloud Run runs from the embedded copy.
+# (dev/per-deploy patches). Without it, a node runs from the embedded copy.
 #
 # The built-in site bundles are the opposite: NEVER embedded, always a
 # directory, because embedding one would put a Node build in front of every Go

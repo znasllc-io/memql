@@ -340,9 +340,12 @@ message ConfigSnapshot {
   string node_labels = 74;
   string node_service_address = 75;
 
-  // GCS
-  string gcs_bucket = 80;
-
+  // 80 held gcs_bucket, a Google Cloud Storage bucket from before object
+  // storage moved to Azure Blob (memql#801); nothing has set it since.
+  // Reserved for the same reason as 12, 20 and 60: a ConfigSnapshot crosses
+  // the bus between binaries of different builds during a rolling restart.
+  reserved 80;
+  reserved "gcs_bucket";
 
   // Runtime-mutable
   string log_level = 90;

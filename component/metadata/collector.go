@@ -11,11 +11,11 @@ import (
 
 // ServerMeta contains static server information set once at startup.
 type ServerMeta struct {
-	Region   string // Cloud region (e.g., "us-central1")
+	Region   string // Region label from MEMQL_REGION (e.g., "local")
 	NodeId   string // Cluster node ID
 	NodeType string // Node type (e.g., "cognition", "agent", "planner", "bff")
 	Version  string // Service version string
-	Instance string // Cloud Run instance/revision ID or hostname
+	Instance string // Hostname (the pod's name under Kubernetes)
 }
 
 // Collector assembles metadata from context.Context, server identity, and GeoIP.
