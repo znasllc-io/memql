@@ -389,7 +389,7 @@ Server CPU is not visible to the engine; the instance's own monitor reads it (Ca
 | `MEMQL_CALLS_MEDIA_SEATS` (Secret `memql-calls-media`) | 50 | 160 |
 | `MEMQL_CALLS_COMMERCE_MAX_OPEN_CALLS` | 5 | 80 (decision 9) |
 | `MEMQL_CALLS_COMMERCE_MAX_PARTICIPANTS` | 40 | 160 (decision 9) |
-| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` (new, bff) | none | 16.5 |
+| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` (new, every node) | none | 16.5 |
 | Callkey's `scheduleHorizon` (`callsPolicySet`) | 30 days | 365 days |
 | Callkey's `processingEnabled` | 0 | 1, at the transcription gate |
 | Warning line, near-term window, notice cadence | none | DSL values above |

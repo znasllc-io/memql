@@ -792,8 +792,19 @@ When talk load is the only short resource and the call is transcribed, the first
 alternative is the same time with `transcription: false`. A refusal that carries a retry
 wait sends it as `retryAfterMs` and `Retry-After`; a booking refusal normally carries
 none, and a capacity answer to a start carries one unless the call is larger than the
-whole installation. Each refusal is counted as a `booking_refused` capacity event. Not
-verified here: the agent (UTCP) route's copy of these fields.
+whole installation. Each refusal is counted as a `booking_refused` capacity event.
+
+**An agent gets the same refusal.** The agent route answers a refusal with the same body
+the other calls routes use, so the wait is `retryAfterMs` (with `Retry-After` in whole
+seconds), not a seconds field. Since manual version 2.15.0 the `callkey_start`,
+`callkey_schedule`, `callkey_reschedule` and `callkey_join` tools publish the refusal under
+`refusal` (`reason`, `resource`, `alternatives`, `fitsNowMinutes`, `retryAfterMs`), and a
+join that waits for capacity carries `resource` and `alternatives` on its `queue` answer. A
+private-room start is the same `callkey_start` tool, and an agent's camera watch is never
+queued: with nothing free it is refused. The camera watch tools (`callkey_view`,
+`callkey_frame`, `callkey_notify`, `callkey_private_lease`) decide no capacity. The Callkey
+client pins the manual version, so the engine and the client release together. Regression
+test: `TestManualDescribesCapacityRefusalsOnTheToolsThatCanBeRefused`.
 
 **A site whose commerce is on and whose envelope is invalid decides nothing.** When the
 deciding site's commerce envelope does not parse, is stale, is the production destination
@@ -888,8 +899,11 @@ The daily limit resets at midnight **UTC**, independently of the pass's total
 limit. A room can continue through midnight when its remaining allowance reaches
 that boundary and the next day's allowance, total budget and expiry permit it.
 There is no unconditional midnight disconnect. Booking or moving a call requires
-its full planned span to fit the current pass and known allowance. A booking does
-not reserve time: opening checks again after any intervening usage.
+its full planned span to fit the current pass and known allowance. A booking reserves
+installation capacity ([Booking holds capacity](#booking-holds-capacity)) and, when it is
+configured, sets aside its maximum cost from the available balance
+([Configured metered simulation](#configured-metered-simulation)). It does not reserve the
+pass's time: opening checks the pass and allowance again after any intervening usage.
 
 At the persisted ceiling, joins and token renewals are refused. Reconciliation
 deletes the media room before marking it ended; a failed provider deletion is
@@ -1438,6 +1452,17 @@ Caddy with the layer-4 module in front of both. The engine reaches it through th
 | `MEMQL_CALLS_MEDIA_API_KEY`, `MEMQL_CALLS_MEDIA_API_SECRET` | the key pair rooms and passes are signed with |
 | `MEMQL_CALLS_MEDIA_WEBHOOK_KEY`, `MEMQL_CALLS_MEDIA_WEBHOOK_SECRET` | the key pair the server signs its webhooks with |
 
+**Sizing the seats.** `MEMQL_CALLS_MEDIA_SEATS` is the number every booking and every
+opening is held to ([Opening a call holds capacity](#opening-a-call-holds-capacity)), so it
+is the server's planning point and not a guess. The benchmark's planning points for a
+CPX21 server (about 70% CPU, packet loss at or under 0.2%) are 80 two-person calls or 20
+eight-person calls: 160 seats each. Set **160** for a server of that size. Seats are one
+number for every call shape, so 160 allows four forty-person calls at once, fewer than the
+six or seven measured, on purpose while relayed (TURN) and real-network traffic is
+unmeasured. A smaller server gets a lower value. The value reaches the bff when it
+restarts; a lowered value never cuts a call or a booking that already holds capacity
+([Keeping the ledger true](#keeping-the-ledger-true)).
+
 An installation runs one media server for now: the eight values name exactly one, and
 every call is placed on it. `<domain>` below is the installation's domain, and `m1` the
 server's name.
@@ -1957,10 +1982,15 @@ reaches it.
 
 ## Known limits
 
-- One media server per installation, and calls are not moved between servers.
-- Private rooms are built for their owner alone, in the engine: no room code, no guest,
-  no agent entry, no camera kept online from elsewhere, and no client page yet
-  ([Known limits of this step](#known-limits-of-this-step)).
+- One media server per installation, and calls are not moved between servers. Capacity is
+  the sum of the seats of the servers recorded, so a second server is a change to the seat
+  value and the plan for it, not a second ledger. The ledger is kept true by the repair
+  pass (every 30 seconds) and the daily audit (04:50), described in
+  [Keeping the ledger true](#keeping-the-ledger-true); between passes a hold can over-count
+  and never under-counts.
+- Private rooms have their own limits, among them how a visit holds capacity and that camera
+  places are first come, first served
+  ([Known limits of private rooms](#known-limits-of-private-rooms)).
 - No operation drains or removes a media server. A media server's row has a state
   (`active`, `draining`, `removed`), but only the boot that records the server writes it,
   as `active`, so a server leaves service by being [drained](#draining-a-server) by hand. A
@@ -3351,6 +3381,14 @@ by side.
 
 ### Known limits of private rooms
 
+- Camera places are first come, first served. No booking, private visit or agent watch sets
+  one aside, so a visit or a watch that finds both places in use is told so and waits or is
+  refused as its kind of call does.
+- A visit holds capacity: its configuration's seats and one call for its whole visit length
+  (at most 1,440 minutes), from the moment it opens, whether or not anybody is in the
+  room. It is never booked. An owner's visit that finds the installation full waits in the
+  line; an agent's camera watch is refused and never queued, because nobody would wait for
+  it. A private call is never transcribed and holds no talk load.
 - One camera is live in a room at a time and at most two on the installation. A current
   authorized host may renew a publishing lease; a stopped publisher still needs its own
   owner-side process. Real-camera compatibility is not established by synthetic WHIP.
@@ -3912,8 +3950,10 @@ a grant prevents new funded effects and attempts to end its active call and canc
 its bookings. A guest link cannot open a revoked grant's scheduled room. Media
 cleanup is best effort if the media provider is unavailable, so revocation is not
 a promise of instantaneous media disconnection. Scheduled bookings hold grant
-allowance but do not pre-reserve the account wallet or future server capacity;
-opening rechecks both and can refuse when either is unavailable.
+allowance. A booking made through a delegated schedule holds installation capacity and,
+when configured, its maximum cost, as any booking does
+([Booking holds capacity](#booking-holds-capacity)); opening rechecks the allowance and the
+wallet, and a booked call is never refused for capacity.
 
 ### Static agent portraits
 

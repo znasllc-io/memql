@@ -1,3 +1,12 @@
+---
+title: Calls speech worker credential
+audience: public
+status: stable
+area: operate
+sinceVersion: 0.34.0
+owner: znas
+---
+
 # The calls speech worker credential (`mql_cwk_`)
 
 A speech worker (the media worker that transcribes a call's microphones) used to dial the
@@ -6,8 +15,7 @@ worker needs, and refused a client account's deployable by the client boundary. 
 credential is a narrow replacement: it can run **three constructs and nothing else**, on
 **deployables that turned processing on**, in any account, and it names no person.
 
-Design: [calls capacity design](../../../superpowers/specs/2026-11-30-calls-capacity-design.md#the-speech-worker-credential)
-(owner decision 12 and its 2026-12-06 amendment). Calls behaviour:
+Calls behaviour:
 [calls.md](../calls.md).
 
 ## What it is
