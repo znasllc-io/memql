@@ -202,6 +202,75 @@ func (s *Service) reserveBooking(ctx context.Context, b bookingRow, demand callr
 	return hold, nil
 }
 
+// slotsThatFit is the booking page's slot list with the near-term slots that would land in
+// a full time left out, so a visitor is offered what reserveBooking would accept.
+//
+// WHY THE SAME RULE, AND ONLY THE NEAR TERM. A slot is judged exactly as reserveBooking
+// judges a booking of it: over its HOLD window (BookingHoldWindow, which opens
+// ScheduledCallOpensEarly before the start, so a slot whose first minutes run into a full
+// time is left out), against capacityOn the page's site, for starts strictly before
+// now + the near-term window. Later slots are listed whenever the host is free: capacity
+// planning, not refusal, governs them (owner decision 8, reserve freely).
+//
+// ONE READ. The holds are read once for the span from the first near-term slot's hold
+// window to the last one's end and each slot is decided in memory; a read per slot would
+// be a query per candidate time on a public, unauthenticated route. A hold of the booking
+// being moved (except, the managed booking's id; empty for a new one) is left out, as a
+// move leaves out its own holds.
+//
+// WHY NO GATES. This is a read that decides nothing: a slot listed here is checked again,
+// under the decision's gates, by the booking or move that takes it, and a list that is a
+// moment stale can only offer a time that is then refused as slot_unavailable. A store or
+// capacity read failure is the request's failure, never an empty list: "no slots" would
+// tell a visitor the host is closed when the truth is that this node could not look.
+//
+// Regression tests: booking_page_db_test.go (TestSlotsInTheNearTermSkipFullTimes and its
+// neighbours).
+func (s *Service) slotsThatFit(ctx context.Context, siteID, except string, now time.Time, slots []time.Time, minutes int, demand callrules.Load, policy callrules.Policy) ([]time.Time, error) {
+	length := time.Duration(minutes) * time.Minute
+	var span callrules.Interval
+	for _, start := range slots {
+		if !callrules.InNearTerm(now, start, policy.CapacityNearTerm) {
+			continue
+		}
+		w := callrules.BookingHoldWindow(start, start.Add(length))
+		if span.End.IsZero() || w.Start.Before(span.Start) {
+			span.Start = w.Start
+		}
+		if w.End.After(span.End) {
+			span.End = w.End
+		}
+	}
+	if span.End.IsZero() {
+		return slots, nil
+	}
+	capacity, err := s.capacityOn(memql.ContextWithFreshRead(ctx), siteID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.store.holdsOverlapping(ctx, mediaPool, span)
+	if err != nil {
+		return nil, err
+	}
+	holds := make([]callrules.Hold, 0, len(rows))
+	for _, r := range rows {
+		if except != "" && r.Kind == "booking" && r.SourceID == except {
+			continue
+		}
+		holds = append(holds, callrules.Hold{ID: r.HoldID, Window: r.Window, Load: r.Load, Overrun: r.Overrun})
+	}
+	fits := make([]time.Time, 0, len(slots))
+	for _, start := range slots {
+		if callrules.InNearTerm(now, start, policy.CapacityNearTerm) {
+			if _, ok := callrules.Shortfall(holds, callrules.BookingHoldWindow(start, start.Add(length)), demand, capacity); !ok {
+				continue
+			}
+		}
+		fits = append(fits, start)
+	}
+	return fits, nil
+}
+
 // bookingCapacityRefusal is the capacity_full answer for a booking: the short
 // dimension and up to three other times the same call would fit (reserveBooking).
 func bookingCapacityRefusal(dim callrules.Dimension, holds []callrules.Hold, b bookingRow, window callrules.Interval, demand callrules.Load, capacity callrules.Capacity, now time.Time, policy callrules.Policy) error {

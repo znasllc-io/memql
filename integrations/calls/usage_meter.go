@@ -356,8 +356,11 @@ func (s *Service) checkpointUsage(ctx context.Context, hint roomRow) {
 // Coherent lock-free read for callers that may already own the payer gate
 // (fundingAnswer). A settlement/top-up advances the immutable head; retry when
 // it changed around the room/receipt read instead of mixing old total with a
-// released hold. Reservation-only writes have a linearization point at the room
-// scan and do not require a wallet mutation.
+// released hold. A reservation (a booking's usageReservedCents) is no wallet mutation,
+// so the wallet moving is not what a booking looks like to this read: bookings are read
+// AFTER the rooms (usageWalletSnapshotExcept), and a room opened between the two reads
+// is counted once, as a room, by the booking-to-room hand-over rule (booking_reserve.go).
+// A decision that must not race a reservation holds the payer's account gate.
 func (s *Service) usageWalletSnapshot(ctx context.Context, owner, siteAccount, site, key string) (*simulationWalletEntry, int64, int64, error) {
 	return s.usageWalletSnapshotExcept(ctx, owner, siteAccount, site, key, "")
 }

@@ -473,8 +473,19 @@ is the only short resource and the call is transcribed, the first alternative is
 time with `transcription: false`. A refusal that carries a retry wait sends it as
 `retryAfterMs` and `Retry-After`; a booking refusal normally carries none. Each refusal is
 counted as a `booking_refused` capacity event. Not verified here: the agent (UTCP) route's
-copy of these fields, and the booking page's slot list, which still offers times that a
-near-term booking would refuse.
+copy of these fields.
+
+**A booking page's slot list offers only what a booking would accept.** In the near term a
+slot is left out when its hold window (which opens 10 minutes before the start) would not
+fit beside the holds already there, judged exactly as a booking of that slot is, against the
+capacity the page's site sees. Slots later than the near term are listed whenever the host
+is free, because capacity planning, not refusal, governs them. The holds are read once for the
+whole list, and a list for a booking being moved leaves out that booking's own holds. A host
+whose available balance does not cover the type lists no slots at all (the call answers
+`host_not_taking_bookings`, never a balance), and a failure to read the balance or the holds
+fails the request rather than answering "no slots". The list is a courtesy, not a promise: a
+book or move decides again under its gates and may still answer `slot_unavailable` or
+`capacity_full`. A visitor sees only the times; nothing says why a time is missing.
 
 #### Host booking pages
 
@@ -1970,16 +1981,20 @@ it. A move releases the old amount and holds the new quote's in the same decisio
 amount counts only while the booking is scheduled and its booked end is ahead: opening
 marks the booking started, which hands the amount to the room's own reserve (it is
 never counted twice), a cancellation returns it, and an unopened booking returns it the
-moment its end passes, with no sweep and no second write. Every booking, move and open
-decides under the payer's account gate and the cluster-wide admission gate, so a
-booking on one replica and a settlement on another never interleave. A booking page's
+moment its end passes, with no sweep and no second write. Every booking and move
+decides under the payer's account gate and the cluster-wide admission gate, so two
+bookings of one payer on two replicas never read the same balance together. A
+settlement takes neither gate: the payer's key gate serializes it with a key-holder,
+delegated or page booking, and a decision holding no key gate (the reservation backfill)
+relies on the stability loop below. A booking page's
 host pays, and a type the host's available balance does not cover lists no slots, and a
 visitor's book or move that it cannot cover answers `host_not_taking_bookings` (never
 `insufficient_balance` or a balance). A delegated booking draws on the
 delegating account and counts against its grant's limits. The room checks again when it opens, against the AVAILABLE balance: an ad hoc call
 cannot take money an upcoming booking holds, and a booked opening leaves out its own
 booking's reserve, which its room's replaces. Availability is read as a stable snapshot
-(the wallet read again after the rooms and receipts, retried while it moved), because a
+(the wallet read again after the rooms, receipts and bookings, retried while it moved,
+and `wallet_snapshot_changed` rather than a guess when it keeps moving), because a
 settlement takes neither the account gate nor the cluster gate. Its stored quote version remains authoritative after the short
 confirmation token expires. Bookings made before reservations existed hold nothing until
 a cluster owner runs `callsReservationBackfill()`, which reserves each upcoming

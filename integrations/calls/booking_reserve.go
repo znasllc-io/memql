@@ -35,11 +35,17 @@ import (
 // until its booked end passes and then returns, as an unopened one does.
 //
 // WHICH GATES. Every booking or move decision that asks availableCents holds
-// accountGate(key) of the PAYER with commerceGlobalGate, so a booking on one replica and a
-// settlement or another booking on another never interleave: both read the same rows under
-// the same lock, and the last one in sees the first one's reserve. The booking page's payer
-// is the host's key; a delegated booking's is the delegating account's, and it is also
-// bounded by the grant (delegatedConfigurationAllowed, reserveDelegated).
+// accountGate(key) of the PAYER and commerceGlobalGate, so two bookings of one payer, on
+// one replica or two, never read the same available balance together: the last one in
+// sees the first one's reserve. A SETTLEMENT takes neither of those two gates. What
+// serializes it with a key-holder, delegated or page booking is the payer's KEY gate
+// (keyGate), which a settlement takes (endGates, host.go) and a booking of that payer
+// takes too (usage_schedule.go, booking_page.go). A decision that holds no key gate, the
+// reservation backfill (backfillOne), has only the stability loop of availableExcept
+// (the wallet read again after the rooms, receipts and bookings, retried while it moved,
+// failing wallet_snapshot_changed rather than guessing). The booking page's payer is the
+// host's key; a delegated booking's is the delegating account's, and it is also bounded
+// by the grant (delegatedConfigurationAllowed, reserveDelegated).
 //
 // Regression tests: booking_reserve_db_test.go.
 

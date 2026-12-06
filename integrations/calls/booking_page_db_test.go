@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -167,4 +168,181 @@ func TestPublicBookingPageJourneyAcrossReplicas(t *testing.T) {
 	require.ErrorIs(t, err, callrules.ErrNotFound)
 	require.Equal(t, cancelled, call(callrules.BookingPageRequest{Action: "manage", ManageToken: moved.ManageToken}).Booking)
 
+}
+
+// slotWorld is a funded host with a published page open every day, for the slot-list tests
+// of E5 (capacity.go slotsThatFit). The world carries 120 media seats and commerce is on.
+type slotWorld struct {
+	cw     *callWorld
+	k      accountTestKey
+	c      *CommerceConfig
+	pageID string
+}
+
+func publishSlotPage(t *testing.T, cw *callWorld, k accountTestKey) string {
+	t.Helper()
+	template := callrules.BookingPageSettings{Title: "Studio", Published: true, TimeZone: "UTC",
+		Types: []callrules.BookingType{{ID: "guided", Title: "Review", Format: "working-session", ParticipantLimit: 4, Durations: []int{30}, SkillID: "working-session", SkillVersion: 1}}}
+	for day := range 7 {
+		template.Hours = append(template.Hours, callrules.BookingHours{Weekday: day, Start: "08:00", End: "18:00"})
+	}
+	commerceVerified(t, cw, k)
+	host, err := cw.svc.BookingPage(context.Background(), cw.ref, k.result.Session.Token, callrules.BookingPageRequest{Action: "publish", AccountID: k.result.Account.AccountID, Settings: &template})
+	require.NoError(t, err)
+	return host.Settings.PageID
+}
+
+func newSlotWorld(t *testing.T, name string) *slotWorld {
+	t.Helper()
+	cw, k, c := commerceFixture(t, name)
+	if cw == nil {
+		return nil
+	}
+	return &slotWorld{cw: cw, k: k, c: c, pageID: publishSlotPage(t, cw, k)}
+}
+
+// slots lists the page's slots through svc as a visitor.
+func (w *slotWorld) slots(t *testing.T, svc *Service, pageID string) []time.Time {
+	t.Helper()
+	out, err := svc.BookingPage(context.Background(), w.cw.ref, "", callrules.BookingPageRequest{Action: "slots", PageID: pageID, TypeID: "guided", DurationMinutes: 30})
+	require.NoError(t, err)
+	return parseSlots(t, out.Slots)
+}
+
+func parseSlots(t *testing.T, raw []string) []time.Time {
+	t.Helper()
+	out := make([]time.Time, 0, len(raw))
+	for _, r := range raw {
+		at, err := time.Parse(time.RFC3339, r)
+		require.NoError(t, err)
+		out = append(out, at)
+	}
+	return out
+}
+
+// intersectsHold is the test's own statement of the rule: a 30-minute slot's hold window
+// opens 10 minutes early and meets a fill that overlaps it (touching does not).
+func intersectsHold(slot, fillStart, fillEnd time.Time) bool {
+	return slot.Add(-callrules.ScheduledCallOpensEarly).Before(fillEnd) && slot.Add(30*time.Minute).After(fillStart)
+}
+
+func without(slots []time.Time, drop func(time.Time) bool) []time.Time {
+	out := []time.Time{}
+	for _, s := range slots {
+		if !drop(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// TestSlotsInTheNearTermSkipFullTimes: a near-term slot whose hold window meets a full
+// time is left out, including one whose first 10 minutes (the early opening) run into it
+// while its start does not; every other slot stays.
+func TestSlotsInTheNearTermSkipFullTimes(t *testing.T) {
+	w := newSlotWorld(t, "slots-near-full")
+	if w == nil {
+		return
+	}
+	all := w.slots(t, w.cw.svc, w.pageID)
+	require.Greater(t, len(all), 30)
+	near := all[2]
+	// A fill that ends 5 minutes before another slot starts: only its early minutes touch.
+	early := all[12]
+	w.cw.fill(near, 30, 120, 0)
+	w.cw.fill(early.Add(-35*time.Minute), 30, 120, 0)
+	got := w.slots(t, w.cw.svc, w.pageID)
+	want := without(all, func(s time.Time) bool {
+		return intersectsHold(s, near, near.Add(30*time.Minute)) || intersectsHold(s, early.Add(-35*time.Minute), early.Add(-5*time.Minute))
+	})
+	require.Equal(t, want, got)
+	require.NotContains(t, got, near)
+	require.NotContains(t, got, early, "a slot whose early minutes run into a full time is left out")
+	require.Less(t, len(got), len(all))
+	require.Greater(t, len(got), len(all)-30)
+}
+
+// TestSlotsBeyondTheNearTermListEveryOpenHour: past the near term capacity does not
+// shorten the list (reserve freely), even over a time that is full now.
+func TestSlotsBeyondTheNearTermListEveryOpenHour(t *testing.T) {
+	w := newSlotWorld(t, "slots-far")
+	if w == nil {
+		return
+	}
+	all := w.slots(t, w.cw.svc, w.pageID)
+	edge := w.cw.clock.Now().Add(14 * 24 * time.Hour)
+	var far []time.Time
+	for _, s := range all {
+		if !s.Before(edge) {
+			far = append(far, s)
+		}
+	}
+	require.NotEmpty(t, far, "the horizon reaches past the near term")
+	target := far[len(far)/2]
+	w.cw.fill(target, 30, 120, 0)
+	got := w.slots(t, w.cw.svc, w.pageID)
+	require.Equal(t, all, got)
+	require.Contains(t, got, target)
+}
+
+// TestHostWhoCannotCoverAMeetingTypeListsNoSlots: the funding half. A host whose available
+// balance does not cover the type's reserve gets the whole slots call answered
+// host_not_taking_bookings (not an empty list, and never an amount).
+func TestHostWhoCannotCoverAMeetingTypeListsNoSlots(t *testing.T) {
+	w := newSlotWorld(t, "slots-funding")
+	if w == nil {
+		return
+	}
+	require.NotEmpty(t, w.slots(t, w.cw.svc, w.pageID))
+	lowerBalanceTo(t, w.cw, w.k.result.Account.KeyID, 1)
+	_, err := w.cw.svc.BookingPage(context.Background(), w.cw.ref, "", callrules.BookingPageRequest{Action: "slots", PageID: w.pageID, TypeID: "guided", DurationMinutes: 30})
+	require.Equal(t, "host_not_taking_bookings", callrules.ReasonOf(err), "%v", err)
+	require.NotContains(t, strings.ToLower(err.Error()), "balance")
+	require.NotContains(t, err.Error(), "cents")
+}
+
+// TestSlotsReadThroughAnotherReplicaSeeTheFullTime: a booking another host made through
+// one Service takes the last seats of a time, and slots read through a second Service on
+// the same database leave that time out (the holds are the database's, not a Service's).
+func TestSlotsReadThroughAnotherReplicaSeeTheFullTime(t *testing.T) {
+	w := newSlotWorld(t, "slots-replica")
+	if w == nil {
+		return
+	}
+	k2 := accountRegister(t, w.cw, newSoftwareAuthenticator(t))
+	page2 := publishSlotPage(t, w.cw, k2)
+	replica := capacityReplica(t, w.cw)
+	replica.commerce = func() CommerceConfig { return *w.c }
+	all := w.slots(t, replica, w.pageID)
+	target := all[3]
+	// 115 of 120 seats stand taken: the second host's 4-seat booking fits, a second does not.
+	w.cw.fill(target.Add(-time.Hour), 120, 115, 0)
+	require.Contains(t, w.slots(t, replica, w.pageID), target)
+	_, err := w.cw.svc.BookingPage(context.Background(), w.cw.ref, "", callrules.BookingPageRequest{Action: "book", PageID: page2, TypeID: "guided", Start: target.Format(time.RFC3339), DurationMinutes: 30, InviteeName: "Taylor", TimeZone: "UTC", RequestID: "b99816da-9c52-4b59-85e1-68bc127e497a"})
+	require.NoError(t, err)
+	for _, svc := range []*Service{replica, w.cw.svc} {
+		got := w.slots(t, svc, w.pageID)
+		require.NotContains(t, got, target)
+		require.Equal(t, without(all, func(s time.Time) bool { return intersectsHold(s, target.Add(-callrules.ScheduledCallOpensEarly), target.Add(30*time.Minute)) }), got)
+	}
+}
+
+// TestSlotsForAMovingBookingLeaveOutItsOwnHold: the list for a booking being moved does not
+// count the booking's own hold, so its time stays offered where a new booking would be full.
+func TestSlotsForAMovingBookingLeaveOutItsOwnHold(t *testing.T) {
+	w := newSlotWorld(t, "slots-move")
+	if w == nil {
+		return
+	}
+	ctx := context.Background()
+	all := w.slots(t, w.cw.svc, w.pageID)
+	target := all[3]
+	w.cw.fill(target.Add(-time.Hour), 120, 116, 0) // exactly one 4-seat booking fits
+	booked, err := w.cw.svc.BookingPage(ctx, w.cw.ref, "", callrules.BookingPageRequest{Action: "book", PageID: w.pageID, TypeID: "guided", Start: target.Format(time.RFC3339), DurationMinutes: 30, InviteeName: "Taylor", TimeZone: "UTC", RequestID: "b99816da-9c52-4b59-85e1-68bc127e497a"})
+	require.NoError(t, err)
+	moving, err := w.cw.svc.BookingPage(ctx, w.cw.ref, "", callrules.BookingPageRequest{Action: "slots", ManageToken: booked.Booking.ManageToken})
+	require.NoError(t, err)
+	require.Contains(t, parseSlots(t, moving.Slots), target, "a move never collides with its own hold")
+	// The same 15-minutes-later start still overlaps the own hold only, and is offered too.
+	require.Contains(t, parseSlots(t, moving.Slots), target.Add(30*time.Minute))
 }

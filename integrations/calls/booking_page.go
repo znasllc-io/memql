@@ -424,8 +424,9 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		// The host pays for what is booked on their page (booking_reserve.go), so a type
 		// whose maximum cost the host's available balance does not cover lists no slots.
 		// The visitor is told only that the host is not taking bookings now, never why
-		// and never a balance. A booking and a move are decided again, at the write,
-		// under the same gates.
+		// and never a balance. Near-term slots that would land in a full time are then
+		// left out (slotsThatFit). A booking and a move are decided again, at the write,
+		// under the same gates, so a list is a courtesy and never a promise.
 		for _, offer := range settings.Types {
 			if offer.ID != req.TypeID {
 				continue
@@ -434,8 +435,13 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 			if err != nil {
 				return out, err
 			}
-			if available < bookingReserve(pageCallConfiguration(offer, req.DurationMinutes)) {
+			cfg := pageCallConfiguration(offer, req.DurationMinutes)
+			if available < bookingReserve(cfg) {
 				return out, fundingConflict("host_not_taking_bookings")
+			}
+			slots, err = s.slotsThatFit(ctx, site.SiteID, id, now, slots, req.DurationMinutes, callrules.ConfiguredLoad(cfg), policy)
+			if err != nil {
+				return out, err
 			}
 		}
 		out.Slots = make([]string, 0, len(slots))
