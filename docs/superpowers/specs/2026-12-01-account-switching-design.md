@@ -442,7 +442,10 @@ returns to the list, or straight into their one remaining account. **(My call.)*
 - **Every choice at sign-in and every switch** writes one row of the person's sign-in
   activity (`authActivity`, the log of routine mechanics), naming the session, the
   account it left, the account it entered and how. The person reads their own; the
-  cluster owner reads all. Two values join its closed `action` list.
+  cluster owner reads all. Two values join its closed `action` list. The row is
+  written after the session commits and never rolls that commit back: a failed
+  write is logged and returned to the caller, so the switch stands but is never
+  silently unaudited.
 - **A refused switch** writes an audit event (`auditEvent`, a security signal).
 - What a client is told about primary staff entering their account is not in this
   work.

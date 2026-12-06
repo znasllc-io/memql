@@ -21,19 +21,16 @@ package memql
 // "exposes only the verified caller's own" answers, the way it does
 // effectiveCapabilitiesForActor.
 //
-// THE RECORD OF A SWITCH (record section 11). A success writes one
-// v1:identity:authActivity row, account_chosen when the session had no
-// account chosen by the person (its row was absent or `default`),
-// account_switched otherwise, through createAuthActivity, which is
-// @serverOnly and takes the owner from the actor: it runs under the session's
-// own person with internal origin, as identity's ActivitySink runs it. A
-// refused switch (an account the person is not in) writes one
-// v1:identity:auditEvent, account_switch_refused, through createAuditEvent,
-// stamped with internal origin for that one statement as identity's audit sink
-// does. THE RECORD NEVER UNDOES THE SWITCH: the session's row is committed
-// before the activity row is attempted, and a failed write is logged. Not
-// verified: an activity row written while another replica's switch lands (two
-// replicas each record their own from/to, which is correct for each).
+// THE RECORD OF A SWITCH (record section 11). A success attempts one
+// v1:identity:authActivity row, account_chosen when the session had no account
+// chosen by the person (its row was absent or `default`), account_switched
+// otherwise, through createAuthActivity. A refusal attempts one
+// v1:identity:auditEvent, account_switch_refused. Both run with internal origin
+// and the caller as their subject. THE RECORD NEVER UNDOES THE SWITCH: the
+// session's row is committed before the activity row is attempted. A failed
+// write is logged AND returned to the caller, never hidden; retrying is safe,
+// though an ambiguous storage failure can always leave a row whose answer was
+// lost. Not verified: concurrent switches (each replica records its own from/to).
 //
 // Tests: account_switch_builtin_db_test.go.
 
@@ -122,23 +119,26 @@ func (e *MemQLEngine) accountSwitchBuiltin(ctx context.Context, args map[string]
 	from, to, err := e.SwitchSessionAccount(ctx, sid, user, account)
 	if err != nil {
 		if errors.Is(err, ErrAccountSwitchRefused) {
-			e.recordRefusedSwitch(ctx, user, sid, account)
+			if auditErr := e.recordRefusedSwitch(ctx, user, sid, account); auditErr != nil {
+				return nil, errors.Join(err, auditErr)
+			}
 		}
 		return nil, err
 	}
-	// ANNOUNCE FIRST, record after: the row is committed, and the record is
-	// best effort. The announcement drops this node's memo and, through the
-	// broadcast rule, every other node's, and closes the session's streams
-	// (session_account_announce.go).
+	// ANNOUNCE FIRST, record after: the row is committed. The announcement
+	// drops every node's memo and closes the session's streams. An activity
+	// failure cannot undo that commit, so it is returned rather than hidden.
 	e.ForgetSessionAccount(sid)
 	e.PublishSessionAccountChanged(sid, user)
-	e.recordSwitch(ctx, user, sid, from, to)
+	if err := e.recordSwitch(ctx, user, sid, from, to); err != nil {
+		return nil, err
+	}
 	return accountBuiltinRow("account-switch:"+sid, map[string]any{"accountId": to.Account, "setBy": to.SetBy})
 }
 
-// recordSwitch writes the switch's authActivity row. Best effort by design: the
-// switch is committed and a failed record is logged, never returned.
-func (e *MemQLEngine) recordSwitch(ctx context.Context, user, sid string, from, to auth.SessionAccount) {
+// recordSwitch attempts the switch's authActivity row. The switch is already
+// committed; a failed record is logged and returned, never silently discarded.
+func (e *MemQLEngine) recordSwitch(ctx context.Context, user, sid string, from, to auth.SessionAccount) error {
 	action := activityAccountSwitched
 	if from.SetBy == "" || from.SetBy == auth.SessionAccountDefault {
 		action = activityAccountChosen
@@ -150,14 +150,17 @@ func (e *MemQLEngine) recordSwitch(ctx context.Context, user, sid string, from, 
 	// Under the session's own person with internal origin, in that order, as
 	// identity.ActivitySink writes the same row.
 	writeCtx := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, user))
-	if _, err := e.Execute(writeCtx, stmt); err != nil {
+	if _, err := e.executeAccountRecord(writeCtx, stmt); err != nil {
 		e.logAccountRecordFailure("recording an account switch", err)
+		return fmt.Errorf("account switch activity: %w", err)
 	}
+	return nil
 }
 
-// recordRefusedSwitch writes one auditEvent for a switch into an account the
-// person is not in (or that is no longer active). Best effort, as recordSwitch.
-func (e *MemQLEngine) recordRefusedSwitch(ctx context.Context, user, sid, account string) {
+// recordRefusedSwitch attempts one auditEvent for a switch into an account the
+// person is not in (or that is no longer active). Its failure is returned with
+// the original refusal through errors.Join.
+func (e *MemQLEngine) recordRefusedSwitch(ctx context.Context, user, sid, account string) error {
 	detail, _ := json.Marshal(map[string]any{"accountId": account, "sessionId": sid})
 	var b strings.Builder
 	fmt.Fprintf(&b, `mutation createAuditEvent(eventId: %s, occurredAt: %s, category: "authorization", action: %s, actorUserId: %s, targetType: "account", targetId: %s, outcome: "blocked", failureReason: "not_in_account"`,
@@ -175,9 +178,18 @@ func (e *MemQLEngine) recordRefusedSwitch(ctx context.Context, user, sid, accoun
 	// Internal origin for this one statement, composed here with every value
 	// quoted, as identity's EngineAuditSink does: auditEvent is a
 	// cluster-owner-tier concept and the actor it records is the caller, in the args.
-	if _, err := e.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
+	if _, err := e.executeAccountRecord(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		e.logAccountRecordFailure("auditing a refused account switch", err)
+		return fmt.Errorf("account switch refusal audit: %w", err)
 	}
+	return nil
+}
+
+func (e *MemQLEngine) executeAccountRecord(ctx context.Context, statement string) (*ExecuteResult, error) {
+	if e.accountRecordExecutor != nil {
+		return e.accountRecordExecutor(ctx, statement)
+	}
+	return e.Execute(ctx, statement)
 }
 
 func (e *MemQLEngine) logAccountRecordFailure(what string, err error) {

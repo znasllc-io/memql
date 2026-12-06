@@ -1038,13 +1038,18 @@ credential cannot switch it. A switch is allowed only into an active account
 the person is in, and writes the session row and last-account preference in one
 transaction.
 
-A successful choice writes `v1:identity:authActivity` with action
+A successful choice attempts one `v1:identity:authActivity` row with action
 `account_chosen` when the previous row was absent or `default`, and
 `account_switched` otherwise. Its `detail` carries `fromAccountId` and
-`toAccountId`, and `sessionId` names the session. A refused switch writes a
+`toAccountId`, and `sessionId` names the session. A refused switch attempts one
 `v1:identity:auditEvent` with action `account_switch_refused`, category
 `authorization`, outcome `blocked`, and reason `not_in_account`; it announces
 nothing.
+
+These records are written after the switch commits and do not roll it back. If
+an activity or audit write fails, the failure is logged **and returned to the
+caller** rather than hidden. The session still switches, and the client can
+retry; an ambiguous storage failure can leave a row whose response was lost.
 
 ### Announced and bound where the session is served
 

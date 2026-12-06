@@ -47,6 +47,9 @@ type MemQLEngine struct {
 	// (front_door_account.go, session_account_binding.go). Zero values work.
 	liveDoors     liveDoorSet
 	boundSessions boundSessionCache
+	// accountRecordExecutor is a test seam for activity/audit write failures.
+	// Nil in production: recordSwitch and recordRefusedSwitch call Execute.
+	accountRecordExecutor func(context.Context, string) (*ExecuteResult, error)
 
 	// vendorSignInWG counts the background sign-ins SignInToConfiguredVendors
 	// has started, so a test can wait for one (ai_vendor_signin_boot.go).

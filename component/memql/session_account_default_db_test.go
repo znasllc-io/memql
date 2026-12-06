@@ -122,3 +122,20 @@ func TestAnOrganizationCreateWithNoSessionStillAsksForOne(t *testing.T) {
 	require.ErrorContains(t, writeOn(e, empty, create), "organization_required")
 	require.Nil(t, storedVersionOf(t, e, conceptAudience, "audience-nosession"))
 }
+
+func TestPushOneNarrowsNothing(t *testing.T) {
+	e := sessionAccountCast(t)
+	seedRowIn(t, e, "v1:notes:note", "note-client", "ownerUserId", userRef("client-owner"), "client", map[string]any{"title": "Client", "body": "In client"})
+	seedRowIn(t, e, "v1:notes:note", "note-third", "ownerUserId", userRef("client-owner"), "third", map[string]any{"title": "Third", "body": "In third"})
+	accounts := personAccountsOf(t, e, "client-owner")
+	require.Contains(t, accountIDsOf(accounts), "client")
+	require.Contains(t, accountIDsOf(accounts), "third")
+
+	// The session is bound to client, but Push 1 only carries that fact: it
+	// does not turn the account into an authorization scope. Both rows remain
+	// visible through the ordinary read path.
+	ctx := sessionOf(ownSession(t, e, "client-owner", clientOwnerRole), "client-owner", "client", auth.SessionAccountChosen)
+	visible := rootsVisibleTo(t, e, ctx, `query notes()`)
+	require.True(t, visible["note-client"], "the bound account's row must be visible")
+	require.True(t, visible["note-third"], "the other account's row must remain visible in Push 1")
+}

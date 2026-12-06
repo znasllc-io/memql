@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -236,4 +237,32 @@ func TestARoleScopedToThePrimaryAccountPlacesItsHolderThere(t *testing.T) {
 	seedPrincipal(t, e, "primary-scoped", auth.Role("self-lead"))
 	installScopedRole(t, "self-lead", "self")
 	require.Equal(t, []PersonAccount{{AccountID: "self", Name: "Primary", Primary: true, Role: "self-lead"}}, personAccountsOf(t, e, "primary-scoped"))
+}
+
+func TestAccountSwitchReportsAnActivityFailureWithoutUndoingTheSwitch(t *testing.T) {
+	e := sessionAccountCast(t)
+	e.accountRecordExecutor = func(context.Context, string) (*ExecuteResult, error) {
+		return nil, errors.New("activity write unavailable")
+	}
+	ctx := signedIn(t, e, "primary-owner", auth.RoleOwner, "sid-audit-failure", nil)
+	_, err := callAccountBuiltin(e, ctx, `accountSwitch(accountId: "client")`)
+	require.ErrorContains(t, err, "account switch activity")
+	// The record failed AFTER the commit. The caller hears about it, and the
+	// implementation does not pretend the switch was rolled back.
+	require.Equal(t, "client", storedSessionAccount(t, e, "sid-audit-failure").AccountID)
+	require.Equal(t, "client", lastAccountOf(t, e, "primary-owner"))
+	require.Empty(t, activitiesOfSession(t, e, "sid-audit-failure"))
+}
+
+func TestARefusedSwitchReportsAnAuditFailure(t *testing.T) {
+	e := sessionAccountCast(t)
+	e.accountRecordExecutor = func(context.Context, string) (*ExecuteResult, error) {
+		return nil, errors.New("audit write unavailable")
+	}
+	ctx := signedIn(t, e, "developer-a", auth.RoleDeveloper, "sid-refusal-audit-failure", nil)
+	_, err := callAccountBuiltin(e, ctx, `accountSwitch(accountId: "other")`)
+	require.ErrorIs(t, err, ErrAccountSwitchRefused)
+	require.ErrorContains(t, err, "account switch refusal audit")
+	require.Empty(t, storedSessionAccountRows(t, e, "sid-refusal-audit-failure"))
+	require.Empty(t, refusedSwitchAudits(t, e, "developer-a"))
 }
