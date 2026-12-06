@@ -403,6 +403,13 @@ func ClientNeedsWorkCallback(ctx context.Context, cfg Config, sites WorkSiteCata
 //   - an address a deployable answers at is refused;
 //   - a name under the installation's domain that is neither a role nor a
 //     site is refused (see WebsocketAdmitsWork for what such a name is);
+//   - an origin the browser withheld (`Origin: null`) is refused. A
+//     sandboxed frame sends it, and so does any page that asks with no
+//     referrer, which makes it the one value a page can choose: taken for
+//     "not https, so a development server", it let a page on a deployable
+//     keep refreshing a MemQL OS credential by hiding where it was. A caller
+//     that is not a browser sends no Origin at all, and is held to the
+//     destination inside its credential;
 //   - the platform's own names, an origin that is not https (a development
 //     server) and an origin outside the installation that the catalog gives
 //     to nobody keep the empty destination.
@@ -437,6 +444,9 @@ func WorkScopeForRefresh(ctx context.Context, cfg Config, sites WorkSiteCatalog,
 	}
 	if c := cfg.FindClient(clientID); c != nil && c.Site != "" {
 		return nil, false, ErrWorkHost
+	}
+	if origin == "null" {
+		return nil, false, fmt.Errorf("%w: the browser withheld the page's origin", ErrWorkHost)
 	}
 	if u, e := url.Parse(origin); e == nil && u.Scheme == "https" {
 		host := workHost(u.Hostname())

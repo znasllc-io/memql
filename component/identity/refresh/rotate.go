@@ -651,6 +651,8 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 
 // NewScopedRefreshToken binds the destination to the random bearer by hashing the entire token.
 // Old unscoped tokens have no suffix and share the same rotation path.
+// A credential with a destination is stored under a digest of its own; see
+// hashRefreshToken.
 func NewScopedRefreshToken(scope string) (plain, hash string, err error) {
 	const tokenBytes = 32
 	buf := make([]byte, tokenBytes)
@@ -669,10 +671,41 @@ func NewScopedRefreshToken(scope string) (plain, hash string, err error) {
 // token. Identical algorithm to the access-token hash; we just pin a
 // dedicated function so future moves to a different KDF don't have to
 // touch the rotation flow.
+//
+// A CREDENTIAL FOR A DEPLOYABLE IS DIGESTED UNDER A LABEL OF ITS OWN. Its
+// destination is the text after the dot, and the session row is found by
+// this digest. A build from before destinations digests the whole string
+// with no label: it found the row of a deployable's session, knew nothing of
+// the suffix, and rotated it into a plain credential and a MemQL OS access
+// token. So while replicas of both builds run (a roll, a rollback) a
+// deployable's session became the person's MemQL OS session in one refresh.
+// Under the label the older build finds no session and answers "sign in
+// again".
+//
+// A credential with no destination is digested exactly as it always was, so
+// every MemQL OS session keeps refreshing across an upgrade and a rollback.
+// The two cannot collide: what is digested under the label always has a
+// destination after its first dot, and anything presented with one is
+// digested under the label.
+//
+// What this does not do: an older replica still signs a deployable's page in
+// with a MemQL OS session when the page starts over there, as it did before
+// destinations existed. Deployable Work stays switched off until every
+// identity replica runs a build that knows it.
+// Test: TestADeployablesCredentialIsStoredUnderADigestAnOlderBuildCannotCompute.
 func hashRefreshToken(plain string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(plain)))
+	plain = strings.TrimSpace(plain)
+	if _, destination, _ := strings.Cut(plain, "."); destination != "" {
+		plain = workRefreshDigestLabel + plain
+	}
+	sum := sha256.Sum256([]byte(plain))
 	return hex.EncodeToString(sum[:])
 }
+
+// workRefreshDigestLabel separates the digest of a deployable's refresh
+// credential from the digest of a MemQL OS one. Changing it signs every
+// deployable session out.
+const workRefreshDigestLabel = "memql-work-refresh-v1\x00"
 
 // HashRefreshToken exposes the hash function for callers (the magic-
 // link verifier mints the very first refresh token; the Issuer side

@@ -238,6 +238,39 @@ func AccessFromContext(ctx context.Context) (*AccessContext, bool) {
 
 // ContextWithAccess returns a new context carrying the given
 // AccessContext.
+//
+// IT ADDS ONE THING TO THE ACTOR IT IS HANDED: the Work destination, when the
+// actor names none and is built for a person who already acts in one on this
+// context (keptWorkScope).
+//
+// A session for a deployable reads and writes that deployable's Work and no
+// other, and the destination rides on the actor. Server code replaces the
+// actor constantly, and it builds the replacement from the two things it
+// knows, who and with which role: the tools endpoint from the token's subject,
+// the durable authoring writes as `&AccessContext{UserId: owner, Role:
+// RoleWriter}` on the caller's stream. Each of those is an actor with no
+// destination, and no destination is MemQL OS. So a person's deployable
+// session read and wrote their MemQL OS work through every such place, and a
+// place written tomorrow would have done it again. This is where all of them
+// pass, so this is where the destination is kept.
+//
+// WHAT IT DOES NOT DO, each for a reason:
+//
+//   - It never changes the struct it was handed. A caller may share one actor
+//     between requests; the kept destination goes on a copy.
+//   - It gives nothing to a different principal. The cluster acting for
+//     itself, or another person borrowed for a piece of work, is built by code
+//     that knows which destination it wants (ContextWithUserActor carries the
+//     caller's; journalContext copies it by hand).
+//   - It leaves an actor that names a destination alone.
+//   - It does not apply in MemQL OS: there is no destination to keep, and the
+//     actor is installed as the very struct it was given.
+//
+// Code that HAS decided where to act, the empty destination included, says so
+// with ContextWithAccessAsGiven.
+//
+// Regression tests: work_destination_actor_test.go here, and
+// component/utcp/work_destination_test.go for the endpoint that showed it.
 func ContextWithAccess(ctx context.Context, ac *AccessContext) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -245,7 +278,67 @@ func ContextWithAccess(ctx context.Context, ac *AccessContext) context.Context {
 	if ac == nil {
 		return ctx
 	}
+	if scope := keptWorkScope(ctx, ac); scope != "" {
+		kept := *ac
+		kept.WorkScope = scope
+		ac = &kept
+	}
 	return context.WithValue(ctx, AccessContextKey, ac)
+}
+
+// ContextWithAccessAsGiven installs an actor whose Work destination the caller
+// has DECIDED, the empty one included, and keeps nothing from the context.
+//
+// It is for code that has read where the work belongs: a run the cluster is
+// recovering acts where its stored row says, a sweep visits each journal in
+// the destination it was written in, a pipeline's investigation runs once per
+// destination its rules name. There, "no destination" means MemQL OS on
+// purpose, and ContextWithAccess would replace it with whatever the same
+// person was acting in a moment before.
+//
+// Everything else uses ContextWithAccess. Reaching for this to get an actor
+// "as I built it" on a request's context is how a deployable session ends up
+// reading MemQL OS work.
+func ContextWithAccessAsGiven(ctx context.Context, ac *AccessContext) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ac == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, AccessContextKey, ac)
+}
+
+// keptWorkScope is the destination ContextWithAccess adds to an actor that
+// names none, or "" when it adds nothing.
+//
+// The actor already on the context decides first, when it is the same
+// person's: that is the destination this call acts in, including one that
+// ContextWithAccessAsGiven installed on purpose. With no actor of theirs on
+// the context, the sign-in the request carries decides, when it is theirs:
+// an endpoint's middleware leaves the verified claims and nothing else, and
+// the claims of a deployable session say which deployable. Claims that server
+// code wrote for a borrowed person carry no destination, so a borrow is never
+// read as a sign-in here.
+//
+// The two spellings of one person's id compare equal. An actor with no id is
+// nobody, and is given nothing.
+func keptWorkScope(ctx context.Context, ac *AccessContext) string {
+	if ac.WorkScope != "" {
+		return ""
+	}
+	person := bareUserId(ac.UserId)
+	if person == "" {
+		return ""
+	}
+	if standing, ok := AccessFromContext(ctx); ok && bareUserId(standing.UserId) == person {
+		return standing.WorkScope
+	}
+	claims, ok := ClaimsFromContext(ctx)
+	if !ok || bareUserId(stringClaim(claims, "sub")) != person {
+		return ""
+	}
+	return ClaimedWorkScope(claims)
 }
 
 // ContextWithUserActor stamps a synthetic user actor for work a server-side
@@ -297,10 +390,17 @@ func ContextWithUserActor(ctx context.Context, userId string) context.Context {
 		"email": userId,
 		"role":  "user",
 	}
+	// The borrowed actor works in the destination of the call it is made in:
+	// the actor on the context says which, and where a handler has only a
+	// verified sign-in (the tools endpoint's routes, before any actor is
+	// built) the sign-in does. Read before the claims are replaced below; the
+	// synthetic ones carry no destination, on purpose (keptWorkScope).
 	parent, _ := AccessFromContext(ctx)
 	scope := ""
 	if parent != nil {
 		scope = parent.WorkScope
+	} else if signedIn, ok := ClaimsFromContext(ctx); ok {
+		scope = ClaimedWorkScope(signedIn)
 	}
 	ctx = ContextWithClaims(ctx, claims)
 	ctx = ContextWithToken(ctx, BuildTokenInfo(claims))

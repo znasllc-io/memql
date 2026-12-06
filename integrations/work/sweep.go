@@ -1006,7 +1006,9 @@ func (i *Integration) admitSweepRow(ctx context.Context, node memorynodes.Memory
 		}
 		local := *ac
 		local.WorkScope = fields.Scope
-		ctx = auth.ContextWithAccess(ctx, &local)
+		// As given: each journal is admitted in the destination it is stored
+		// in, and "" is MemQL OS on purpose.
+		ctx = auth.ContextWithAccessAsGiven(ctx, &local)
 	}
 	return i.admitRow(ctx, node)
 }

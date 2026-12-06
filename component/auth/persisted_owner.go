@@ -80,7 +80,13 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 	// acquire owner authority just because its owner holds that role.
 	access := &AccessContext{UserId: owner, Role: RoleWriter}
 	parent, _ := AccessFromContext(ctx)
-	if parent != nil && parent.UserId == owner && !parent.Synthetic {
+	// The same person in either spelling of their id: a sign-in says the
+	// canonical one, a stored row may say the bare one. Compared as strings
+	// the two were different people, the destination check below was
+	// skipped, and a deployable's session was handed a context for work
+	// recorded in MemQL OS
+	// (TestARestoredOwnerIsHeldToTheCallersDestinationInEitherSpelling).
+	if parent != nil && bareUserId(parent.UserId) == bareUserId(owner) && !parent.Synthetic {
 		access.WorkScope = parent.WorkScope
 		if len(grant) != 0 {
 			scope, _ := grant["workScope"].(string)

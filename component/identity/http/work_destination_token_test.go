@@ -166,9 +166,8 @@ func TestTheCodeExchangeMintsASessionForItsCallbacksDestination(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &minted); err != nil {
 				t.Fatalf("decoding %s: %v", body, err)
 			}
-			claims, err := server.Issuer.VerifyAccessToken(minted.AccessToken, time.Now())
-			if err != nil || claims.WorkScope != test.scope {
-				t.Fatalf("the token is for %q (%v), want %q", claims.WorkScope, err, test.scope)
+			if destination := tokenDestination(t, server.Issuer, minted.AccessToken); destination != test.scope {
+				t.Fatalf("the token is for %q, want %q", destination, test.scope)
 			}
 			// The refresh credential carries the same destination, which is
 			// what a later refresh is held to.

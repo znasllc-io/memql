@@ -297,6 +297,14 @@ func TestARefreshIsBoundToTheOriginItCameFrom(t *testing.T) {
 		{"a name under the installation's domain that is nobody's", "", "https://unclaimed." + workDomain, nil, false, true},
 		{"another client id, from a bound client's address the catalog does not know", "shell", "https://unverified.example", nil, false, true},
 
+		// A browser that withholds where the page is sends `Origin: null`: a
+		// sandboxed frame, and any page that asks with no referrer. It cannot
+		// be placed, and it is the one value a page can choose, so it is
+		// refused and never taken for MemQL OS.
+		{"an origin the browser withheld", "", "null", nil, false, true},
+		{"an origin the browser withheld, naming the OS's client", "shell", "null", nil, false, true},
+		{"an origin the browser withheld, naming a bound client", "studio", "null", nil, false, true},
+
 		// The platform's own names, and origins that are no site of this
 		// installation, keep the OS session they always had.
 		{"the identity service's own pages", "", "https://identity." + workDomain, expect(""), false, false},

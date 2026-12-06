@@ -305,7 +305,11 @@ func reconcileStageInvestigations(ctx context.Context, d Deps, r *Run) error {
 			ac, _ := auth.AccessFromContext(ownerCtx)
 			owner := *ac
 			owner.WorkScope = scope
-			scoped := auth.ContextWithAccess(ownerCtx, &owner)
+			// As given: the destination was read from the rule's own table,
+			// and "" is MemQL OS on purpose. The reconciler may be running
+			// where the owner already acts in a deployable, and an actor
+			// with no destination is otherwise given that one.
+			scoped := auth.ContextWithAccessAsGiven(ownerCtx, &owner)
 			if !d.Investigations.Admits(scoped, r.AccountID) {
 				continue
 			}

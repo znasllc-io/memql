@@ -41,6 +41,7 @@ import (
 const (
 	passkeyTestBaseURL = "https://identity.test"
 	passkeyTestRPID    = "identity.test"
+	passkeyTestDomain  = "test"
 	passkeyTestOrigin  = "https://identity.test"
 	passkeyTestUserId  = "v1:identity:user:op-1"
 	passkeyTestSession = "passkey-session-1"
@@ -373,6 +374,13 @@ func newPasskeyTestServer(t *testing.T, engine *passkeyStubEngine) *Server {
 		KeyDir:      dir,
 		BrandName:   "MemQL Test",
 	}
+	// The installation names its own domain, as a deployed node does. A
+	// one-label domain cannot be read back out of the base URL
+	// (clusterDomainOf wants a dot), and a node that cannot name its domain
+	// cannot tell that https://os.test is MemQL OS without asking the site
+	// catalog, which these servers do not have: every passkey approval asks
+	// which Work destination its page is (passkeyActorAt).
+	cfg.Bootstrap.Domain = passkeyTestDomain
 	iss, err := identity.NewJWTIssuer(km, cfg)
 	require.NoError(t, err)
 	return &Server{

@@ -627,9 +627,8 @@ func TestScopedRefreshPreservesAuthenticatedDestination(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		claims, err := r.Issuer.VerifyAccessToken(result.AccessToken, time.Now())
-		if err != nil || claims.WorkScope != scope {
-			t.Fatalf("signed scope after rotate %d: %v, %v", i, claims, err)
+		if minted := tokenDestination(t, r.Issuer, result.AccessToken); minted != scope {
+			t.Fatalf("signed scope after rotate %d: %q, want %q", i, minted, scope)
 		}
 		if i != 0 {
 			plain = result.RefreshToken
@@ -687,9 +686,8 @@ func TestARefreshCredentialRotatesOnlyAtTheDestinationItWasMintedFor(t *testing.
 					t.Fatalf("Rotate = %v, want a rotation", err)
 				}
 				// The destination is the credential's, whatever was expected.
-				claims, err := r.Issuer.VerifyAccessToken(result.AccessToken, time.Now())
-				if err != nil || claims.WorkScope != test.minted {
-					t.Fatalf("the new token is for %q (%v), want %q", claims.WorkScope, err, test.minted)
+				if minted := tokenDestination(t, r.Issuer, result.AccessToken); minted != test.minted {
+					t.Fatalf("the new token is for %q, want %q", minted, test.minted)
 				}
 				if _, minted, _ := strings.Cut(result.RefreshToken, "."); minted != test.minted {
 					t.Fatalf("the new credential is for %q, want %q", minted, test.minted)
@@ -722,4 +720,23 @@ func TestARefreshCredentialRotatesOnlyAtTheDestinationItWasMintedFor(t *testing.
 			}
 		})
 	}
+}
+
+// tokenDestination verifies a minted access token and says which destination
+// it is for: "" for MemQL OS. A token is one kind or the other, so exactly one
+// of the issuer's two verifications must take it; a token both take, or
+// neither, fails the test here.
+func tokenDestination(t *testing.T, issuer *identity.JWTIssuer, token string) string {
+	t.Helper()
+	now := time.Now().UTC()
+	os, osErr := issuer.VerifyAccessToken(token, now)
+	work, workErr := issuer.VerifyWorkAccessToken(token, now)
+	switch {
+	case osErr == nil && workErr != nil:
+		return os.WorkScope
+	case workErr == nil && osErr != nil:
+		return work.WorkScope
+	}
+	t.Fatalf("the minted token is not exactly one kind of session: as MemQL OS %v, as a deployable %v", osErr, workErr)
+	return ""
 }

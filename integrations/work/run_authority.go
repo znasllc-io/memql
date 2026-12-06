@@ -35,7 +35,10 @@ func (i *Integration) runOwnerActor(ctx context.Context, runID, owner string) (c
 		}
 		copy := *actor
 		copy.WorkScope = scope
-		return auth.ContextWithAccess(bound, &copy), nil
+		// As given: the destination is the run's own, read from its stored
+		// row, and "" is MemQL OS on purpose. ContextWithAccess would keep
+		// whatever the borrowed owner was standing in instead.
+		return auth.ContextWithAccessAsGiven(bound, &copy), nil
 	}
 	if err := auth.ValidateRoleTestContext(ctx); err != nil {
 		return nil, err

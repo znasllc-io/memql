@@ -104,7 +104,12 @@ func subscriptionReadContext(ctx context.Context, access *auth.AccessContext) co
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ctx = auth.ContextWithAccess(ctx, access)
+	// As given, for the reason above: the stream's resolved actor decides,
+	// its Work destination included. auth.ContextWithAccess would give an
+	// actor that names no destination (a MemQL OS stream) the one the same
+	// person happens to act in on ctx, and send their MemQL OS stream a
+	// deployable's rows (TestASubscribersDestinationIsItsStreamsOwn).
+	ctx = auth.ContextWithAccessAsGiven(ctx, access)
 	return contextWithRowAuthzBinding(ctx, "")
 }
 

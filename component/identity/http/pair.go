@@ -410,6 +410,41 @@ func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) (*identit
 	return claims, true
 }
 
+// requireWorkBearer is requireBearer for a session for a deployable: the
+// token must be of that kind AND be for `destination`, the destination the
+// caller decided the request is for. A MemQL OS session, a session for
+// another deployable and a sandbox's session at what the deployable serves
+// are all refused, with the 401 that sends the page to sign in again.
+//
+// ONE FUNCTION CALLS THIS (passkeyActorAt, for a goal's plan approved from
+// the page the goal runs in), and it is the only place in the identity module
+// that verifies a deployable's token.
+// TestOnlyThePlanApprovalRoutesVerifyADeployablesToken and
+// TestEveryIdentityBearerRouteRefusesADeployableSession (component/identity)
+// fail the build on a second one: every other bearer route here acts on the
+// person's account itself, and a deployable's page must not.
+//
+// Like requireBearer, IT CHECKS THE SIGNATURE AND NOTHING ELSE about whether
+// the session still stands; its caller asks.
+// Test: TestAPlanApprovalIsMadeOnTheSessionOfThePageThatAsks.
+func (s *Server) requireWorkBearer(w http.ResponseWriter, r *http.Request, destination string) (*identity.AccessTokenClaims, bool) {
+	bearer := strings.TrimSpace(extractAuthScheme(r, "Bearer"))
+	if bearer == "" {
+		s.writePairError(w, http.StatusUnauthorized, "unauthenticated", "Authorization: Bearer <token> required")
+		return nil, false
+	}
+	claims, err := s.Issuer.VerifyWorkAccessToken(bearer, time.Now().UTC())
+	if err != nil {
+		s.writePairError(w, http.StatusUnauthorized, "unauthenticated", "token rejected: "+err.Error())
+		return nil, false
+	}
+	if destination == "" || claims.WorkScope != destination {
+		s.writePairError(w, http.StatusUnauthorized, "unauthenticated", "token rejected: this session is for another Work destination")
+		return nil, false
+	}
+	return claims, true
+}
+
 // resolveWorkerDialEndpoint picks the gRPC URL the cockpit-worker
 // should dial for WorkerService.Stream. WorkerService is registered
 // only on the `agent` build tag, so the URL must point at the agent

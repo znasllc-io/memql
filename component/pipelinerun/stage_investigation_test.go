@@ -208,4 +208,22 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	if check(prod, five, "state").Goal == "" || check(sandbox, five, "state").Goal != "" || check(signed, five, "state").Goal != "" {
 		t.Fatal("automatic investigation did not follow its destination's consent")
 	}
+
+	// The reconciler can run on a context where the owner already acts in a
+	// deployable. Each standing instruction still runs where it was granted,
+	// MemQL OS included: an actor built for the owner with no destination is
+	// otherwise given the one they were just acting in (auth.ContextWithAccess),
+	// which would run the MemQL OS instruction a second time in the deployable
+	// and never in MemQL OS.
+	check(signed, two, "enable")
+	six := add("six")
+	six.FinishedAt = six.FinishedAt.Add(time.Second)
+	if err := reconcileStageInvestigations(prod, integration.snapshot(), &six); err != nil {
+		t.Fatal(err)
+	}
+	osGoal, prodGoal := check(signed, six, "state").Goal, check(prod, six, "state").Goal
+	if osGoal == "" || prodGoal == "" || osGoal == prodGoal || check(sandbox, six, "state").Goal != "" {
+		t.Fatalf("reconciled from a deployable's context: MemQL OS goal %q, production goal %q, sandbox goal %q; want one each for MemQL OS and production and none for the sandbox",
+			osGoal, prodGoal, check(sandbox, six, "state").Goal)
+	}
 }

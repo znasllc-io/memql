@@ -58,6 +58,8 @@ func TestARefreshIsRefusedByItsOriginBeforeTheCredentialIsRead(t *testing.T) {
 			http.StatusUnauthorized, "invalid_grant", "Sign in to this Work destination."},
 		{"a name under the installation's domain that is nobody's", "https://unclaimed." + destinationDomain, destinations{},
 			http.StatusUnauthorized, "invalid_grant", "Sign in to this Work destination."},
+		{"a page whose origin the browser withheld", "null", destinations{},
+			http.StatusUnauthorized, "invalid_grant", "Sign in to this Work destination."},
 		{"a catalog that cannot be read", "https://elsewhere.example", destinations{failure: errors.New("database unavailable")},
 			http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the Work destination."},
 		{"a node with no catalog", "https://elsewhere.example", nil,
@@ -221,9 +223,8 @@ func TestARefreshIsHeldToItsOriginAtBothEndpoints(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &minted); err != nil {
 					t.Fatalf("decoding %s: %v", body, err)
 				}
-				claims, err := server.Rotator.Issuer.VerifyAccessToken(minted.AccessToken, time.Now())
-				if err != nil || claims.WorkScope != test.minted {
-					t.Fatalf("the new token is for %q (%v), want %q", claims.WorkScope, err, test.minted)
+				if destination := tokenDestination(t, server.Rotator.Issuer, minted.AccessToken); destination != test.minted {
+					t.Fatalf("the new token is for %q, want %q", destination, test.minted)
 				}
 				if _, scope, _ := strings.Cut(minted.RefreshToken, "."); scope != test.minted {
 					t.Fatalf("the new credential is for %q, want %q", scope, test.minted)
@@ -231,4 +232,23 @@ func TestARefreshIsHeldToItsOriginAtBothEndpoints(t *testing.T) {
 			})
 		}
 	}
+}
+
+// tokenDestination verifies a minted access token and says which destination
+// it is for: "" for MemQL OS. A token is one kind or the other, so exactly one
+// of the issuer's two verifications must take it; a token both take, or
+// neither, fails the test here.
+func tokenDestination(t *testing.T, issuer *identity.JWTIssuer, token string) string {
+	t.Helper()
+	now := time.Now().UTC()
+	os, osErr := issuer.VerifyAccessToken(token, now)
+	work, workErr := issuer.VerifyWorkAccessToken(token, now)
+	switch {
+	case osErr == nil && workErr != nil:
+		return os.WorkScope
+	case workErr == nil && osErr != nil:
+		return work.WorkScope
+	}
+	t.Fatalf("the minted token is not exactly one kind of session: as MemQL OS %v, as a deployable %v", osErr, workErr)
+	return ""
 }
