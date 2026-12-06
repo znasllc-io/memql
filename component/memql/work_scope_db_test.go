@@ -16,7 +16,7 @@ func TestWorkScopeSeparatesOneOwnersConversationHistory(t *testing.T) {
 	owner := askTestActor()
 	actor, _ := auth.AccessFromContext(owner)
 	const create = `mutation createAskConversation(requestId:"same-intake",title:"Scope test")`
-	scopes := []string{"", "site:meli:production", "site:meli:sandbox"}
+	scopes := []string{"", "site:canvas:production", "site:canvas:sandbox"}
 	var ids []string
 	call := func(ctx context.Context, q string) []map[string]any {
 		t.Helper()
@@ -56,9 +56,9 @@ func TestWorkScopeChecksChangedWorkParents(t *testing.T) {
 	e, _, _ := sharedReadMergeEngine(t)
 	owner := askTestActor()
 	prod, _ := auth.AccessFromContext(owner)
-	prod.WorkScope = "site:meli:production"
+	prod.WorkScope = "site:canvas:production"
 	other := *prod
-	other.WorkScope = "site:meli:sandbox"
+	other.WorkScope = "site:canvas:sandbox"
 	ctx := auth.ContextWithInternalOrigin(owner)
 	sandbox := auth.ContextWithAccess(ctx, &other)
 	call := func(ctx context.Context, name string, args map[string]any) error {

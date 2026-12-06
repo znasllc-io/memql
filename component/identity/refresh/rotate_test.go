@@ -605,7 +605,7 @@ func TestRotationStampsThePersonsCurrentRoleAndCounter(t *testing.T) {
 }
 
 func TestScopedRefreshPreservesAuthenticatedDestination(t *testing.T) {
-	const scope = "site:meli-id:sandbox"
+	const scope = "site:canvas-id:sandbox"
 	plain, hash, err := NewScopedRefreshToken(scope)
 	if err != nil {
 		t.Fatal(err)

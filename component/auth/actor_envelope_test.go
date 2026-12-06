@@ -8,7 +8,7 @@ import (
 
 // #2623: the canonical envelope, uniform across every surface.
 func TestActorEnvelope(t *testing.T) {
-	ac := &AccessContext{UserId: "u1", PrimaryEmail: "u@x.io", Role: RoleOwner, IdentityId: "i1", WorkScope: "site:meli:sandbox"}
+	ac := &AccessContext{UserId: "u1", PrimaryEmail: "u@x.io", Role: RoleOwner, IdentityId: "i1", WorkScope: "site:canvas:sandbox"}
 
 	m := ActorEnvelopeMap(ac)
 	for _, want := range []string{"userId", "role", "identityId", "isClusterOwner", "primaryEmail", "workScope", "now", "isOwner"} {
@@ -28,7 +28,7 @@ func TestActorEnvelope(t *testing.T) {
 		"role":           "owner",
 		"identityId":     "i1",
 		"primaryEmail":   "u@x.io",
-		"workScope":      "site:meli:sandbox",
+		"workScope":      "site:canvas:sandbox",
 		"isClusterOwner": true,
 		"isOwner":        true,
 	} {

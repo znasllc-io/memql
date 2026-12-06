@@ -178,8 +178,8 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	}
 
 	admitted = true
-	prod := auth.ContextWithAccess(signed, &auth.AccessContext{UserId: prefix, Role: auth.RoleWriter, WorkScope: "site:meli:production"})
-	sandbox := auth.ContextWithAccess(signed, &auth.AccessContext{UserId: prefix, Role: auth.RoleWriter, WorkScope: "site:meli:sandbox"})
+	prod := auth.ContextWithAccess(signed, &auth.AccessContext{UserId: prefix, Role: auth.RoleWriter, WorkScope: "site:canvas:production"})
+	sandbox := auth.ContextWithAccess(signed, &auth.AccessContext{UserId: prefix, Role: auth.RoleWriter, WorkScope: "site:canvas:sandbox"})
 	for _, dest := range []context.Context{prod, sandbox} {
 		state, err := integration.StageInvestigation(dest, one.ID, "integration", "state")
 		if err != nil || state.Accepted != 0 || state.Goal != "" || state.Enabled {

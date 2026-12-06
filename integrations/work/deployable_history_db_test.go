@@ -9,19 +9,20 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// The OS browser and the Hive use different readers of the same journal.
+// The OS browser and the personal work directory use different readers of the
+// same journal.
 // Keep the person and database identical while varying only their destination.
-func TestDeployableHistoryAcrossOSAndHive(t *testing.T) {
+func TestDeployableHistoryAcrossMemQLOSAndADeployable(t *testing.T) {
 	db, bff, planners, probe := compileDB(t)
 	engine := bff.engine.(*memql.MemQLEngine)
 	owner := canonicalUser("compile-alice")
-	scopes := []string{"", "site:meli:production", "site:meli:sandbox", "site:second:production", "site:second:sandbox"}
+	scopes := []string{"", "site:canvas:production", "site:canvas:sandbox", "site:second:production", "site:second:sandbox"}
 	goals := make([]string, len(scopes))
 	runs := make([]string, len(scopes))
 	reader := func(scope string) context.Context {
 		return auth.ContextWithAccess(actorCtx(owner), &auth.AccessContext{UserId: owner, Role: auth.RoleOwner, WorkScope: scope})
 	}
-	hive := func(ctx context.Context) []string {
+	directory := func(ctx context.Context) []string {
 		t.Helper()
 		query, err := engine.PersonalWorkGoals(ctx, "", nil, "")
 		require.NoError(t, err)
@@ -31,7 +32,7 @@ func TestDeployableHistoryAcrossOSAndHive(t *testing.T) {
 	}
 	for n, scope := range scopes {
 		ctx := reader(scope)
-		require.Empty(t, hive(ctx), "first visit to %q", scope)
+		require.Empty(t, directory(ctx), "first visit to %q", scope)
 		nodes, err := bff.handleCreateGoal(ctx, map[string]any{"statement": "Review receipts", "requestedVia": "ask"}, 0)
 		require.NoError(t, err)
 		reply := decodeReply(t, nodes)
@@ -46,7 +47,7 @@ func TestDeployableHistoryAcrossOSAndHive(t *testing.T) {
 	}
 	for n, scope := range scopes {
 		ctx := reader(scope)
-		require.Equal(t, []string{goals[n]}, hive(ctx))
+		require.Equal(t, []string{goals[n]}, directory(ctx))
 		rows, err := bff.store().query(ctx, "query workGoalsBrowse()")
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
