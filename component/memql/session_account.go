@@ -62,17 +62,17 @@ package memql
 //
 // # Retained data
 //
-// A session's row is kept for as long as the table exists; nothing here removes
-// one, and a row whose session ended is never read again because nothing
-// presents its sid. Removing rows of ended sessions is left to a later task
-// (the record's "Left to the builder"); a row is a few dozen bytes per sign-in.
-// A person's last account is kept until their next choice overwrites it. Neither
-// table is exported or backed up (record section 1), so a restored cluster
-// starts every session again by section 2's rules.
+// SessionAccountPruner (session_account_retention.go, Task 1.9) removes a
+// session's row once the latest authSession version proves the session ended:
+// revoked, expired, idle too long, or past the absolute maximum. Unknown or
+// malformed session data is kept rather than guessed away. A person's last
+// account is kept until their next choice overwrites it. Neither table is
+// exported or backed up (record section 1), so a restored cluster starts every
+// session again by section 2's rules.
 //
 // Regression tests: session_account_db_test.go (the list, the defaults, the
 // reset, the switch, two replicas racing on one session, the invitation's last
-// account).
+// account) and session_account_retention_db_test.go (the ended-session sweep).
 
 import (
 	"context"
