@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -162,21 +164,56 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	invoke, closeConnection, err := connect(ctx, cfg)
+	invoke, closeConnection, final, err := connect(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Worker bridge connection failed; verify the configured service and credential.")
 		return 1
 	}
+	// The SDK redials a dropped stream; when its budget is spent (a revoked or expired
+	// credential never gets back in) the connection is FINISHED and this process must exit
+	// non-zero so its supervisor restarts it, instead of answering request_failed for ever.
+	var lost atomic.Bool
+	stopWatching := superviseConnection(ctx, final, func() {
+		lost.Store(true)
+		_ = os.Stdin.Close()
+	})
 	defer closeConnection()
+	defer stopWatching()
 	// Cancellation also interrupts an idle pipe; the SDK owns cancellation of an
 	// in-flight RPC. The caller restarts after failure, without replaying results.
 	interruptRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer interruptRead()
-	if err = serve(ctx, os.Stdin, os.Stdout, invoke); err != nil && ctx.Err() == nil {
+	err = serve(ctx, os.Stdin, os.Stdout, invoke)
+	if lost.Load() {
+		fmt.Fprintln(os.Stderr, "Worker bridge connection ended after its reconnect budget; check the credential and the service.")
+		return 1
+	}
+	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "Worker bridge input or output closed unexpectedly.")
 		return 1
 	}
 	return 0
+}
+
+// superviseConnection calls onLost once if final closes before the returned stop is called
+// (stop is called before the bridge closes the connection itself, whose own close also closes
+// final and is not a loss).
+func superviseConnection(ctx context.Context, final <-chan struct{}, onLost func()) (stop func()) {
+	stopped := make(chan struct{})
+	var once sync.Once
+	go func() {
+		select {
+		case <-final:
+			select {
+			case <-stopped:
+			default:
+				onLost()
+			}
+		case <-stopped:
+		case <-ctx.Done():
+		}
+	}()
+	return func() { once.Do(func() { close(stopped) }) }
 }
 
 func main() { os.Exit(run()) }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -218,6 +219,10 @@ type Integration struct {
 	random  io.Reader
 	clock   func() time.Time
 	service *Service
+
+	// workerPepperCache is the decoded key pepper, held once read (workerPepper).
+	workerPepperMu    sync.Mutex
+	workerPepperCache []byte
 }
 
 // New builds the integration, and the calls service over the same store, gate pool,

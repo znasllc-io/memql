@@ -16,7 +16,6 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/database"
-	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/common"
 )
 
@@ -157,10 +156,12 @@ func TestWorkerCredentialNeedsTheOwnerRoleInAPersonsSession(t *testing.T) {
 // exactly the three processing builtins; a builtin, a query and a mutation outside them are
 // refused whatever they declare, and a credential that does not stand is refused on its own surface.
 func TestWorkerStreamRefusesEveryOtherConstruct(t *testing.T) {
-	cw := newCallWorld(t, "worker-pin", 30)
+	cw, _, _, start, _ := transcribedProcessingFixture(t, 30)
 	if cw == nil {
 		return
 	}
+	room := start.Call.ID
+	t.Cleanup(func() { _ = cw.svc.store.deleteRoomLease(context.Background(), room) })
 	credentialID, _ := mintWorker(t, cw, cw.calls, "pin", 0)
 	ctx := workerContext(credentialID)
 	for name, args := range map[string]map[string]any{
@@ -182,19 +183,19 @@ func TestWorkerStreamRefusesEveryOtherConstruct(t *testing.T) {
 	_, err := cw.eng.Execute(ctx, `mutation updateSiteCalls(siteId: "`+cw.site+`", calls: true)`)
 	require.ErrorContains(t, err, "capability_not_held")
 
-	// The three are on its surface: they get past the pin and are judged by their own gate.
-	for name, args := range map[string]map[string]any{
-		"callsProcessingRooms":   {"siteId": cw.site},
-		"callsProcessingLease":   {"siteId": cw.site, "roomId": "room-x", "maxTracks": 10},
-		"callsProcessingPublish": {"siteId": cw.site, "roomId": "room-x", "leaseId": "l", "revision": 1, "event": map[string]any{}},
-	} {
-		_, err := cw.builtin(ctx, name, args)
-		if err != nil {
-			require.NotContains(t, err.Error(), "capability_not_held", name+" is not on the worker's surface")
-		}
-	}
-	// The stream's own pin: only query execution and control frames.
-	_ = memql.ErrRowVersionChanged
+	// The three are on its surface, through the real engine. Rooms SUCCEEDS. The engine's own
+	// calls integration has the real media backend, which this world cannot reach, so a lease
+	// through it ends at the media call as processing_unavailable, and a publish on a lease that was
+	// never granted is refused by its handler: both are the handlers' own refusals, reached only
+	// past the pin; their success is TestWorkerPublishesUnderItsManagersLease, on the world's fake.
+	rooms, err := cw.builtin(ctx, "callsProcessingRooms", map[string]any{"siteId": cw.site})
+	require.NoError(t, err, "callsProcessingRooms is not on the worker's surface")
+	require.NotEmpty(t, rooms)
+	_, err = cw.builtin(ctx, "callsProcessingLease", map[string]any{"siteId": cw.site, "roomId": room, "maxTracks": 100})
+	require.Equal(t, "processing_unavailable", callrules.ReasonOf(err), "callsProcessingLease did not reach its handler")
+	_, err = cw.builtin(ctx, "callsProcessingPublish", map[string]any{"siteId": cw.site, "roomId": room, "leaseId": "never-granted", "revision": 1, "event": map[string]any{"kind": "transcript"}})
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "capability_not_held", "callsProcessingPublish is not on the worker's surface")
 }
 
 // TestWorkerCredentialReachesOnlyDeployablesWithProcessingOn: with the deployable's switch on
@@ -414,3 +415,52 @@ func TestWorkerLeaseOwnerCarriesTheCredentialAndManager(t *testing.T) {
 }
 
 func fmtString(v any) string { s, _ := v.(string); return s }
+
+// TestWorkerPublishesUnderItsManagersLease: the production path (task review I2). A worker's
+// lease is granted under a manager id, so its owner is worker:<credentialId>:<managerId>; the same
+// credential then publishes on it with the owner string leaseOwnedBy builds from the credential
+// alone, and a transcript is accepted. Another credential, running the same manager id, is
+// refused on that lease.
+func TestWorkerPublishesUnderItsManagersLease(t *testing.T) {
+	cw, _, host, start, _ := transcribedProcessingFixture(t, 30)
+	if cw == nil {
+		return
+	}
+	room := start.Call.ID
+	ctx := context.Background()
+	t.Cleanup(func() { _ = cw.svc.store.deleteRoomLease(ctx, room) })
+	hostID := admissionOf(t, cw, host)
+	cw.media.setPresent(room, person(hostID, microphone("TR_host_mic")))
+	first, _ := mintWorker(t, cw, cw.calls, "publisher", 0)
+	second, _ := mintWorker(t, cw, cw.calls, "intruder", 0)
+
+	nodes, err := cw.calls.handleProcessingLease(workerContext(first), map[string]any{"siteId": cw.site, "roomId": room, "maxTracks": 100,
+		"managerId": "m1", "capacityTalkers": 8, "backlogSeconds": 0, "oldestLagMs": 0}, 0)
+	require.NoError(t, err)
+	var bundle processingBundle
+	require.NoError(t, json.Unmarshal(nodes[0].Payload, &bundle))
+	j, err := cw.svc.store.processing(ctx, cw.owner, "", room)
+	require.NoError(t, err)
+	require.Equal(t, "worker:"+first+":m1", j.Lease.Owner)
+
+	mic := leasedTrack(t, bundle, "TR_host_mic")
+	publish := func(credential string) (map[string]any, error) {
+		raw, err := json.Marshal(spoken(bundle, mic, 0, 16000))
+		require.NoError(t, err)
+		var event map[string]any
+		require.NoError(t, json.Unmarshal(raw, &event))
+		out, err := cw.calls.handleProcessingPublish(workerContext(credential), map[string]any{"siteId": cw.site, "roomId": room, "leaseId": bundle.LeaseID, "revision": bundle.Revision, "event": event}, 0)
+		if err != nil {
+			return nil, err
+		}
+		var receipt map[string]any
+		require.NoError(t, json.Unmarshal(out[0].Payload, &receipt))
+		return receipt, nil
+	}
+	_, err = publish(second)
+	require.Error(t, err, "another credential published on a lease it does not hold")
+	require.Equal(t, "processing_lease_expired", callrules.ReasonOf(err), "a lease another credential holds is, for this one, no lease")
+	receipt, err := publish(first)
+	require.NoError(t, err, "the lease's own credential could not publish under its manager's lease")
+	require.Equal(t, "published", receipt["status"])
+}

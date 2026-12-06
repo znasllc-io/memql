@@ -3,7 +3,6 @@ package memql
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/znasllc-io/memql/component/auth"
 )
@@ -36,30 +35,55 @@ import (
 // worker_credential_db_test.go (TestWorkerStreamRefusesEveryOtherConstruct, through the
 // real engine).
 var callsWorkerConstructs = map[string]struct{}{
+	"calls.callsProcessingRooms":   {},
+	"calls.callsProcessingLease":   {},
+	"calls.callsProcessingPublish": {},
+}
+
+// callsWorkerMayRun reports whether a worker context may run the construct fn, asked under
+// name. It judges the construct itself where it can: a real builtin by its FULL registry key
+// (<namespace>.<name>, BuiltinConstructKey), so a builtin of the same name in another namespace
+// (a bundle or a pack may repeat names across namespaces) does not pass the pin and skip the
+// capability gate (E10 security review M2). The callers of the capability gate do not all hand
+// over a real construct: the plan-level check (refusePlanBelowRequiredCapability) holds only a
+// stand-in carrying the requirement, with the plan's own key as the name, and there the key must
+// be one of the three as the plan names it. That is not the last word: a top-level builtin
+// crosses refuseBuiltinBelowRequiredCapability next, which resolves the real construct and asks
+// again with its full key. Anything else, including nil, is refused: what cannot be identified is
+// not on the surface.
+func callsWorkerMayRun(fn *Function, name string) bool {
+	if fn == nil {
+		return false
+	}
+	if fn.Name == "" && fn.Origin == "" {
+		_, ok := callsWorkerPlanKeys[name]
+		return ok
+	}
+	if !fn.IsBuiltin() {
+		return false
+	}
+	_, ok := callsWorkerConstructs[BuiltinConstructKey(fn)]
+	return ok
+}
+
+// callsWorkerPlanKeys are the three constructs as the plan-level check names them: the key a
+// plan collected a requirement under, which an engine-embedded construct carries bare.
+var callsWorkerPlanKeys = map[string]struct{}{
 	"callsProcessingRooms":   {},
 	"callsProcessingLease":   {},
 	"callsProcessingPublish": {},
 }
 
-// callsWorkerMayRun reports whether a worker context may run the construct, whose name may
-// be a bare name or a registry key (<namespace>.<name>).
-func callsWorkerMayRun(name string) bool {
-	if i := strings.LastIndex(name, "."); i >= 0 {
-		name = name[i+1:]
-	}
-	_, ok := callsWorkerConstructs[strings.TrimSpace(name)]
-	return ok
-}
-
 // refuseCallsWorkerOffSurface is the pin. It answers (admitted, error): a context with no
 // worker is not judged here (false, nil); a worker on its surface is admitted without any
-// person's capability (true, nil); a worker anywhere else is refused.
-func refuseCallsWorkerOffSurface(ctx context.Context, name string) (bool, error) {
+// person's capability (true, nil); a worker anywhere else is refused. name is only for the
+// refusal's words.
+func refuseCallsWorkerOffSurface(ctx context.Context, fn *Function, name string) (bool, error) {
 	if _, ok := auth.CallsWorkerFrom(ctx); !ok {
 		return false, nil
 	}
-	if callsWorkerMayRun(name) {
+	if callsWorkerMayRun(fn, name) {
 		return true, nil
 	}
-	return false, fmt.Errorf("%s: %q is not on a calls worker credential's surface; it may run only callsProcessingRooms, callsProcessingLease and callsProcessingPublish", CodeCapabilityNotHeld, name)
+	return false, fmt.Errorf("%s: %q is not on a calls worker credential's surface; it may run only callsProcessingRooms, callsProcessingLease and callsProcessingPublish (key %q)", CodeCapabilityNotHeld, name, BuiltinConstructKey(fn))
 }

@@ -55,8 +55,12 @@ import (
 // # The three places a credential is judged
 //
 //  1. Stream open (ResolveWorkerCredential): digest -> row, then not revoked, not expired.
-//  2. An open stream, every few seconds, ends once the record says revoked or expired
-//     (component/grpc calls_worker_stream_interceptor.go).
+//  2. An OPEN stream, on a timer (every few seconds, idle or not), asks CheckWorkerStanding
+//     (the row by id, fresh) and is ended once the record says revoked or expired, or after a
+//     bounded run of failed reads (component/grpc calls_worker_stream_interceptor.go,
+//     runWatched). The first version re-resolved the token under the worker marker, which the
+//     engine's pin refused, and so never ended a stream (security review I1);
+//     TestOpenWorkerStreamEndsAfterRevocationAndExpiry drives it through the real resolver.
 //  3. EVERY processing call (processingOperator) re-reads the row by id, fresh: this is the
 //     exact check, so a revoked worker is refused at its very next call, on any replica.
 //
@@ -325,27 +329,35 @@ func (i *Integration) handleWorkerCredentialRevoke(ctx context.Context, args map
 	if credentialID == "" || len(credentialID) > 128 {
 		return nil, refuse("Choose the credential to revoke.")
 	}
-	row, err := i.store.workerCredentialByID(memql.ContextWithFreshRead(ctx), credentialID)
-	if err != nil {
-		return nil, i.failed("workerCredentialRevoke", credentialID, err)
-	}
-	if row == nil {
-		return nil, refuse("No speech worker credential has that id. Reload the list and choose one of them.")
-	}
-	if !row.RevokedAt.IsZero() {
-		return i.node("workerCredentialRevoke", map[string]any{"credentialId": row.ID, "revokedAt": row.RevokedAt.Format(time.RFC3339Nano)})
-	}
-	now := i.now()
-	if err := i.store.updateWorkerCredential(ctx, *row, now, time.Time{}, now); err != nil {
-		if errors.Is(err, memql.ErrRowVersionChanged) {
-			// Another writer moved the row (a first-use stamp or another revoke): decide again.
-			return i.handleWorkerCredentialRevoke(ctx, args, 0)
+	// A few attempts, not a recursion: another writer (a first-use stamp, another revoke) may move
+	// the row between the read and the fenced write, and each attempt decides again from a fresh read.
+	for attempt := 0; attempt < revokeAttempts; attempt++ {
+		row, err := i.store.workerCredentialByID(memql.ContextWithFreshRead(ctx), credentialID)
+		if err != nil {
+			return nil, i.failed("workerCredentialRevoke", credentialID, err)
 		}
-		return nil, i.failed("workerCredentialRevoke", credentialID, err)
+		if row == nil {
+			return nil, refuse("No speech worker credential has that id. Reload the list and choose one of them.")
+		}
+		if !row.RevokedAt.IsZero() {
+			return i.node("workerCredentialRevoke", map[string]any{"credentialId": row.ID, "revokedAt": row.RevokedAt.Format(time.RFC3339Nano)})
+		}
+		now := i.now()
+		err = i.store.updateWorkerCredential(ctx, *row, now, time.Time{}, now)
+		if errors.Is(err, memql.ErrRowVersionChanged) {
+			continue
+		}
+		if err != nil {
+			return nil, i.failed("workerCredentialRevoke", credentialID, err)
+		}
+		i.workerAudit(ctx, auditWorkerCredentialRevoked, row.ID, true, map[string]any{"label": row.Label})
+		return i.node("workerCredentialRevoke", map[string]any{"credentialId": row.ID, "revokedAt": now.Format(time.RFC3339Nano)})
 	}
-	i.workerAudit(ctx, auditWorkerCredentialRevoked, row.ID, true, map[string]any{"label": row.Label})
-	return i.node("workerCredentialRevoke", map[string]any{"credentialId": row.ID, "revokedAt": now.Format(time.RFC3339Nano)})
+	return nil, refuse("The credential changed while it was being revoked. Try again.")
 }
+
+// revokeAttempts bounds the revoke's read-decide-write retries against concurrent writers.
+const revokeAttempts = 4
 
 // workerAudit records the act. A failed write is logged and never fails the act: the credential
 // row is the authority, the event its record. person says whether the caller is a person (mint,
@@ -386,8 +398,13 @@ func (i *Integration) ResolveWorkerCredential(ctx context.Context, token string)
 	if !auth.CallsWorkerTokenWellFormed(token) {
 		return auth.CallsWorker{}, ErrWorkerCredentialInvalid
 	}
+	// The reads below run as the deployment, whatever marker the caller's context carries: the
+	// engine's pin refuses every read for a worker context, which once made this resolver report
+	// "unavailable" for a revoked credential too (security review I1). Stripping it HERE means no
+	// caller can bring that back.
+	ctx = auth.WithoutCallsWorker(ctx)
 	unavailable := func(err error) error { return fmt.Errorf("%w: %v", auth.ErrCallsWorkerUnavailable, scrubbed(err)) }
-	pepper, err := i.service.pepperOr(ctx, ErrWorkerCredentialInvalid)
+	pepper, err := i.workerPepper(ctx)
 	if err != nil {
 		if errors.Is(err, ErrWorkerCredentialInvalid) {
 			return auth.CallsWorker{}, err
@@ -403,14 +420,57 @@ func (i *Integration) ResolveWorkerCredential(ctx context.Context, token string)
 		return auth.CallsWorker{}, ErrWorkerCredentialInvalid
 	}
 	if row.FirstUsedAt.IsZero() {
-		// Losing the fence means another replica stamped it first, which is the whole point.
-		if err := i.store.updateWorkerCredential(ctx, *row, time.Time{}, now, now); err == nil {
+		err := i.store.updateWorkerCredential(ctx, *row, time.Time{}, now, now)
+		switch {
+		case err == nil:
 			i.workerAudit(ctx, auditWorkerCredentialFirstUsed, row.ID, false, map[string]any{"label": row.Label})
-		} else if !errors.Is(err, memql.ErrRowVersionChanged) {
+		case errors.Is(err, memql.ErrRowVersionChanged):
+			// Another writer moved the row first: another replica's first-use stamp, which is the
+			// whole point of the fence, or a REVOCATION. The decision above was made on the row as
+			// read, so decide again from a fresh read by id before admitting the stream
+			// (security review M3).
+			fresh, rerr := i.store.workerCredentialByID(memql.ContextWithFreshRead(ctx), row.ID)
+			if rerr != nil {
+				return auth.CallsWorker{}, unavailable(rerr)
+			}
+			if fresh == nil || !fresh.standing(i.now()) {
+				return auth.CallsWorker{}, ErrWorkerCredentialInvalid
+			}
+		default:
 			i.logger.Warn("calls: a worker credential's first use was not stamped", "credentialId", row.ID, "reason", failureReason(err))
 		}
 	}
 	return auth.CallsWorker{CredentialID: row.ID, OwnerUserID: row.MintedBy}, nil
+}
+
+// workerPepper is the key pepper, kept in the process once read: it is written once and never
+// generated again (config.go ensurePepper), so a cached copy cannot go stale, and an unauthenticated
+// dial presenting a well-formed unknown token then costs one digest lookup, not a secret read and
+// a decryption as well (security review M4, first half; a per-peer limit is deferred).
+func (i *Integration) workerPepper(ctx context.Context) ([]byte, error) {
+	i.workerPepperMu.Lock()
+	defer i.workerPepperMu.Unlock()
+	if i.workerPepperCache != nil {
+		return i.workerPepperCache, nil
+	}
+	pepper, err := i.service.pepperOr(ctx, ErrWorkerCredentialInvalid)
+	if err != nil {
+		return nil, err
+	}
+	i.workerPepperCache = pepper
+	return pepper, nil
+}
+
+// CheckWorkerStanding is the open stream's re-check (component/grpc CallsWorkerStanding): the
+// stored row by id, fresh, on any replica. (true, nil) the credential stands, (false, nil) it is
+// revoked, expired or gone, an error the row could not be read. No pepper, no digest.
+func (i *Integration) CheckWorkerStanding(ctx context.Context, w auth.CallsWorker) (bool, error) {
+	ctx = auth.WithoutCallsWorker(ctx)
+	row, err := i.store.workerCredentialByID(memql.ContextWithFreshRead(ctx), w.CredentialID)
+	if err != nil {
+		return false, scrubbed(err)
+	}
+	return row != nil && row.standing(i.now()), nil
 }
 
 // workerStands is the per-call check of the processing builtins: the stored row by id, fresh,

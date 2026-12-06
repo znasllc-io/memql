@@ -288,6 +288,12 @@ func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 			return auth.CallsWorker{}, auth.ErrCallsWorkerUnavailable
 		}
 		return integration.ResolveWorkerCredential(ctx, token)
+	}, func(ctx context.Context, w auth.CallsWorker) (bool, error) {
+		integration, ok := a.engine.IntegrationByName("calls").(*calls.Integration)
+		if !ok || integration == nil {
+			return false, auth.ErrCallsWorkerUnavailable
+		}
+		return integration.CheckWorkerStanding(ctx, w)
 	}, a.Logger)
 	serviceAccountChecked := memqlgrpc.NewServiceAccountStreamInterceptor(workerChecked, a.identityVerifier, a.Logger)
 	// Anonymous: a stream carrying NO credential at all, on a cluster

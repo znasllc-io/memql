@@ -15,7 +15,7 @@ type processingClient interface {
 	CallsProcessingPublish(context.Context, client.CallsProcessingPublishArgs) (*client.Result, error)
 }
 
-func connect(ctx context.Context, cfg client.ConnectConfig) (operation, func(), error) {
+func connect(ctx context.Context, cfg client.ConnectConfig) (operation, func(), <-chan struct{}, error) {
 	bounded, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	// A worker is long-lived and a server roll or a mesh hop drops its stream: the SDK redials
@@ -27,9 +27,9 @@ func connect(ctx context.Context, cfg client.ConnectConfig) (operation, func(), 
 	}
 	conn, err := client.Connect(bounded, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return sdkOperation(client.NewQueryClient(conn.Dispatcher())), conn.Close, nil
+	return sdkOperation(client.NewQueryClient(conn.Dispatcher())), conn.Close, conn.Final(), nil
 }
 
 func sdkOperation(q processingClient) operation {

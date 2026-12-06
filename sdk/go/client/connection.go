@@ -132,7 +132,7 @@ type ConnectConfig struct {
 	// refuses it under Bearer on purpose, so a worker token can never be read as a person's
 	// (docs/public/operate/auth/calls-worker-credential.md).
 	AuthScheme string
-	Logger   *slog.Logger
+	Logger     *slog.Logger
 	// RootCAs supplies an explicit trust store for a TLS endpoint. Nil uses
 	// system roots. The pool is cloned at connection time; hostname verification
 	// always remains enabled. A plaintext endpoint cannot carry this option.

@@ -149,6 +149,15 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A calls speech worker's credential rides the stream only. This route forwards the raw
+	// Authorization header, and a path under a public prefix (such as /healthz/memql/query)
+	// skips the node's HTTP verifier, so without this the credential would work over HTTP
+	// (E10 security review M1; docs/public/operate/auth/calls-worker-credential.md).
+	if isCallsWorkerCredentialHeader(r.Header.Get("Authorization")) {
+		writeJSONError(w, http.StatusUnauthorized, "calls worker credentials are accepted on the stream only")
+		return
+	}
+
 	req, err := decodeQueryRequest(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

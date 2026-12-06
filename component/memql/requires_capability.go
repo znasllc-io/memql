@@ -93,7 +93,7 @@ func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Fun
 	// the construct declares no requirement at all, and on them it is admitted here and
 	// judged by the handler. Ahead of the internal-origin pass below, because a worker is
 	// no trusted server code and the handlers' own internal-origin reads must not widen it.
-	if admitted, err := refuseCallsWorkerOffSurface(ctx, name); err != nil {
+	if admitted, err := refuseCallsWorkerOffSurface(ctx, fn, name); err != nil {
 		return err
 	} else if admitted {
 		return nil

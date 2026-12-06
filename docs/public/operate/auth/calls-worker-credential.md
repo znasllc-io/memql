@@ -45,12 +45,26 @@ On the existing stream, `MemqlService.Stream`, as the metadata header
 from `Bearer` on purpose: a `Bearer` header carrying a `mql_cwk_` value is **refused**, by the
 stream layer and by the verifier, so a worker token can never be read as a person's.
 
+Admitted on `MemqlService.Stream` only: on any other method of the same server
+(`WorkerService` among them) the scheme is refused `Unauthenticated`, and the HTTP query gateway,
+which forwards the raw `Authorization` header, refuses it with a 401, so it cannot reach the stream
+through a public path prefix either.
+
 A credential is judged in three places, each reading the row fresh:
 
 1. **Stream open** (`ResolveWorkerCredential`): the digest finds the row; it must not be
    revoked or expired. First use is stamped under a row-version fence (two replicas opening
-   at once write one `first_used` audit event).
-2. **Every five seconds on an open stream**, and the stream is ended when it no longer stands.
+   at once write one `first_used` audit event); a stamp that loses the fence is decided again
+   from a fresh read by id, so a revocation that raced the open is not admitted. The key pepper
+   is kept in the process once read (it is written once and never generated again), so a dial
+   with an unknown token costs one digest lookup. There is no per-peer limit on failed opens yet.
+2. **On a timer while the stream is open**, every five seconds, whether or not any message
+   arrives: the row is read by credential id (`CheckWorkerStanding`), and the stream is ended
+   `Unauthenticated` once the record says revoked or expired. A read that fails is retried, and
+   after three failures in a row the stream is ended `Unavailable`, so an unreadable record fails
+   closed within a bound. (An earlier build re-resolved the token under the worker's own marker,
+   which the engine's pin refused; it never ended a stream. `TestOpenWorkerStreamEndsAfterRevocationAndExpiry`
+   drives the real resolver, engine and chain.)
 3. **Every call** to one of the three constructs (`workerStands`): a revoked or expired
    credential answers `processing_worker_credential_revoked` at its very next request, on any
    replica.
@@ -86,8 +100,9 @@ another manager holds.
 `cmd/memql-call-worker-bridge` takes the credential in `MEMQL_WORKER_CALLS_CREDENTIAL` and
 sends the `CallsWorker` scheme. Exactly one of it and `MEMQL_WORKER_OPERATOR_TOKEN` must be set;
 both, neither, or a value that is not `mql_cwk_`-shaped refuses to start. The stream redials
-with backoff (ten attempts) when it drops, so a revoked credential ends the process for its
-supervisor instead of retrying forever; nothing in flight is replayed.
+with backoff (ten attempts) when it drops. When that budget is spent, as it is for a revoked
+credential, the connection is finished and the bridge exits non-zero, so its supervisor
+restarts it instead of it answering `request_failed` for ever; nothing in flight is replayed.
 
 ## Rotation
 
@@ -99,7 +114,7 @@ the capacity notices' (calls capacity design).
 Tests: `integrations/calls/worker_credential_db_test.go` (shown once, mint gate, the pin
 through the engine, reach, client account, revocation and expiry on a second replica, audit,
 lease owner), `component/grpc/calls_worker_stream_interceptor_test.go`,
-`component/memql/calls_worker_pin_test.go`, `cmd/memql-call-worker-bridge/credential_test.go`.
+`component/memql/calls_worker_pin_test.go` (the pin compares the full registry key, `calls.callsProcessingRooms` and the other two, not the name's tail), `app/calls_worker_chain_db_test.go` (the real chain the app installs), `cmd/memql-call-worker-bridge/credential_test.go`.
 
 Not verified: a live worker against a production cluster, and the interceptor under the
 real front door (it is tested in process).

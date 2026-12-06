@@ -69,7 +69,7 @@ func TestBridgeSendsTheCallsWorkerScheme(t *testing.T) {
 	cfg, err := configuration(env(map[string]string{"MEMQL_WORKER_ENDPOINT": endpoint, "MEMQL_WORKER_ALLOW_LOCAL": "1", "MEMQL_WORKER_CALLS_CREDENTIAL": workerToken}))
 	require.NoError(t, err)
 	require.Equal(t, "CallsWorker", cfg.AuthScheme)
-	_, closeConn, err := connect(context.Background(), cfg)
+	_, closeConn, _, err := connect(context.Background(), cfg)
 	require.NoError(t, err)
 	defer closeConn()
 	require.Equal(t, []string{"CallsWorker " + workerToken}, hello.seen())
@@ -105,11 +105,40 @@ func TestBridgeReconnectsAfterTheStreamDrops(t *testing.T) {
 	cfg, err := configuration(env(map[string]string{"MEMQL_WORKER_ENDPOINT": endpoint, "MEMQL_WORKER_ALLOW_LOCAL": "1", "MEMQL_WORKER_CALLS_CREDENTIAL": workerToken}))
 	require.NoError(t, err)
 	cfg.Reconnect = &client.ReconnectConfig{InitialDelay: 10 * time.Millisecond, MaxDelay: 50 * time.Millisecond, MaxAttempts: 20}
-	_, closeConn, err := connect(context.Background(), cfg)
+	_, closeConn, _, err := connect(context.Background(), cfg)
 	require.NoError(t, err)
 	defer closeConn()
 	require.Eventually(t, func() bool { return len(hello.seen()) >= 2 }, 10*time.Second, 20*time.Millisecond, "the stream was not redialed")
 	for _, h := range hello.seen() {
 		require.Equal(t, "CallsWorker "+workerToken, h, "a redial changed the scheme or the credential")
+	}
+}
+
+func TestBridgeExitsWhenTheConnectionIsFinished(t *testing.T) {
+	final := make(chan struct{})
+	lost := make(chan struct{}, 2)
+	stop := superviseConnection(context.Background(), final, func() { lost <- struct{}{} })
+	defer stop()
+	select {
+	case <-lost:
+		t.Fatal("reported a loss before the connection finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(final)
+	select {
+	case <-lost:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a finished connection (redial budget spent) did not end the bridge")
+	}
+
+	// The bridge's own close finishes the connection too; that is no loss.
+	final2 := make(chan struct{})
+	stop2 := superviseConnection(context.Background(), final2, func() { lost <- struct{}{} })
+	stop2()
+	close(final2)
+	select {
+	case <-lost:
+		t.Fatal("the bridge's own close was reported as a loss")
+	case <-time.After(100 * time.Millisecond):
 	}
 }
