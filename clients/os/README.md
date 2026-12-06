@@ -255,6 +255,11 @@ use a sandbox, both may use the same store, and an unconnected destination shows
 design preview. Every other kind of deployable has one address, and its page
 links straight to it in a new tab.
 
+On the Visit page, a deployable whose calls are on but whose sandbox has no
+calls runtime (`sitePreviewReadiness` reports `sandboxCalls: false`) gets one
+caption under the destinations: calls are not available on the sandbox. Only
+the engine knows the installation's calls mapping, so the page never guesses.
+
 A deployable's **Statistics** (lucide `ChartLine`, after Logs in its head, and
 absent on a draft, which has never served) opens a page in its place
 (`Deployables > <name> > Statistics`, `apps/deployables/statistics/`), drawn

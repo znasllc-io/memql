@@ -559,14 +559,19 @@ builtin siteSandboxAuthorizeBrowser {
 /// could say whether the storefront is pointed at real money, and a storefront may not go in front
 /// of shoppers on an unanswered question.
 ///
+/// `sandboxCalls` IS PRESENT ONLY WHILE THE CALLS SWITCH IS ON and the deployable has a sandbox
+/// address, and says whether that address opens calls: the edge answers a sandbox's calls routes
+/// 404 unless MEMQL_CALLS_DESTINATIONS maps the website to a sandbox runtime. The visit-only reply
+/// a sandbox member gets carries it too.
+///
 /// Returns {siteId, hostname, kind, status, storefront, bundleRef, candidateRef, hasCandidate,
 /// storeId, storeDomain, storeReadable, storeIsDevelopment, previewStoreId, previewStoreDomain,
-/// canPreview, canPromote, canGoLive, previewRefusal, promoteRefusal, goLiveRefusal}; each refusal
-/// is {code, message, remedy}.
+/// canPreview, canPromote, canGoLive, previewRefusal, promoteRefusal, goLiveRefusal, sandboxCalls};
+/// each refusal is {code, message, remedy}.
 @sdk
 @executor("integration.sitePreview.readiness")
 @args(profile="object")
-@description("What is legal for a deployable right now: whether its candidate may be previewed and promoted and whether it may be taken live, each with a typed refusal naming the store and the act that clears it (epic memql#5531). A READ -- it decides nothing, and every act it describes is independently refused by the write guard. Returns {siteId, hostname, kind, status, storefront, bundleRef, candidateRef, hasCandidate, storeId, storeDomain, storeReadable, storeIsDevelopment, previewStoreId, previewStoreDomain, canPreview, canPromote, canGoLive, previewRefusal, promoteRefusal, goLiveRefusal}.")
+@description("What is legal for a deployable right now: whether its candidate may be previewed and promoted and whether it may be taken live, each with a typed refusal naming the store and the act that clears it (epic memql#5531). A READ -- it decides nothing, and every act it describes is independently refused by the write guard. Returns {siteId, hostname, kind, status, storefront, bundleRef, candidateRef, hasCandidate, storeId, storeDomain, storeReadable, storeIsDevelopment, previewStoreId, previewStoreDomain, canPreview, canPromote, canGoLive, previewRefusal, promoteRefusal, goLiveRefusal, sandboxCalls}; sandboxCalls only while calls are on.")
 builtin sitePreviewReadiness {
   siteId  string!  @description("The deployable to ask about.")
 }
