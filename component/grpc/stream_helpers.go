@@ -44,11 +44,7 @@ func schemeAndTokenFromMetadata(ctx context.Context) (scheme, token string) {
 	if len(values) == 0 {
 		return "", ""
 	}
-	parts := strings.Fields(strings.TrimSpace(values[0]))
-	if len(parts) != 2 {
-		return "", ""
-	}
-	return parts[0], parts[1]
+	return auth.SplitAuthorization(values[0])
 }
 
 // systemActorSubject is the subject stamped by contextWithSystemActor.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -17,7 +19,7 @@ import (
 
 // CallsWorkerScheme is the Authorization scheme the speech worker presents:
 // `Authorization: CallsWorker mql_cwk_<43>` (calls capacity Task E10).
-const CallsWorkerScheme = "CallsWorker"
+const CallsWorkerScheme = auth.CallsWorkerScheme
 
 // CallsWorkerStanding asks the stored record, by credential id and fresh, whether a worker
 // credential still stands: (true, nil) it does, (false, nil) it is revoked, expired or gone, and
@@ -27,7 +29,9 @@ type CallsWorkerStanding func(ctx context.Context, w auth.CallsWorker) (bool, er
 
 // callsWorkerRecheck is how often an OPEN stream asks the stored record again whether its
 // credential still stands, and callsWorkerRetry how soon a check that could not be made is
-// tried again. They are variables only as a test seam (calls_worker_stream_standing_test.go).
+// tried again. They are atomics only as a test seam (SetCallsWorkerRecheckForTest, used by
+// calls_worker_stream_interceptor_test.go and app/calls_worker_chain_db_test.go), so a test
+// that shortens them while a stream's watcher reads them is race-free.
 //
 // WHAT THIS ADDS TO THE PER-CALL CHECK. Every processing call re-reads the record and refuses a
 // revoked worker at its very next call (integrations/calls processingOperator); this check ends
@@ -42,19 +46,21 @@ type CallsWorkerStanding func(ctx context.Context, w auth.CallsWorker) (bool, er
 // "lookup unavailable, keep the stream", and a revoked stream was never ended (security review
 // I1 of E10, regression test TestOpenWorkerStreamEndsAfterRevocationAndExpiry).
 var (
-	callsWorkerRecheck = 5 * time.Second
-	callsWorkerRetry   = time.Second
+	callsWorkerRecheck atomic.Int64 // nanoseconds
+	callsWorkerRetry   atomic.Int64 // nanoseconds
 )
+
+func init() {
+	callsWorkerRecheck.Store(int64(5 * time.Second))
+	callsWorkerRetry.Store(int64(time.Second))
+}
 
 const callsWorkerUncheckedLimit = 3
 
-// isCallsWorkerCredentialHeader reports whether an Authorization header value carries a
-// calls worker credential, under its own scheme or smuggled as a Bearer.
+// isCallsWorkerCredentialHeader is auth.IsCallsWorkerCredentialHeader: the one parse the
+// gateway, the WebSocket bridge and the stream interceptors share.
 func isCallsWorkerCredentialHeader(header string) bool {
-	scheme, token, _ := strings.Cut(strings.TrimSpace(header), " ")
-	token = strings.TrimSpace(token)
-	return strings.EqualFold(scheme, CallsWorkerScheme) ||
-		(strings.EqualFold(scheme, "Bearer") && strings.HasPrefix(token, auth.CallsWorkerTokenPrefix))
+	return auth.IsCallsWorkerCredentialHeader(header)
 }
 
 // NewCallsWorkerStreamInterceptor wraps `base` and admits a stream presenting a speech
@@ -79,7 +85,9 @@ func isCallsWorkerCredentialHeader(header string) bool {
 // three processing builtins for a worker context (component/memql calls_worker_pin.go) and
 // this stream accepts only query execution and the stream's control frames (the same
 // pin, one layer out, as the service-account stream). While it stays open `stands` is asked
-// on a timer (see callsWorkerRecheck); nil `stands` turns that off, for tests only.
+// on a timer (see callsWorkerRecheck). A nil `stands` is a misconfiguration and FAILS CLOSED: every
+// worker stream is refused (Unavailable), never admitted without its re-check
+// (TestNilStandingRefusesEveryWorkerStream).
 //
 // The resolver's error says whether the credential is unknown or the lookup failed:
 // a failed lookup answers Unavailable (retryable, never "your credential is wrong"), a
@@ -104,6 +112,14 @@ func NewCallsWorkerStreamInterceptor(
 		if info == nil || info.FullMethod != memqlv1.MemqlService_Stream_FullMethodName {
 			return status.Error(codes.Unauthenticated, "calls worker credentials are accepted on MemqlService.Stream only")
 		}
+		if stands == nil {
+			// Without the re-check a revoked worker's stream would never end; refuse rather
+			// than run without it.
+			if logger != nil {
+				logger.Error("calls worker auth: no standing check is configured, worker streams are refused")
+			}
+			return status.Error(codes.Unavailable, "calls worker auth is not configured")
+		}
 		if resolve == nil || !auth.CallsWorkerTokenWellFormed(token) {
 			return status.Error(codes.Unauthenticated, "calls worker auth: invalid credential")
 		}
@@ -118,49 +134,70 @@ func NewCallsWorkerStreamInterceptor(
 			}
 			return status.Error(codes.Unauthenticated, "calls worker auth: invalid credential")
 		}
-		ctx := withCallsWorkerClaims(ss.Context(), w)
-		stream := &callsWorkerStream{ServerStream: ss, ctx: ctx}
-		if stands == nil {
-			return handler(srv, stream)
-		}
-		return runWatched(ss.Context(), w, stands, logger, func() error { return handler(srv, stream) })
+		return runWatched(ss, w, stands, logger, func(ctx context.Context) error {
+			return handler(srv, &callsWorkerStream{ServerStream: ss, ctx: withCallsWorkerClaims(ctx, w)})
+		})
 	}
 }
 
-// runWatched runs the stream's handler and, beside it, asks `stands` on a timer. A handler that
-// returns ends the call as usual (a panic is carried back to this goroutine, so the outer
-// panic-recovery interceptor still sees it); a credential that no longer stands, or reads that
-// keep failing, return a status from HERE, which finishes the RPC and so cancels the stream's
-// context and unblocks the handler's receive.
-func runWatched(ctx context.Context, w auth.CallsWorker, stands CallsWorkerStanding, logger *slog.Logger, run func() error) error {
-	type outcome struct {
-		err      error
-		panicked any
+// runWatched runs the stream's handler ON THE INTERCEPTOR'S OWN GOROUTINE (so a handler panic
+// unwinds with its own stack through the outer panic-recovery interceptor, and none is dropped
+// after a verdict) and, beside it, a watcher asks `stands` on a timer. The handler runs under
+// a context the watcher can cancel, as stream_standing.go does: a credential that no longer
+// stands, or reads that keep failing, record a verdict and cancel it, which unblocks the
+// handler's receive; the verdict, not the handler's cancellation error, is then what the RPC
+// ends with.
+func runWatched(ss grpc.ServerStream, w auth.CallsWorker, stands CallsWorkerStanding, logger *slog.Logger, run func(ctx context.Context) error) error {
+	ctx, cancel := context.WithCancel(ss.Context())
+	var (
+		mu      sync.Mutex
+		verdict error
+	)
+	finish := func(err error) {
+		mu.Lock()
+		if verdict == nil {
+			verdict = err
+		}
+		mu.Unlock()
+		cancel()
 	}
-	done := make(chan outcome, 1)
+	watcherDone := make(chan struct{})
 	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				done <- outcome{panicked: r}
-			}
-		}()
-		done <- outcome{err: run()}
+		defer close(watcherDone)
+		watchStanding(ctx, w, stands, logger, finish)
 	}()
-	timer := time.NewTimer(callsWorkerRecheck)
+	// Runs on every exit, a panic included: the watcher is stopped and waited for.
+	defer func() {
+		cancel()
+		<-watcherDone
+	}()
+	err := run(ctx)
+	mu.Lock()
+	defer mu.Unlock()
+	if verdict != nil {
+		return verdict
+	}
+	return err
+}
+
+// watchStanding is the timer loop: it returns when ctx ends or after calling finish with a
+// verdict.
+func watchStanding(ctx context.Context, w auth.CallsWorker, stands CallsWorkerStanding, logger *slog.Logger, finish func(error)) {
+	timer := time.NewTimer(time.Duration(callsWorkerRecheck.Load()))
 	defer timer.Stop()
 	unchecked := 0
 	for {
 		select {
-		case o := <-done:
-			if o.panicked != nil {
-				panic(o.panicked)
-			}
-			return o.err
+		case <-ctx.Done():
+			return
 		case <-timer.C:
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		ok, err := stands(checkCtx, w)
 		cancel()
+		if ctx.Err() != nil {
+			return
+		}
 		switch {
 		case err != nil:
 			unchecked++
@@ -168,17 +205,19 @@ func runWatched(ctx context.Context, w auth.CallsWorker, stands CallsWorkerStand
 				logger.Warn("calls worker auth: the open stream's credential could not be re-checked", "credentialId", w.CredentialID, "attempt", unchecked)
 			}
 			if unchecked >= callsWorkerUncheckedLimit {
-				return status.Error(codes.Unavailable, "calls worker credential could not be re-checked")
+				finish(status.Error(codes.Unavailable, "calls worker credential could not be re-checked"))
+				return
 			}
-			timer.Reset(callsWorkerRetry)
+			timer.Reset(time.Duration(callsWorkerRetry.Load()))
 		case !ok:
 			if logger != nil {
 				logger.Info("calls worker auth: open stream ended, its credential no longer stands", "credentialId", w.CredentialID)
 			}
-			return status.Error(codes.Unauthenticated, "calls worker credential no longer stands")
+			finish(status.Error(codes.Unauthenticated, "calls worker credential no longer stands"))
+			return
 		default:
 			unchecked = 0
-			timer.Reset(callsWorkerRecheck)
+			timer.Reset(time.Duration(callsWorkerRecheck.Load()))
 		}
 	}
 }
@@ -231,9 +270,21 @@ type callsWorkerStream struct {
 
 func (s *callsWorkerStream) Context() context.Context { return s.ctx }
 
+// RecvMsg returns as soon as the stream's context (the one runWatched cancels on a verdict)
+// ends, even while the transport read is still blocked: the handler's receive loop is what the
+// verdict must unblock, and a derived context alone does not wake a transport read. The read
+// that is left behind finishes when the RPC does (the interceptor returns the verdict), and
+// its message is never used.
 func (s *callsWorkerStream) RecvMsg(m any) error {
-	if err := s.ServerStream.RecvMsg(m); err != nil {
-		return err
+	read := make(chan error, 1)
+	go func() { read <- s.ServerStream.RecvMsg(m) }()
+	select {
+	case err := <-read:
+		if err != nil {
+			return err
+		}
+	case <-s.ctx.Done():
+		return status.FromContextError(s.ctx.Err()).Err()
 	}
 	envelope, ok := m.(*memqlv1.MemqlClientMessage)
 	if !ok {

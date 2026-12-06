@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // CallsWorker is the speech worker's own credential, resolved from `mql_cwk_<43>` (calls
@@ -90,3 +91,28 @@ func WithoutCallsWorker(ctx context.Context) context.Context {
 // Unavailable (retryable) for it and Unauthenticated for anything else, so a database blip never
 // reads to a worker as "your credential is wrong".
 var ErrCallsWorkerUnavailable = errors.New("calls worker credential lookup unavailable")
+
+// CallsWorkerScheme is the Authorization scheme a calls speech worker presents.
+const CallsWorkerScheme = "CallsWorker"
+
+// SplitAuthorization is the ONE parse of an Authorization header value into scheme and token:
+// exactly two whitespace-separated fields (any run of spaces or tabs between them), or two
+// empty strings, so a malformed header reads as an absent one. The gRPC stream, the HTTP query
+// gateway and the WebSocket bridge all judge a worker credential through it, so a tab-separated
+// value is judged the same everywhere (E10 fix round 2).
+func SplitAuthorization(header string) (scheme, token string) {
+	parts := strings.Fields(header)
+	if len(parts) != 2 {
+		return "", ""
+	}
+	return parts[0], parts[1]
+}
+
+// IsCallsWorkerCredentialHeader reports whether an Authorization header value carries a calls
+// worker credential, under its own scheme or smuggled as a Bearer. Routes that are not the
+// stream refuse such a header outright.
+func IsCallsWorkerCredentialHeader(header string) bool {
+	scheme, token := SplitAuthorization(header)
+	return strings.EqualFold(scheme, CallsWorkerScheme) ||
+		(strings.EqualFold(scheme, "Bearer") && strings.HasPrefix(token, CallsWorkerTokenPrefix))
+}

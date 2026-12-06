@@ -464,3 +464,45 @@ func TestWorkerPublishesUnderItsManagersLease(t *testing.T) {
 	require.NoError(t, err, "the lease's own credential could not publish under its manager's lease")
 	require.Equal(t, "published", receipt["status"])
 }
+
+// TestRevocationRacingTheFirstOpenIsNotAdmitted forces the interleaving the security review (M3)
+// named: the resolver has read a never-used credential as standing, and a revocation lands
+// before its first-use stamp. The stamp loses the row-version fence, the resolver decides again
+// from a fresh read, and the stream is refused. The same window with no revocation (only a
+// competing first-use stamp) admits it.
+func TestRevocationRacingTheFirstOpenIsNotAdmitted(t *testing.T) {
+	cw := newCallWorld(t, "worker-race", 30)
+	if cw == nil {
+		return
+	}
+	credentialID, token := mintWorker(t, cw, cw.calls, "raced", 0)
+	replica := workerReplicaIntegration(t, cw)
+	revoked := false
+	replica.afterWorkerRead = func() {
+		if revoked {
+			return
+		}
+		revoked = true
+		_, err := cw.calls.handleWorkerCredentialRevoke(personSession(cw.operator, auth.RoleOwner), map[string]any{"credentialId": credentialID}, 0)
+		require.NoError(t, err)
+	}
+	_, err := replica.ResolveWorkerCredential(context.Background(), token)
+	require.ErrorIs(t, err, ErrWorkerCredentialInvalid, "a credential revoked between the read and the stamp was admitted")
+	require.True(t, revoked)
+
+	// Another replica's first-use stamp in the window (no revocation) still admits the stream.
+	_, token2 := mintWorker(t, cw, cw.calls, "raced-first-use", 0)
+	other := workerReplicaIntegration(t, cw)
+	stamped := false
+	other.afterWorkerRead = func() {
+		if stamped {
+			return
+		}
+		stamped = true
+		_, err := cw.calls.ResolveWorkerCredential(context.Background(), token2)
+		require.NoError(t, err)
+	}
+	w, err := other.ResolveWorkerCredential(context.Background(), token2)
+	require.NoError(t, err)
+	require.NotEmpty(t, w.CredentialID)
+}

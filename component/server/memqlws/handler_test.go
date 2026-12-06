@@ -481,3 +481,18 @@ func TestHandlerNegotiatesBearerSubprotocol(t *testing.T) {
 	require.NotNil(t, md)
 	require.Equal(t, []string{"Bearer test-jwt-123"}, md.Get("authorization"))
 }
+
+// A calls worker credential never opens a stream over the WebSocket bridge, even beside a
+// person's credential that the HTTP verifier admitted (E10 fix round 2).
+func TestServeHTTPRefusesACallsWorkerCredential(t *testing.T) {
+	token := auth.CallsWorkerTokenPrefix + strings.Repeat("a", auth.CallsWorkerTokenRandomLen)
+	for _, header := range []string{"CallsWorker " + token, "CallsWorker\t" + token, "Bearer " + token} {
+		r := httptest.NewRequest(http.MethodGet, "/memql/ws", nil)
+		r.Header.Set("Authorization", header)
+		// The refusal comes before the identity is read, so a person's identity on the request
+		// (a cookie the verifier admitted) changes nothing.
+		rec := httptest.NewRecorder()
+		(&Handler{}).ServeHTTP(rec, r)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, header)
+	}
+}

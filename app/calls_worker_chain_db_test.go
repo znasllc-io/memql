@@ -25,6 +25,7 @@ import (
 	memqlgrpc "github.com/znasllc-io/memql/component/grpc"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/identity/verifier"
+	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
 	"github.com/znasllc-io/memql/integrations/calls"
 	"github.com/znasllc-io/memql/sdk/go/client"
@@ -77,6 +78,7 @@ func (idleService) Stream(stream memqlv1.MemqlService_StreamServer) error {
 }
 
 type callsWorkerRig struct {
+	eng         *memql.MemQLEngine
 	app         *App
 	integration *calls.Integration
 	addr        string
@@ -125,7 +127,7 @@ func newCallsWorkerRig(t *testing.T) *callsWorkerRig {
 	require.NoError(t, err)
 	w := newAccessWorld(t, &accessSurfaceRig{eng: eng, db: db})
 
-	rig.integration, rig.operator, rig.db = integration, w.operator, db
+	rig.integration, rig.operator, rig.db, rig.eng = integration, w.operator, db, eng
 	rig.app = &App{engine: eng, Logger: slog.New(slog.DiscardHandler), identityVerifier: &verifier.Verifier{}}
 	rig.service = &workerStreamService{workers: make(chan auth.CallsWorker, 8)}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -281,4 +283,63 @@ func TestOpenWorkerStreamEndsAfterRevocationAndExpiry(t *testing.T) {
 	standingFor(ended, "expiry")
 	r.offset.Store(int64(48 * time.Hour))
 	mustEnd(ended, "expired")
+}
+
+// secondReplica is a second calls Integration over the same database and engine: another
+// replica's view. It shares no memory with the integration the stream chain is wired to.
+func (r *callsWorkerRig) secondReplica(t *testing.T) *calls.Integration {
+	t.Helper()
+	gates, err := database.NewGatePool(dbtest.DSN(), 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gates.Close() })
+	return calls.New(calls.Deps{
+		Engine:              callsWorkerEngine{callsEdgeEngine{r.eng}},
+		GateDB:              func() *sql.DB { return gates },
+		ResolveSystemSecret: r.eng.ResolveSystemSecret,
+		Logger:              slog.New(slog.DiscardHandler),
+		BunDB:               func() *bun.DB { return r.db },
+		Now:                 func() time.Time { return time.Now().Add(time.Duration(r.offset.Load())) },
+		NewMediaBackend: func(calls.MediaServer, calls.MediaCredential) (calls.MediaBackend, error) {
+			return callsEdgeMedia{}, nil
+		},
+	})
+}
+
+// TestWorkerStreamEndsWhenAnotherReplicaRevokes: the credential is revoked through a SECOND
+// Integration instance (another replica), and the stream held open on the first, which shares
+// no memory with it, ends Unauthenticated within the re-check bound. The re-check reads the
+// stored record fresh, so nothing crosses the nodes but the row.
+func TestWorkerStreamEndsWhenAnotherReplicaRevokes(t *testing.T) {
+	t.Cleanup(memqlgrpc.SetCallsWorkerRecheckForTest(50*time.Millisecond, 20*time.Millisecond))
+	r := newCallsWorkerRig(t)
+	other := r.secondReplica(t)
+	credentialID, token := r.mint(t, "cross-replica", 0)
+
+	ctx, cancel := context.WithCancel(authorized("CallsWorker " + token))
+	defer cancel()
+	stream, err := memqlv1.NewMemqlServiceClient(r.dial(t)).Stream(ctx)
+	require.NoError(t, err)
+	ended := make(chan error, 1)
+	go func() { _, err := stream.Recv(); ended <- err }()
+	select {
+	case err := <-ended:
+		t.Fatalf("the stream ended while the credential stands: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	var revoked bool
+	for _, c := range other.Capabilities() {
+		if c.Name == "workerCredentialRevoke" {
+			_, err := c.Handler(r.owner(), map[string]any{"credentialId": credentialID}, 0)
+			require.NoError(t, err)
+			revoked = true
+		}
+	}
+	require.True(t, revoked)
+	select {
+	case err := <-ended:
+		require.Equal(t, codes.Unauthenticated, status.Code(err))
+	case <-time.After(5 * time.Second):
+		t.Fatal("a revocation made on another replica did not end the stream")
+	}
 }

@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net"
+	"os"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -141,4 +145,64 @@ func TestBridgeExitsWhenTheConnectionIsFinished(t *testing.T) {
 		t.Fatal("the bridge's own close was reported as a loss")
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+// TestHelperBridgeProcess is the child of TestBridgeProcessExitsOnLossWithIdleStdin: it wires
+// the bridge's own loss watch (watchLoss, with the real exitProcess) to a connection with a
+// short redial budget, then blocks reading stdin exactly as serve does.
+func TestHelperBridgeProcess(t *testing.T) {
+	endpoint := os.Getenv("BRIDGE_HELPER_ENDPOINT")
+	if endpoint == "" {
+		t.Skip("child process only")
+	}
+	cfg, err := configuration(env(map[string]string{"MEMQL_WORKER_ENDPOINT": endpoint, "MEMQL_WORKER_ALLOW_LOCAL": "1", "MEMQL_WORKER_CALLS_CREDENTIAL": workerToken}))
+	if err != nil {
+		os.Exit(2)
+	}
+	cfg.Reconnect = &client.ReconnectConfig{InitialDelay: 10 * time.Millisecond, MaxDelay: 20 * time.Millisecond, MaxAttempts: 3}
+	invoke, closeConn, final, err := connect(context.Background(), cfg)
+	if err != nil {
+		os.Exit(2)
+	}
+	defer closeConn()
+	defer watchLoss(context.Background(), final)()
+	_ = serve(context.Background(), os.Stdin, os.Stdout, invoke)
+	os.Exit(3) // stdin ended: the loss did not end the process first
+}
+
+// A lost connection ends the real process with stdin idle (a pipe held open and silent), and
+// writes nothing to stdout: closing os.Stdin would not have woken the blocked read.
+func TestBridgeProcessExitsOnLossWithIdleStdin(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server, hello := grpc.NewServer(), &helloServer{}
+	memqlv1.RegisterMemqlServiceServer(server, hello)
+	go func() { _ = server.Serve(lis) }()
+	defer server.Stop()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperBridgeProcess$")
+	cmd.Env = append(os.Environ(), "BRIDGE_HELPER_ENDPOINT=grpc://"+lis.Addr().String())
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	defer stdin.Close() // held open and never written: the pipe stays idle
+	require.NoError(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill() }()
+
+	require.Eventually(t, func() bool { return len(hello.seen()) >= 1 }, 10*time.Second, 20*time.Millisecond)
+	server.Stop() // every redial now fails: the budget is spent
+
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		require.True(t, errors.As(err, &exit), "expected a non-zero exit, got %v", err)
+		require.Equal(t, 1, exit.ExitCode(), "stderr: %s", stderr.String())
+	case <-time.After(30 * time.Second):
+		t.Fatal("the bridge did not exit with its stdin idle")
+	}
+	require.Empty(t, stdout.String(), "a stray line was written")
+	require.Contains(t, stderr.String(), "reconnect budget")
 }

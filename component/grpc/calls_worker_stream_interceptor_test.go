@@ -35,7 +35,7 @@ func workerResolver(w auth.CallsWorker, err error) func(context.Context, string)
 }
 
 func TestCallsWorkerInterceptorAdmitsTheSchemeAndStampsTheWorker(t *testing.T) {
-	intr := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1", OwnerUserID: "u1"}, nil), nil, nil)
+	intr := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1", OwnerUserID: "u1"}, nil), alwaysStands, nil)
 	h := &captureHandler{}
 	if err := intr(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, h.handle); err != nil {
 		t.Fatalf("a standing credential was refused: %v", err)
@@ -47,7 +47,7 @@ func TestCallsWorkerInterceptorAdmitsTheSchemeAndStampsTheWorker(t *testing.T) {
 }
 
 func TestCallsWorkerInterceptorFallsThroughOnAnyOtherScheme(t *testing.T) {
-	intr := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil), nil, nil)
+	intr := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil), alwaysStands, nil)
 	h := &captureHandler{}
 	if err := intr(nil, streamWithAuthHeader("Bearer eyJhbGciOi"), streamMethod, h.handle); err != nil || !h.called {
 		t.Fatalf("a Bearer did not fall through: called=%v err=%v", h.called, err)
@@ -63,11 +63,11 @@ func TestCallsWorkerInterceptorFallsThroughOnAnyOtherScheme(t *testing.T) {
 func TestBearerSchemeNeverAcceptsAWorkerToken(t *testing.T) {
 	resolve := workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil)
 	h := &captureHandler{}
-	err := NewCallsWorkerStreamInterceptor(resolve, nil, nil)(nil, streamWithAuthHeader("Bearer "+goodWorkerToken), streamMethod, h.handle)
+	err := NewCallsWorkerStreamInterceptor(resolve, alwaysStands, nil)(nil, streamWithAuthHeader("Bearer "+goodWorkerToken), streamMethod, h.handle)
 	if status.Code(err) != codes.Unauthenticated || h.called {
 		t.Fatalf("a Bearer worker token was not refused: %v called=%v", err, h.called)
 	}
-	err = NewCallsWorkerAwareStreamInterceptor(fallthroughInterceptor, resolve, nil, nil)(nil, streamWithAuthHeader("Bearer "+goodWorkerToken), streamMethod, h.handle)
+	err = NewCallsWorkerAwareStreamInterceptor(fallthroughInterceptor, resolve, alwaysStands, nil)(nil, streamWithAuthHeader("Bearer "+goodWorkerToken), streamMethod, h.handle)
 	if status.Code(err) != codes.Unauthenticated || h.called {
 		t.Fatalf("the chain accepted a Bearer worker token: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestCallsWorkerInterceptorRefusesWhatDoesNotStand(t *testing.T) {
 	}
 	for name, c := range cases {
 		h := &captureHandler{}
-		err := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, c.err), nil, nil)(nil, streamWithAuthHeader(c.header), streamMethod, h.handle)
+		err := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, c.err), alwaysStands, nil)(nil, streamWithAuthHeader(c.header), streamMethod, h.handle)
 		if status.Code(err) != c.code || h.called {
 			t.Fatalf("%s: code %v (want %v) called=%v", name, status.Code(err), c.code, h.called)
 		}
@@ -123,8 +123,8 @@ func TestCallsWorkerSchemeIsAdmittedOnTheMemqlStreamOnly(t *testing.T) {
 	}
 	for _, method := range []string{"/znasllc.memql.v1.WorkerService/Stream", "/znasllc.memql.v1.NodeService/Stream", "", "/x/y"} {
 		for name, intr := range map[string]grpc.StreamServerInterceptor{
-			"bare":  NewCallsWorkerStreamInterceptor(resolve, nil, nil),
-			"aware": NewCallsWorkerAwareStreamInterceptor(fallthroughInterceptor, resolve, nil, nil),
+			"bare":  NewCallsWorkerStreamInterceptor(resolve, alwaysStands, nil),
+			"aware": NewCallsWorkerAwareStreamInterceptor(fallthroughInterceptor, resolve, alwaysStands, nil),
 		} {
 			h := &captureHandler{}
 			err := intr(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), &grpc.StreamServerInfo{FullMethod: method}, h.handle)
@@ -134,7 +134,7 @@ func TestCallsWorkerSchemeIsAdmittedOnTheMemqlStreamOnly(t *testing.T) {
 		}
 	}
 	h := &captureHandler{}
-	if err := NewCallsWorkerStreamInterceptor(resolve, nil, nil)(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, h.handle); err != nil || !h.called {
+	if err := NewCallsWorkerStreamInterceptor(resolve, alwaysStands, nil)(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, h.handle); err != nil || !h.called {
 		t.Fatalf("the stream method was refused: %v", err)
 	}
 }
@@ -156,15 +156,16 @@ func TestGatewayRefusesTheCallsWorkerCredential(t *testing.T) {
 // blockingHandler holds the stream open until released, like a real stream's receive loop.
 type blockingHandler struct{ release chan struct{} }
 
-func (h *blockingHandler) handle(any, grpc.ServerStream) error {
-	<-h.release
+func (h *blockingHandler) handle(_ any, s grpc.ServerStream) error {
+	select {
+	case <-h.release:
+	case <-s.Context().Done(): // a verdict cancels the stream's context, as a real receive loop sees
+	}
 	return nil
 }
 
 func withFastRecheck(t *testing.T) {
-	oldRecheck, oldRetry := callsWorkerRecheck, callsWorkerRetry
-	callsWorkerRecheck, callsWorkerRetry = 20*time.Millisecond, 5*time.Millisecond
-	t.Cleanup(func() { callsWorkerRecheck, callsWorkerRetry = oldRecheck, oldRetry })
+	t.Cleanup(SetCallsWorkerRecheckForTest(20*time.Millisecond, 5*time.Millisecond))
 }
 
 // TestOpenWorkerStreamIsCheckedOnATimerAndEndsWhenItNoLongerStands: no frame arrives on the
@@ -219,5 +220,70 @@ func TestOpenWorkerStreamFailsClosedAfterARunOfUnreadableChecks(t *testing.T) {
 		nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, h.handle)
 	if status.Code(err) != codes.Unavailable || calls.Load() != callsWorkerUncheckedLimit {
 		t.Fatalf("code=%v after %d checks, want Unavailable after %d", status.Code(err), calls.Load(), callsWorkerUncheckedLimit)
+	}
+}
+
+func alwaysStands(context.Context, auth.CallsWorker) (bool, error) { return true, nil }
+
+// A nil standing check is a misconfiguration and fails closed: no worker stream is admitted
+// without its open-stream re-check.
+func TestNilStandingRefusesEveryWorkerStream(t *testing.T) {
+	h := &captureHandler{}
+	resolve := workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil)
+	for name, intr := range map[string]grpc.StreamServerInterceptor{
+		"bare":  NewCallsWorkerStreamInterceptor(resolve, nil, nil),
+		"aware": NewCallsWorkerAwareStreamInterceptor(fallthroughInterceptor, resolve, nil, nil),
+	} {
+		err := intr(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, h.handle)
+		if status.Code(err) != codes.Unavailable {
+			t.Fatalf("%s: got %v, want Unavailable", name, err)
+		}
+	}
+	if h.called {
+		t.Fatal("a worker stream was admitted with no standing check")
+	}
+}
+
+func recoverValue(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
+}
+
+// A handler panic surfaces with the panic value on the interceptor's own goroutine, and a
+// panic after the watcher ended the stream is not dropped.
+func TestHandlerPanicSurfacesThroughTheWatcher(t *testing.T) {
+	t.Cleanup(SetCallsWorkerRecheckForTest(10*time.Millisecond, 5*time.Millisecond))
+	intr := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil), alwaysStands, nil)
+	if v := recoverValue(func() {
+		_ = intr(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, func(any, grpc.ServerStream) error { panic("boom") })
+	}); v != "boom" {
+		t.Fatalf("panic value %v", v)
+	}
+	// The timer ends the stream first; the handler then panics anyway: still surfaced.
+	stands := func(context.Context, auth.CallsWorker) (bool, error) { return false, nil }
+	intr = NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil), stands, nil)
+	if v := recoverValue(func() {
+		_ = intr(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, func(_ any, s grpc.ServerStream) error {
+			<-s.Context().Done()
+			panic("late boom")
+		})
+	}); v != "late boom" {
+		t.Fatalf("a panic after the verdict was dropped: %v", v)
+	}
+}
+
+// Every route judges a header on the one parse: a tab between the fields is the same header.
+func TestOneSharedParseForTheWorkerHeader(t *testing.T) {
+	for _, h := range []string{"CallsWorker " + goodWorkerToken, "CallsWorker\t" + goodWorkerToken, "  callsworker   " + goodWorkerToken + " ", "Bearer\t" + goodWorkerToken} {
+		if !isCallsWorkerCredentialHeader(h) {
+			t.Fatalf("%q not judged a worker header", h)
+		}
+		if scheme, token := auth.SplitAuthorization(h); scheme == "" || token == "" {
+			t.Fatalf("%q did not split", h)
+		}
+	}
+	if isCallsWorkerCredentialHeader("Bearer abc") {
+		t.Fatal("a person's bearer judged a worker header")
 	}
 }

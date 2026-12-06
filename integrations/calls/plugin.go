@@ -223,6 +223,11 @@ type Integration struct {
 	// workerPepperCache is the decoded key pepper, held once read (workerPepper).
 	workerPepperMu    sync.Mutex
 	workerPepperCache []byte
+
+	// afterWorkerRead is a test seam only (nil in production): called by ResolveWorkerCredential
+	// between reading a credential's row and stamping its first use, so a test can make a
+	// revocation land in exactly that window (TestRevocationRacingTheFirstOpenIsNotAdmitted).
+	afterWorkerRead func()
 }
 
 // New builds the integration, and the calls service over the same store, gate pool,

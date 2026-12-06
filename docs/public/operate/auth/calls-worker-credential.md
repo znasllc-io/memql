@@ -48,14 +48,22 @@ stream layer and by the verifier, so a worker token can never be read as a perso
 Admitted on `MemqlService.Stream` only: on any other method of the same server
 (`WorkerService` among them) the scheme is refused `Unauthenticated`, and the HTTP query gateway,
 which forwards the raw `Authorization` header, refuses it with a 401, so it cannot reach the stream
-through a public path prefix either.
+through a public path prefix either. The WebSocket bridge (`/memql/ws`) forwards the raw header
+to the stream too, so it refuses the scheme (and a `Bearer` carrying `mql_cwk_`) with a 401 before
+anything else, even beside a person's cookie, subprotocol or query token. The stream, the gateway
+and the bridge judge a header on one parse (`auth.SplitAuthorization`: exactly two fields, any
+whitespace between them), so a tab-separated value is judged the same everywhere. A stream
+interceptor built with no standing check refuses every worker stream rather than run without
+the open-stream re-check.
 
 A credential is judged in three places, each reading the row fresh:
 
 1. **Stream open** (`ResolveWorkerCredential`): the digest finds the row; it must not be
    revoked or expired. First use is stamped under a row-version fence (two replicas opening
    at once write one `first_used` audit event); a stamp that loses the fence is decided again
-   from a fresh read by id, so a revocation that raced the open is not admitted. The key pepper
+   from a fresh read by id, so a revocation that raced the open is not admitted
+   (`TestRevocationRacingTheFirstOpenIsNotAdmitted` forces the window with a test seam between
+   the read and the stamp, for a revocation and for a competing first-use stamp). The key pepper
    is kept in the process once read (it is written once and never generated again), so a dial
    with an unknown token costs one digest lookup. There is no per-peer limit on failed opens yet.
 2. **On a timer while the stream is open**, every five seconds, whether or not any message
@@ -101,7 +109,7 @@ another manager holds.
 sends the `CallsWorker` scheme. Exactly one of it and `MEMQL_WORKER_OPERATOR_TOKEN` must be set;
 both, neither, or a value that is not `mql_cwk_`-shaped refuses to start. The stream redials
 with backoff (ten attempts) when it drops. When that budget is spent, as it is for a revoked
-credential, the connection is finished and the bridge exits non-zero, so its supervisor
+credential, the connection is finished and the bridge exits non-zero at once, even while its input is idle, so its supervisor
 restarts it instead of it answering `request_failed` for ever; nothing in flight is replayed.
 
 ## Rotation

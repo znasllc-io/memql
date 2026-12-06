@@ -419,6 +419,9 @@ func (i *Integration) ResolveWorkerCredential(ctx context.Context, token string)
 	if row == nil || !row.standing(now) {
 		return auth.CallsWorker{}, ErrWorkerCredentialInvalid
 	}
+	if i.afterWorkerRead != nil {
+		i.afterWorkerRead()
+	}
 	if row.FirstUsedAt.IsZero() {
 		err := i.store.updateWorkerCredential(ctx, *row, time.Time{}, now, now)
 		switch {

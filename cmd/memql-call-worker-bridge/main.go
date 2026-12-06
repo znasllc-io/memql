@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"regexp"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -170,13 +169,13 @@ func run() int {
 		return 1
 	}
 	// The SDK redials a dropped stream; when its budget is spent (a revoked or expired
-	// credential never gets back in) the connection is FINISHED and this process must exit
-	// non-zero so its supervisor restarts it, instead of answering request_failed for ever.
-	var lost atomic.Bool
-	stopWatching := superviseConnection(ctx, final, func() {
-		lost.Store(true)
-		_ = os.Stdin.Close()
-	})
+	// credential never gets back in) the connection is FINISHED and this process ends at
+	// once with a non-zero status so its supervisor restarts it, instead of answering
+	// request_failed for ever. It ends the process directly because closing os.Stdin does not
+	// wake a read blocked on a pipe: with stdin idle the loss would otherwise go unnoticed
+	// until the next request, answered with a stray line. Nothing is written to stdout.
+	// Tested through a real idle pipe: TestBridgeProcessExitsOnLossWithIdleStdin.
+	stopWatching := watchLoss(ctx, final)
 	defer closeConnection()
 	defer stopWatching()
 	// Cancellation also interrupts an idle pipe; the SDK owns cancellation of an
@@ -184,15 +183,24 @@ func run() int {
 	interruptRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer interruptRead()
 	err = serve(ctx, os.Stdin, os.Stdout, invoke)
-	if lost.Load() {
-		fmt.Fprintln(os.Stderr, "Worker bridge connection ended after its reconnect budget; check the credential and the service.")
-		return 1
-	}
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "Worker bridge input or output closed unexpectedly.")
 		return 1
 	}
 	return 0
+}
+
+// exitProcess ends the process on a lost connection; a variable only so a test can observe
+// the call without ending its own process.
+var exitProcess = os.Exit
+
+// watchLoss ends the process (status 1, one line on stderr) when final closes before the
+// returned stop is called.
+func watchLoss(ctx context.Context, final <-chan struct{}) (stop func()) {
+	return superviseConnection(ctx, final, func() {
+		fmt.Fprintln(os.Stderr, "Worker bridge connection ended after its reconnect budget; check the credential and the service.")
+		exitProcess(1)
+	})
 }
 
 // superviseConnection calls onLost once if final closes before the returned stop is called
