@@ -155,10 +155,13 @@ const AppDeployableWorkReason = "deployable work: an app session acts in MemQL O
 // credential is still minted and sent with every session. On a turn run
 // without tools Cockpit asks the tools endpoint for nothing, and it uses the
 // credential itself to store in the person's Library the session's
-// transcript, the files the session created or changed in its workspace that
+// transcript; the files the session created or changed in its workspace that
 // Cockpit counts as output (not those under directories it excludes, such as
-// node_modules, nor its own scaffolding) within its size and count limits,
-// and, when it stored such a file, left one out or failed a store, an outputs
+// node_modules, nor its own scaffolding, nor a file that holds the session's
+// credential, which the manifest lists as left out), each as a file of its own
+// or, when there are more than 32, in stored ZIP parts
+// (app-session-<id>-outputs-NNN.zip), within its size and count limits; and,
+// when it stored such a file, left one out or failed a store, an outputs
 // manifest (app-session-<id>-outputs.json) that lists them
 // (cockpit/internal/worker/appsession). Decision map: "What a call acting in a
 // deployable does not do" (docs/internal/ops/harness-decisions.md).

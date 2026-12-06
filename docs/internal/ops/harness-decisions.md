@@ -478,7 +478,10 @@ the session's credential is under *What is kept where*.
   Cockpit uses it itself to store in the person's Library the session's
   transcript; the files the session created or changed in its workspace that
   Cockpit counts as output (not those under directories it excludes, such as
-  `node_modules`, nor its own scaffolding), within its size and count limits;
+  `node_modules`, nor its own scaffolding, nor a file that holds the session's
+  credential, which the manifest lists as left out), each as a file of its own
+  or, when there are more than 32, in stored ZIP parts
+  (`app-session-<id>-outputs-NNN.zip`), within its size and count limits;
   and, when it stored such a file, left one out or failed a store, an
   outputs manifest (`app-session-<id>-outputs.json`) that lists them
   (`cockpit/internal/worker/appsession`). For such a turn Cockpit starts Claude Code
@@ -652,7 +655,8 @@ matters:
   shared. A deployable's tool-free model call answered by an app is one
   source of them: the app session row keeps that call's prompt and structured
   answer, and Cockpit stores Library files for the session: its transcript,
-  the workspace files it counts as output, within its limits, and an outputs
+  the workspace files it counts as output (each on its own, or in stored ZIP
+  parts when there are more than 32), within its limits, and an outputs
   manifest (`app-session-<id>-outputs.json`) when it stored such a file,
   left one out or failed a store. The person reads them from every
   destination, MemQL OS included, and so does a cluster owner, as for any

@@ -879,20 +879,24 @@ func forwardAppCall(
 // having answered.
 //
 // Regression: TestAForwardReasonNamesTheHolderOnlyWhenTheHolderAnswered, for
-// every outcome ForwardAppCall makes here. Two also run on their real paths:
+// every outcome ForwardAppCall makes here. Three also run on their real paths:
 // the destination mismatch
-// (TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination) and
-// the holder that went away (TestAHolderThatGoesAwayMidCallFailsFast). The
-// others are exercised here only. The timeout ends a wait only when the caller
-// has no deadline or more than ten and a half minutes left (the session
-// ceiling plus the grace; a nearer deadline ends the caller's context first),
-// and the walk returns before it renders a reason once its caller has given
-// up, so the caller's own caller_cancelled does not reach this function today.
+// (TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination), the
+// holder that went away (TestAHolderThatGoesAwayMidCallFailsFast) and the
+// holder this node cannot reach
+// (TestAPlannerCallWhoseHolderIsGoneFallsBackToTheNextSource, which requires
+// the whole reason, the transport's words included). The others are exercised
+// here only. The timeout ends a wait only when the caller has no deadline or
+// more than ten and a half minutes left (the session ceiling plus the grace; a
+// nearer deadline ends the caller's context first), and the walk returns
+// before it renders a reason once its caller has given up, so the caller's own
+// caller_cancelled does not reach this function today.
 func appForwardReason(out AppForwardOutcome, err error, holder string) string {
 	switch {
 	case out.ErrorCode == AppForwardHolderUnreachable || errors.Is(err, ErrNoPeerForNode):
 		// NOT SENT. The transport's words, when it gave any, say which of its
-		// causes it was: no such peer, no connection held, or the send failed.
+		// causes it was: this node has no peer manager, the holder is not a
+		// known peer, no connection to it is held, or the send failed.
 		reason := AppForwardHolderUnreachable + ": the agent holding its stream (" + holder + ") is not reachable from this node"
 		if out.ErrorMessage != "" {
 			reason += ": " + out.ErrorMessage
