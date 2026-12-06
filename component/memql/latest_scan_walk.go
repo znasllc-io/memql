@@ -115,10 +115,6 @@ func (e *MemQLEngine) latestScanWalk(ctx context.Context, expr ExpressionNode, t
 
 	where := ""
 	args := []any{concept, driver.term.field, driver.term.values[0]}
-	if workScopedConcept(concept) {
-		where += ` AND COALESCE(w.payload->>'workScope','')=?`
-		args = append(args, currentWorkScope(ctx))
-	}
 	if timestamp != nil {
 		where += ` AND w."createdAt" <= ?`
 		args = append(args, timestamp.UTC())
@@ -133,6 +129,39 @@ func (e *MemQLEngine) latestScanWalk(ctx context.Context, expr ExpressionNode, t
 		newer = ` AND later."createdAt" <= ?`
 		args = append(args, timestamp.UTC())
 	}
+	latest := `NOT EXISTS (SELECT 1 FROM "MemoryNodes" AS later
+    WHERE later.concept = ? AND later.id = w.id AND later."createdAt" > w."createdAt"` + newer + ` LIMIT 1 OFFSET 0)`
+	// THE WORK DESTINATION IS DECIDED INSIDE THE WALK, ON THE VERSIONS IT KEEPS.
+	// Inside, because a row rejected above the LIMIT shortens the page and a
+	// short page reads as the end of the feed (above). On the kept versions
+	// only, through the CASE, for two reasons that each cost production the
+	// owner's whole history once already:
+	//
+	//   - The stamp is in the payload. A condition beside the probe is cheaper
+	//     than a subplan, so PostgreSQL evaluates it first, on every version the
+	//     walk passes, and each is a read out of line. A CASE evaluates its
+	//     condition first and the stamp only when the version is the latest,
+	//     whose payload the read returns anyway. Measured on the test's fixture,
+	//     the first page of a MemQL OS feed: 2,854 buffers with the condition
+	//     beside the probe, 2,039 through the CASE.
+	//   - An equality on a payload expression is estimated at half a percent,
+	//     the estimate that made production sort the range (the second point
+	//     above). Beside the probe it took the planner's estimate of the walk
+	//     to the floor of one row for each chunk. A CASE is estimated at half,
+	//     as the probe alone is: the fixture's estimate is the same 23 rows
+	//     with it and without.
+	//
+	// KNOWN LIMITATION. A session for a deployable still walks the owner's
+	// versions in every destination to reach its own, a probe each and a payload
+	// read for each latest one. That is a page's cost for a person whose Work
+	// is in that deployable, and the whole history for one whose Work is
+	// nearly all in MemQL OS. Bounding it needs the destination in an index or
+	// a lookup key; harness-decisions.md, "Work history across installed
+	// deployables", records the measurements and the choice.
+	if workScopedConcept(concept) {
+		latest = `CASE WHEN ` + latest + ` THEN COALESCE(w.payload->>'workScope','') = ? ELSE false END`
+		args = append(args, currentWorkScope(ctx))
+	}
 	return func(limit int) *bun.RawQuery {
 		page := "OFFSET 0"
 		pageArgs := args[:len(args):len(args)]
@@ -142,8 +171,7 @@ func (e *MemQLEngine) latestScanWalk(ctx context.Context, expr ExpressionNode, t
 		}
 		return e.database().NewRaw(`SELECT w.* FROM "MemoryNodes" AS w
 WHERE w.concept = ? AND (w.payload->>?) = ?`+where+`
-  AND NOT EXISTS (SELECT 1 FROM "MemoryNodes" AS later
-    WHERE later.concept = ? AND later.id = w.id AND later."createdAt" > w."createdAt"`+newer+` LIMIT 1 OFFSET 0)
+  AND `+latest+`
 ORDER BY w."createdAt" DESC, w.id ASC
 `+page, pageArgs...)
 	}
