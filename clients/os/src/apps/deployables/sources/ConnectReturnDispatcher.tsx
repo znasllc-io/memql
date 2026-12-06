@@ -1,5 +1,6 @@
 import { useOsConnection } from "../../../live/connection";
 import { authorizeShopifyInstallation, takeShopifyDestination, takeShopifyInstallation } from "../../../modules/connections/shopifyInstallation";
+import { shopifyRefusalReason } from "../../../modules/connections/shopifyReply";
 import { takeShopifyReturn } from "../store/connectReturn";
 import { useEffect } from "react";
 
@@ -48,8 +49,11 @@ export function ConnectReturnDispatcher() {
       const installation = takeShopifyInstallation();
       if (installation) {
         const appId = takeShopifyDestination();
-        void authorizeShopifyInstallation(connection.query, installation, appId).then(url => window.location.assign(url)).catch(() => {
-          actions.openApp(appId, appId === "settings" ? "connections" : "settings", { shopify: { reason: "installation_failed" }, provider: "shopify" });
+        // The engine's own reason when it refused (permission_lost,
+        // signature_invalid ...), so the person reads why; installation_failed
+        // only when the trip failed without one.
+        void authorizeShopifyInstallation(connection.query, installation, appId).then(url => window.location.assign(url)).catch((error: unknown) => {
+          actions.openApp(appId, appId === "settings" ? "connections" : "settings", { shopify: { reason: shopifyRefusalReason(error, "installation_failed") }, provider: "shopify" });
         });
       }
     }
