@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/guestqr"
 )
 
 type delegatedHandlerFake struct {
@@ -77,6 +78,9 @@ func TestMachineResultsUseHumanWireShapesWithoutHostBearerOrCookie(t *testing.T)
 	join := calls.JoinResult{Outcome: calls.OutcomeAdmit, URL: "wss://media.example", Pass: "media-pass", Identity: "agent-seat", Host: true, ExpiresIn: 1500 * time.Millisecond}
 	start := calls.StartResult{Call: calls.CallLinks{ID: callsTestRoomID, GuestToken: "guest-shareable", HostToken: "private-host-bearer"}, Join: join}
 	config := calls.CallConfiguration{ParticipantLimit: 2, DurationMinutes: 60, RateVersion: "test-rate"}
+	scheduledGuest := calls.GuestLink("calls.example", strings.Repeat("g", 32))
+	scheduledQR, err := guestqr.PNG(scheduledGuest)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, action string
 		result       any
@@ -92,8 +96,8 @@ func TestMachineResultsUseHumanWireShapesWithoutHostBearerOrCookie(t *testing.T)
 		},
 		{
 			name: "schedule", action: "schedule",
-			result: calls.ScheduledCall{Configuration: &config, ID: callsTestRoomID, Start: at, End: at.Add(time.Hour), Title: "Lesson", GuestToken: "guest-shareable", HostToken: "private-host-bearer", GuestLink: "https://calls.example/?g=guest-shareable", HostLink: "https://calls.example/?h=private-host-bearer", ICS: []byte("BEGIN:VCALENDAR\nEND:VCALENDAR")},
-			want:   map[string]any{"participantLimit": 2, "durationMinutes": 60, "insights": false, "resources": false, "rateVersion": "test-rate", "id": callsTestRoomID, "start": "2026-11-20T12:00:00Z", "end": "2026-11-20T13:00:00Z", "title": "Lesson", "guestToken": "guest-shareable", "hostToken": "", "guestLink": "https://calls.example/?g=guest-shareable", "hostLink": "", "ics": "BEGIN:VCALENDAR\nEND:VCALENDAR"},
+			result: calls.ScheduledCall{Configuration: &config, ID: callsTestRoomID, Start: at, End: at.Add(time.Hour), Title: "Lesson", GuestToken: "guest-shareable", HostToken: "private-host-bearer", GuestLink: scheduledGuest, HostLink: "https://calls.example/?h=private-host-bearer", ICS: []byte("BEGIN:VCALENDAR\nEND:VCALENDAR")},
+			want:   map[string]any{"participantLimit": 2, "durationMinutes": 60, "insights": false, "resources": false, "rateVersion": "test-rate", "id": callsTestRoomID, "start": "2026-11-20T12:00:00Z", "end": "2026-11-20T13:00:00Z", "title": "Lesson", "guestToken": "guest-shareable", "hostToken": "", "guestLink": scheduledGuest, "guestQrPng": scheduledQR, "hostLink": "", "ics": "BEGIN:VCALENDAR\nEND:VCALENDAR"},
 		},
 		{
 			name: "join", action: "join", result: join,
@@ -105,8 +109,8 @@ func TestMachineResultsUseHumanWireShapesWithoutHostBearerOrCookie(t *testing.T)
 			want:   map[string]any{"reports": map[string]any{"available": false, "metadataDays": 0}, "identity": "agent-seat", "leaveToken": "leave-seat", "host": true, "title": "Lesson", "openedAt": "2026-11-20T12:00:00Z", "allowanceEndsAt": "2026-11-20T13:00:00Z", "countdownEndsAt": "2026-11-20T12:05:00Z", "countdownKind": "wrap_up", "fundingMode": "prepaid", "participantLimit": 2, "durationMinutes": 60, "reservedCents": 40, "costCents": 12, "roster": map[string]any{"locked": false, "inCall": []any{map[string]any{"seat": callsTestSeatID, "displayName": "Assistant", "kind": "agent", "host": true, "status": "in_call", "identity": "agent-seat"}}, "waiting": []any{}}},
 		},
 		{
-			name: "invitation_link", action: "invitation_link", result: calls.InvitationLinkResult{GuestToken: "guest-shareable"},
-			want: map[string]any{"guestToken": "guest-shareable"},
+			name: "invitation_link", action: "invitation_link", result: calls.InvitationLinkResult{GuestToken: "guest-shareable", GuestLink: scheduledGuest, GuestQR: scheduledQR},
+			want: map[string]any{"guestToken": "guest-shareable", "guestLink": scheduledGuest, "guestQrPng": scheduledQR},
 		},
 		{
 			name: "balance keeps tagged account", action: "balance", result: calls.AccountInfo{AccountID: "account", KeyID: "key", KeyLabel: "Primary", CreatedAt: at, BalanceCents: &reserved, CredentialCount: 2, CanHost: true, FundingMode: "prepaid"},
@@ -155,7 +159,7 @@ func TestCallKeyManualAndPolicyAreSeparatePublicDocuments(t *testing.T) {
 		if path == memql.CallsUTCPPath {
 			require.Len(t, got, 3)
 			require.NotEmpty(t, got["tools"])
-			require.Equal(t, "2.14.0", got["manual_version"])
+			require.Equal(t, "2.15.0", got["manual_version"])
 		} else {
 			require.NotEmpty(t, got["agent_policy"])
 			require.NotEmpty(t, got["application_messages"])

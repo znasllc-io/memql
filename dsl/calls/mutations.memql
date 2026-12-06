@@ -900,6 +900,24 @@ mutation delegationState saveCallsDelegation {
   }
 }
 
+/// actor.userId scoping is not the fix: the pre-approval account is deliberately
+/// unattached, so native proposal identity and credential checks fence the write.
+@actor
+@serverOnly
+mutation delegationBootstrap saveCallsBootstrap {
+  args {
+    bootstrapId string!
+    versionTime datetime!
+    siteId string!
+    tokenDigest string!
+    stateData string!
+  }
+  insert {
+    accept { siteId, tokenDigest, stateData }
+    stamp { id: args.bootstrapId, ownerUserId: actor.userId, createdAt: args.versionTime }
+  }
+}
+
 /// Fenced native journal write; actor.userId scoping is not the fix.
 @actor
 @serverOnly

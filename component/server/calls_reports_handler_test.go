@@ -25,7 +25,9 @@ func TestReportTransportClosedMetadataAndAgentSessionCapabilities(t *testing.T) 
 	}
 	h := &callsHandler{now: rig.clock.now}
 	current := calls.SeatCall{Reports: calls.ReportCapabilities{Available: true, MetadataDays: 1}, Processing: &calls.ProcessingStatus{Available: true, Consent: calls.ProcessingConsent{Revision: "current-consent"}}}
-	reply := h.agentReply(current).(callsAgentSessionReply)
+	agentResult, err := h.agentReply(current)
+	require.NoError(t, err)
+	reply := agentResult.(callsAgentSessionReply)
 	require.Equal(t, current.Reports, reply.Reports)
 	require.Equal(t, current.Processing, reply.Processing)
 }

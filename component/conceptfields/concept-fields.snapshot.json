@@ -905,6 +905,23 @@
       ]
     },
     {
+      "concept": "v1:calls:delegationBootstrap",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "ownerUserId",
+        "siteId",
+        "stateData",
+        "tokenDigest"
+      ],
+      "required": [
+        "ownerUserId",
+        "siteId",
+        "stateData",
+        "tokenDigest"
+      ]
+    },
+    {
       "concept": "v1:calls:delegationState",
       "file": "calls/concepts.memql",
       "fields": [

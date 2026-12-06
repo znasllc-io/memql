@@ -734,6 +734,31 @@ query delegationState callsDelegationsForKey {
   shape callsDelegationFull
 }
 
+/// actor.userId scoping is not the fix: no Callkey account is attached yet;
+/// native proposal identity and pending-credential checks guard the request.
+@serverOnly
+@actor
+@cache(0)
+query delegationBootstrap callsBootstrapById {
+  args { id string! }
+  filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  paginate 1
+  shape callsBootstrapFull
+}
+
+/// actor.userId scoping is not the fix: native site authority and the bounded
+/// pre-approval inventory guard proposals before any account is attached.
+@serverOnly
+@actor
+@cache(0)
+query delegationBootstrap callsBootstrapsForSite {
+  args { siteId string! }
+  filter row => row.siteId == args.siteId && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  sort "row.createdAt", "asc"
+  paginate 101
+  shape callsBootstrapFull
+}
+
 /// actor.userId scoping is not the fix: native authorization and internal origin are mandatory.
 @serverOnly
 @actor

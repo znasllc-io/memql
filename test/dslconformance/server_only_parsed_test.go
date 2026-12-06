@@ -305,7 +305,12 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/queries.memql", Name: "callsCommerceAccounts"}: true,
 		// Passkey-approved grants and atomic spending receipts are native authority,
 		// never editable through the site-owner actor or generic generated SDK.
-		{Path: "calls/mutations.memql", Name: "saveCallsDelegation"}: true,
+		// Pre-approval proposals have no client account actor. Native proposal identity,
+		// pending-credential and bounded-inventory checks are the authority boundary.
+		{Path: "calls/queries.memql", Name: "callsBootstrapById"}:     true,
+		{Path: "calls/queries.memql", Name: "callsBootstrapsForSite"}: true,
+		{Path: "calls/mutations.memql", Name: "saveCallsBootstrap"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsDelegation"}:  true,
 		// Family consent and browser bindings require the native guardian/child protocol.
 		// actor.userId scoping alone cannot establish parental consent or supervision.
 		{Path: "calls/queries.memql", Name: "callsFamilyById"}:        true,
