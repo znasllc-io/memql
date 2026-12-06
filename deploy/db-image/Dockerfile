@@ -89,7 +89,7 @@
 
 # Digest-pinned for reproducibility; the tag is carried alongside so a human can
 # read which release it is. Override to move the PostgreSQL minor.
-ARG CNPG_BASE=ghcr.io/cloudnative-pg/postgresql:16.15-standard-bookworm@sha256:185531d51d94b1b7a6a530e92cc312e897132e1970a98f5bce896bec17a4c197
+ARG CNPG_BASE=ghcr.io/cloudnative-pg/postgresql:16.15-standard-bookworm@sha256:4f151a9907fd7e8e487e4dc28c53e84b3bced2bd77a1590c0daaf237bd9bc4d9
 
 # ------------------------------------------------------------------------------
 # Stage 1 -- fetch and dearmor the Timescale repository signing key.
@@ -100,7 +100,7 @@ ARG CNPG_BASE=ghcr.io/cloudnative-pg/postgresql:16.15-standard-bookworm@sha256:1
 # purging them afterwards risks removing something the base shipped. Copying a
 # single keyring file in avoids both.
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS gpgkey
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS gpgkey
 
 RUN set -eux; \
     apt-get update; \

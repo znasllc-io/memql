@@ -40,7 +40,7 @@ ARG SPA_DIST_STAGE=spa-skip
 
 # Source topology is an ignored verification output, not an image input.
 # Native go-checks generates it strictly; role images need only platform.graph.
-FROM golang:1.27.4@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c AS builder
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 
 WORKDIR /app
 
@@ -298,7 +298,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # bookworm-slim rather than alpine: scripts/os/build.sh is a bash script (per
 # the Makefile+shell convention in CLAUDE.md) and alpine ships no bash.
 # Builder-only, so image size is irrelevant.
-FROM node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c AS spa-build
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS spa-build
 
 WORKDIR /src
 
@@ -403,7 +403,7 @@ FROM ${SPA_DIST_STAGE} AS spa-dist
 # go and read. The engine runs as root, so a build running as root could read
 # /proc/1/environ and take every secret the pod holds. It runs as uid 10001
 # instead, which cannot.
-FROM debian:12-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS workbench-runtime
+FROM debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS workbench-runtime
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -416,8 +416,8 @@ RUN apt-get update && \
 # The Node toolchain, from the same pinned image the SPA build uses. Both
 # are bookworm, so the C library matches and the binaries run as they were
 # built.
-COPY --from=node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
     ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
     node --version && npm --version && git --version

@@ -23,7 +23,7 @@
 # engine images: a release is {engine version, bundle digest, client digest}
 # pinned in one overlay. Do not hand-build and push a release bundle from an
 # operator machine.
-FROM busybox:1.37-uclibc@sha256:8d7b1636e974e0adfd8d945955fca609304f0a56c18799dfd032d6e661382d84
+FROM busybox:1.37-uclibc@sha256:7aa3d3c53cc1ed823c6a5967ebaac87700a5b0766af45ff599dbca3506c8b072
 
 # Alpine or busybox rather than scratch: the init-container's command is `sh -c
 # "cp -a ..."`, so the image has to carry a shell. `scratch` would make an image
