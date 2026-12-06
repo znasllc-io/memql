@@ -277,7 +277,8 @@ still refused for money or admission, by the checks before this one.
    hold opening ten minutes early) and `retryAfterMs`. Nothing is opened or held. A
    private visit and an agent's camera watch cannot be booked and take their length from
    the saved room, so they are offered the next times the whole visit fits if it is started
-   then, and never a shorter configuration.
+   then, and never a shorter configuration. A call with no configured length is offered no
+   `alternatives`, `retryAfterMs` alone (below).
 4. **Nothing is free for even 10 minutes**: the room opens with no hold, marked
    `capacityWaiting`, and its opener waits in the capacity line (`queue`, reason
    `capacity`, `resource` naming what is short, `position`, `retryAfterMs` and up to three
@@ -304,24 +305,41 @@ and a booking made from one is judged again. When they cannot be read, the answe
 no `alternatives` and is otherwise the same. Nobody else's answer carries any, and neither
 does an opener the ledger has room for that waits only for a media seat (below).
 
+**A call with no configured length is offered no times**, on its `capacity_reserved`
+refusal and on its waiting answer, which carry `retryAfterMs` alone. Such a call (a plain
+start, with no configuration) holds a day, or a usage preview's 180 minutes: a length
+nobody chose, and a day is longer than any call a deployable lets anybody book
+(`maxScheduledMinutes`, 480 minutes by default), so times to book it at would name a call
+the booking refuses.
+
 **Starting without transcription instead.** `resource` names the first dimension that is
 short over the call's whole length, asking seats first, then calls, then talk load, so a
 `talk_load` wait means the seats and the calls fit. The first alternative offered to such
 an opener of a transcribed call is the same call now without transcription (`startsAt`
-now, `transcription` false). A page that offers it takes it with three requests, in this
-order:
+now, `transcription` false). A page that offers it takes it in place, in the same call,
+with the host control that stops transcription, sent while the opener waits:
 
-1. `POST /leave` with `{}` on the opener's session: the opener leaves its waiting call.
-2. `POST /account` with `quote_call` and the same configuration, without `transcription`.
-3. `POST /start` with the new `quoteId`, a new `idempotencyKey`, `name` and `confirm`.
+1. `POST /host` with `{"action":"stop_transcription"}` on the opener's session. It answers
+   `204` as it does in a running call: the call's transcript is stopped for good, and since
+   a waiting call holds nothing, what the stop changes for capacity is that the call's talk
+   load is no longer counted.
+2. The opener's next `GET /queue` is judged without transcription: when its seats and its
+   call fit, as a `talk_load` wait says they did, and its media server has a seat, it
+   answers `admit` with a pass, and the call's hold is written from then, for its length,
+   with no talk load. Otherwise it answers the capacity wait as before, for the resource
+   still short, and any `alternatives` it carries are times to book the call without
+   transcription.
 
-When nobody else waits in the call, the leave ends it at once (`empty`) and the money set
-aside for it is released, so the new start is decided like any other. When somebody else
-already waits in it, as a guest who came by its link does, the leave starts the host-left
-countdown instead (`hostLeftGrace`, 5 minutes): the waiting call stays open with its money
-still set aside, and the new start is refused `409` `key_in_call` until the countdown ends
-the call, which releases the money. The new call has links of its own. A page that offers
-the change should say so before it leaves the call.
+Everything else about the call stays as it was: its links, its configuration, its guests
+already waiting in it (they come in by their own polls once the opener is in, as always),
+and the money set aside for it, so nothing is set aside again and nothing is refused
+`key_in_call`. Its transcription stops as a running call's does when its host stops it
+([Transcribed calls](#transcribed-calls)): nothing is transcribed, a later join asks for no
+transcript agreement, and every seat's session shows `transcript.status: "stopped"` once it
+is in. Only the opener can send it while the call waits: anybody else, a host who came by
+the host link and waits with it included, is refused `403` `not_host` until the call is
+admitted, as before. A page that offers the change should say before it sends the control
+that transcription cannot be turned back on for this call.
 
 **The capacity line.** The openers waiting for capacity on a media server stand in that
 server's queue order. A waiting opener is let in on its own poll (`GET /queue`, or a join
@@ -387,8 +405,10 @@ Regression tests are in `integrations/calls/capacity_open_db_test.go`, listed in
 `capacity_open.go`; among them `TestOpenCallLimitIsTheLedgers`,
 `TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt`,
 `TestAWaitingOpenerIsOfferedTheNextTimesItsWholeCallFits`,
-`TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime` and
-`TestStartingAWaitingCallWithoutTranscription`. A private room's code guest:
+`TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime`,
+`TestStartingAWaitingCallWithoutTranscription`,
+`TestOnlyTheOpenerStopsAWaitingCallsTranscription` and
+`TestACallWithNoConfiguredLengthIsOfferedNoTimes`. A private room's code guest:
 `TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock`
 (`private_code_db_test.go`). A booking's alternatives:
 `TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills` (`capacity_booking_db_test.go`).
@@ -397,8 +417,10 @@ Regression tests are in `integrations/calls/capacity_open_db_test.go`, listed in
 
 A host control is made by a host seat in the call now: the key holder who started it,
 anyone who joined with its host link, or a key holder the call was handed to. A call can
-have several hosts, and any of them acts. The controls are `POST /host` with an `action`
-and, for one done to a seat, the `seat`:
+have several hosts, and any of them acts. One control has one more maker: the opener of a
+call that waits for capacity may send `stop_transcription` while it waits, and nobody else
+waiting may (see [Starting without transcription instead](#opening-a-call-holds-capacity)).
+The controls are `POST /host` with an `action` and, for one done to a seat, the `seat`:
 
 | Action | Does |
 |---|---|
@@ -409,7 +431,7 @@ and, for one done to a seat, the `seat`:
 | `lock`, `unlock` | a locked call makes every newcomer wait for a host |
 | `admit` | lets one waiting seat in past the lock |
 | `end` | ends the call for everyone in it |
-| `stop_transcription` | stops a [transcribed call](#transcribed-calls)'s transcription for everyone, for the rest of the call; names no seat; a second stop is no failure, and a call that is not transcribed refuses it `409 conflict` `transcription_not_on` |
+| `stop_transcription` | stops a [transcribed call](#transcribed-calls)'s transcription for everyone, for the rest of the call; names no seat; a second stop is no failure, and a call that is not transcribed refuses it `409 conflict` `transcription_not_on`; also sent by a waiting call's opener, which then stops counting the call's talk load |
 | `invite` | sends one guest invitation through the configured MemQL email transport; takes `email` and `token`, never `seat` |
 | `invitation_link` | recovers a guest invitation for the current host; takes its admitted media `identity`, never `seat`, `email` or `token` |
 | `spotlight` | selects or clears shared layout guidance; takes the revision-bound nested `spotlight` object described below |
@@ -643,14 +665,13 @@ A booking that does not fit answers `409 conflict` with reason `capacity_full` a
 more fields: `resource` (`seats`, `calls` or `talk_load`), `alternatives` (up to three
 `{startsAt, minutes, transcription}`, the next 15-minute steps that fit for up to 14 days,
 within the schedule horizon), and, on an instant start refused `capacity_reserved`,
-`fitsNowMinutes`. When talk load
-is the only short resource and the call is transcribed, the first alternative is the same
-time with `transcription: false`. A refusal that carries a retry wait sends it as
-`retryAfterMs` and `Retry-After`; a booking refusal normally carries none, and a
-capacity answer to a start carries one unless the call is larger than the whole
-installation. Each refusal is
-counted as a `booking_refused` capacity event. Not verified here: the agent (UTCP) route's
-copy of these fields.
+`fitsNowMinutes` (an instant start with no configured length carries no `alternatives`).
+When talk load is the only short resource and the call is transcribed, the first
+alternative is the same time with `transcription: false`. A refusal that carries a retry
+wait sends it as `retryAfterMs` and `Retry-After`; a booking refusal normally carries
+none, and a capacity answer to a start carries one unless the call is larger than the
+whole installation. Each refusal is counted as a `booking_refused` capacity event. Not
+verified here: the agent (UTCP) route's copy of these fields.
 
 **A site whose commerce is on and whose envelope is invalid decides nothing.** When the
 deciding site's commerce envelope does not parse, is stale, is the production destination
@@ -1876,19 +1897,17 @@ reaches it.
   the first seat that frees.
 - A waiting opener's `alternatives` are read after its decision, outside the gates every
   capacity decision holds, so they can be a moment out of date; a booking made from one is
-  judged again. A call with no configuration is offered booking times of its own
-  open-ended length, a day, which a deployable whose bookings are shorter
-  (`maxScheduledMinutes`) refuses, as an opening's refusal already offers them.
-- A host who takes the offer to start a waiting transcribed call without transcription
-  while somebody waits in it leaves the waiting call open on its host-left countdown, with
-  its money set aside, and the new start is refused `key_in_call` until the countdown ends
-  it (up to `hostLeftGrace`, 5 minutes).
+  judged again.
+- Starting a waiting call without transcription keeps it the call it was configured and
+  quoted as: the stop changes nothing of its money, and what was set aside for it stays set
+  aside, as when a host stops transcription in a running call.
 - Only a waiting call's opener, on the seat that opened it, takes the call's turn at the
-  ledger. A host who comes back on another session waits with the guests, and a call whose
-  opener's session is gone is left to its countdown. A waiting opener's poll that cannot
-  read the deployable's limits (its commerce envelope is stale or invalid) is refused with
-  the envelope's reason and its place is not refreshed, so a place outlived by a stale
-  envelope lapses.
+  ledger, and only the opener can stop its transcription while it waits. A host who comes
+  back on another session, or who came by the host link, waits with the guests, and a call
+  whose opener's session is gone is left to its countdown. A waiting opener's poll that
+  cannot read the deployable's limits (its commerce envelope is stale or invalid) is
+  refused with the envelope's reason and its place is not refreshed, so a place outlived by
+  a stale envelope lapses.
 - `retryAfterMs` on a capacity answer assumes every call runs to its limit, so a call that
   ends early lets a waiter in sooner, at that waiter's next poll. A waiting call's size is
   worked out from its deployable's policy as it is when the call is admitted, not when it
@@ -2364,7 +2383,12 @@ sampler disconnected once the gate is released, so the worker loses the media at
 once and a segment in flight is refused and not saved. What was said before the
 stop stays in the transcript. A later join asks for no agreement, a rejoin does not
 restart it, and every seat's session shows `transcript.status: "stopped"` with
-`stoppedAt`.
+`stoppedAt`. The opener of a call that waits for capacity may stop it too, before anybody
+is in: that is how a call waiting for talk load starts without transcription
+([Starting without transcription instead](#opening-a-call-holds-capacity)). Nothing is
+revoked, since no lease runs yet, and the transcript records the call's start at its
+admission, not while it waited, since the close of a transcript whose call never ended is
+measured from that start.
 
 **Missing time is stated.** A grant or a no-track answer from the worker that comes
 more than 20 seconds after its last answer covered the room (the journal's

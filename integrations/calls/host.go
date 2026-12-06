@@ -35,6 +35,17 @@ import (
 // every control (service.go's file note), and the host is asked again, fresh, under the
 // gates before anything is written.
 //
+// ONE EXCEPTION, FOR ONE CONTROL (Ruling 30): the opener of a call that waits for capacity
+// (capacity_open.go) may make stop_transcription while it waits. Its seat is the room's
+// host seat (every instant start seats its opener as its host), waiting to come in, so the
+// rule above would refuse it; but the opener is the one person told the call waits for
+// talk load (its own answer names the resource), and the stop is how it starts the call
+// without transcription (calls.md, "Starting without transcription instead"). Every other
+// control still waits for the call, and so does everybody else for this one: a guest, and a
+// host by the host link who waits in the same call, are refused not_host as before (only the
+// opener's poll asks the ledger, so only its answer names talk load). waitingOpenerSeat says
+// which seat; hostOfFor and stillHost carry the exception (acting.waitingOpener).
+//
 // # The controls
 //
 //   - mute, camera_off and stop_share act on the media server alone: each of the seat's
@@ -69,7 +80,10 @@ import (
 //     of the call, under the room gate: the transcript state becomes stopped, and a lease
 //     holding speech is revoked and its sampler disconnected, so the worker loses the media at
 //     once (transcript_capture.go). A host can stop it, never start it; a second stop is no
-//     failure, and a call that is not transcribed refuses it transcription_not_on.
+//     failure, and a call that is not transcribed refuses it transcription_not_on. Made by a
+//     waiting opener (the exception above) it does the same, and the call holds no lease yet
+//     to revoke: the stopped state is what the opener's next poll reads, so the call is
+//     judged at the ledger without its talk load (capacity_open.go waitingShape).
 //
 // # The roster
 //
@@ -218,7 +232,7 @@ func (s *Service) Host(ctx context.Context, sess callrules.Session, req callrule
 	if callrules.HostActionNamesSeat(action) && target == "" {
 		return fmt.Errorf("%w: the %s control names the seat it is done to", callrules.ErrInvalid, action)
 	}
-	h, err := s.hostOf(ctx, sess)
+	h, err := s.hostOfFor(ctx, sess, action == callrules.HostStopTranscription)
 	if err != nil {
 		return err
 	}
@@ -246,18 +260,35 @@ func (s *Service) Host(ctx context.Context, sess callrules.Session, req callrule
 }
 
 // acting is who makes a host control: the host's deployable, session and seat, and their
-// call, as read before the gates.
+// call, as read before the gates. waitingOpener marks a seat that was its call's opener
+// waiting for capacity when it was read (the file note's one exception), which only
+// hostOfFor for stop_transcription sets.
 type acting struct {
-	site    callrules.SiteRef
-	seat    seatRow
-	room    roomRow
-	session sessionRow
+	site          callrules.SiteRef
+	seat          seatRow
+	room          roomRow
+	session       sessionRow
+	waitingOpener bool
+}
+
+// waitingOpenerSeat reports whether seat is the opener of a call that waits for capacity:
+// the room's host seat (capacity_open.go seats every instant start's opener as its host),
+// still waiting to come in.
+func waitingOpenerSeat(room roomRow, seat seatRow) bool {
+	return room.CapacityWaiting && seat.RoomID == room.ID && seat.ID == room.HostSeatID && seat.Host && seat.Status == seatWaiting
 }
 
 // hostOf resolves the session making a host control: a host seat in an open call, in it
 // now (the file note). An ended call is refused first, so a host of a call that ended
 // hears that it ended.
 func (s *Service) hostOf(ctx context.Context, sess callrules.Session) (acting, error) {
+	return s.hostOfFor(ctx, sess, false)
+}
+
+// hostOfFor is hostOf, and with waitingOpener also the opener of a call that waits for
+// capacity (waitingOpenerSeat), which Host asks for stop_transcription alone (the file
+// note's one exception). Every other check is hostOf's.
+func (s *Service) hostOfFor(ctx context.Context, sess callrules.Session, waitingOpener bool) (acting, error) {
 	site, err := checkSite(sess.Site)
 	if err != nil {
 		return acting{}, fmt.Errorf("%w: %v", callrules.ErrNoSession, err)
@@ -276,17 +307,19 @@ func (s *Service) hostOf(ctx context.Context, sess callrules.Session) (acting, e
 	if !room.open() {
 		return acting{}, callEnded()
 	}
-	if !seat.Host || !seat.occupying() {
+	opener := waitingOpener && waitingOpenerSeat(*room, *seat)
+	if !opener && (!seat.Host || !seat.occupying()) {
 		return acting{}, notHost()
 	}
 	if err := s.delegatedEffectAllowed(ctx, site, seat.KeyID); err != nil {
 		return acting{}, err
 	}
-	return acting{site: site, seat: *seat, room: *room, session: *row}, nil
+	return acting{site: site, seat: *seat, room: *room, session: *row, waitingOpener: opener}, nil
 }
 
 // stillHost asks again, fresh and under the gates, what hostOf asked: the call is open and
-// the actor's seat is still a host seat in it. It answers the room as read.
+// the actor's seat is still a host seat in it, or, for a waiting opener (hostOfFor), still
+// its call's opener waiting to come in or admitted since. It answers the room as read.
 func (s *Service) stillHost(ctx context.Context, h acting) (roomRow, error) {
 	if err := s.delegatedEffectAllowed(ctx, h.site, h.seat.KeyID); err != nil {
 		return roomRow{}, err
@@ -316,6 +349,16 @@ func (s *Service) stillHost(ctx context.Context, h acting) (roomRow, error) {
 	}
 	if familyRoom(*room) && (seat == nil || seat.KeyID != room.KeyID || seat.Kind != string(callrules.KindPerson)) {
 		return roomRow{}, notHost()
+	}
+	// A WAITING OPENER (h.waitingOpener, stop_transcription only: the file note's one
+	// exception) is asked what hostOfFor asked of it -- still its call's opener, still
+	// waiting -- or, when its own poll admitted it between that read and these gates, it is
+	// the room's host seat in the call now, where the control is a host's anyway. Identity
+	// and JoinedAt are not compared: they keep a host in the call from acting for an earlier
+	// admission of its seat, and this seat had not been admitted when the control was made.
+	// Its session was asked above, as every control's is.
+	if h.waitingOpener && seat != nil && (waitingOpenerSeat(*room, *seat) || seat.RoomID == room.ID && seat.ID == room.HostSeatID && seat.Host && seat.occupying()) {
+		return *room, nil
 	}
 	if seat == nil || seat.RoomID != room.ID || !seat.Host || !seat.occupying() || seat.Identity != h.seat.Identity || !seat.JoinedAt.Equal(h.seat.JoinedAt) {
 		return roomRow{}, notHost()

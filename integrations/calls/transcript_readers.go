@@ -79,6 +79,19 @@ func roomTranscription(r roomRow) (callrules.CallConfiguration, bool) {
 	return c, err == nil && c.Transcription
 }
 
+// transcriptOpening is the opening a transcript state records: the call's start
+// (roomRow.callStart), or none while the call waits for capacity, whose start is its
+// admission, still to come. Only a waiting opener's stop writes a state before any
+// admission (transcript_capture.go); the first admission records the opening then
+// (recordTranscriptReader), and a state with none is measured from the room's
+// (transcriptEnd).
+func transcriptOpening(r roomRow) time.Time {
+	if r.CapacityWaiting {
+		return time.Time{}
+	}
+	return r.callStart()
+}
+
 // transcriptAgreementApplies is whether a join into a call needs the transcript agreement:
 // a transcribed call whose transcript is open, or has no state yet (an opening's first
 // admission writes it).
@@ -147,12 +160,14 @@ func (s *Service) transcriptJoinAllowed(ctx context.Context, room roomRow, key s
 // as a reader of its transcript (design section 7), and an agent seat's grant (decision 3).
 // The caller has written the admission and still holds the room's gate, which every
 // admission and every writer of the state holds. It writes the state if there is none
-// (open, opened when the room opened), writes nothing when the key and grant are already
-// recorded, and refuses transcript_reader_limit past the bound. A seat with no Callkey
-// (a legacy link-only seat) reads nothing; a closed transcript takes no reader -- an open
-// room never has one, so that is a guard, not a path. A transcript that is stopped still
-// takes readers: a seat admitted after the stop is in the call, and the notice everyone
-// agreed to gives the transcript to everyone in the call, later joiners included.
+// (open, opened at the call's start), records the call's start on a state a waiting opener
+// stopped before any admission (transcriptOpening), writes nothing when the key, the grant
+// and the opening are already recorded, and refuses transcript_reader_limit past the
+// bound. A seat with no Callkey (a legacy link-only seat) reads nothing; a closed
+// transcript takes no reader -- an open room never has one, so that is a guard, not a
+// path. A transcript that is stopped still takes readers: a seat admitted after the stop
+// is in the call, and the notice everyone agreed to gives the transcript to everyone in
+// the call, later joiners included.
 func (s *Service) recordTranscriptReader(ctx context.Context, room roomRow, seat seatRow, now time.Time) error {
 	if _, transcribed := roomTranscription(room); !transcribed || seat.KeyID == "" {
 		return nil
@@ -162,13 +177,19 @@ func (s *Service) recordTranscriptReader(ctx context.Context, room roomRow, seat
 		return err
 	}
 	if t == nil {
-		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: room.callStart()}
+		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: transcriptOpening(room)}
 	}
 	if t.Status == "closed" {
 		return nil
 	}
+	// A state its waiting opener stopped before the call was admitted recorded no opening
+	// (transcriptOpening); the first admission after it records the call's start.
+	opening := t.OpenedAt.IsZero() && !room.CapacityWaiting
+	if opening {
+		t.OpenedAt = room.callStart()
+	}
 	newKey, newGrant, err := transcriptReaderChange(t, seat.KeyID, grant)
-	if err != nil || !newKey && !newGrant {
+	if err != nil || !newKey && !newGrant && !opening {
 		return err
 	}
 	if newKey {

@@ -231,8 +231,9 @@ type JoinResult struct {
 	// first, for a transcribed call short of talk load alone, the same call now without
 	// transcription; for a private visit, the times the whole visit fits if started then
 	// (integrations/calls capacity_open.go waitAlternatives). Absent on every other answer,
-	// on an opener that waits only for a media seat (the ledger would offer now), and when
-	// they could not be read.
+	// on an opener that waits only for a media seat (the ledger would offer now), on a call
+	// with no configured length (a day or a preview's 180 minutes is no length to book it
+	// at; Ruling 31), and when they could not be read.
 	Alternatives []Alternative
 }
 
@@ -318,7 +319,9 @@ type Refusal struct {
 
 	// Capacity refusals (ReasonCapacityFull, ReasonCapacityReserved) say which
 	// dimension was short, up to three other times the ask would fit, how long
-	// a call could run if opened now, and when to ask again.
+	// a call could run if opened now, and when to ask again. An instant start
+	// with no configured length is offered no other times, only when to ask
+	// again (integrations/calls capacity_open.go, Ruling 31).
 	Resource       string
 	Alternatives   []Alternative
 	FitsNowMinutes int

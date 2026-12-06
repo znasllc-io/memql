@@ -207,12 +207,12 @@ func TestInstantStartThatFitsHolds(t *testing.T) {
 }
 
 // TestInstantStartWaitsWhenNothingFitsNow: with the pool full now, a start opens its room
-// with no hold and its host waits in the line for capacity, told which resource is short,
-// when to ask again and the next times the whole call fits: the pool frees in 59 minutes, so
-// it asks again within half its place's lifetime, which keeps its place, and is offered the
-// first booking times whose holds open after that. Its poll answers the same and counts no
-// second wait; a second opener waits behind it. A call that could not fit even an empty pool
-// is refused, not queued, since no wait would let it in.
+// with no hold and its host waits in the line for capacity, told which resource is short
+// and when to ask again: the pool frees in 59 minutes, so it asks again within half its
+// place's lifetime, which keeps its place. A plain start has no configured length, so it is
+// offered no times (Ruling 31; TestACallWithNoConfiguredLengthIsOfferedNoTimes). Its poll
+// answers the same and counts no second wait; a second opener waits behind it. A call that
+// could not fit even an empty pool is refused, not queued, since no wait would let it in.
 func TestInstantStartWaitsWhenNothingFitsNow(t *testing.T) {
 	cw := newLedgerWorld(t, "capwaits", worldSeats)
 	if cw == nil {
@@ -225,10 +225,7 @@ func TestInstantStartWaitsWhenNothingFitsNow(t *testing.T) {
 	sess, start := cw.plainStart("Host")
 	requireCapacityWait(t, start.Join, "seats", 1)
 	require.Equal(t, 5*time.Minute, start.Join.RetryAfter)
-	// A plain start answers from its opening (service.go Start): the pool frees at now+59,
-	// and a booking's hold opens ten minutes before its start.
-	offered := []time.Time{now.Add(75 * time.Minute), now.Add(90 * time.Minute), now.Add(105 * time.Minute)}
-	require.Equal(t, offered, startsOf(start.Join.Alternatives))
+	require.Empty(t, start.Join.Alternatives, "a call with no configured length was offered times")
 	require.True(t, rowBool(cw.row(roomConcept, start.Call.ID), "capacityWaiting"))
 	require.Nil(t, cw.holdOf(roomHoldID(start.Call.ID)), "a waiting call holds capacity")
 	after := cw.capacityEvents()
@@ -238,7 +235,7 @@ func TestInstantStartWaitsWhenNothingFitsNow(t *testing.T) {
 	require.NoError(t, err)
 	requireCapacityWait(t, polled, "seats", 1)
 	require.Equal(t, 5*time.Minute, polled.RetryAfter)
-	require.Equal(t, offered, startsOf(polled.Alternatives))
+	require.Empty(t, polled.Alternatives)
 	require.Equal(t, after["start_waited:seats"], cw.capacityEvents()["start_waited:seats"], "a poll counted a second wait")
 	require.Nil(t, cw.holdOf(roomHoldID(start.Call.ID)))
 
@@ -999,80 +996,149 @@ func TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime(t *testing.T) 
 	require.Equal(t, "admitted", cw.entryOf(guest.SeatID)["status"], "the guest's place lapsed on its first poll after the admission")
 }
 
-// TestStartingAWaitingCallWithoutTranscription: the cue calls.md gives a host whose
-// transcribed call waits for talk load alone. Talk load is asked last, so seats and calls
-// fit, and the opener's first alternative is the same call now without transcription. The
-// host leaves (POST /calls/leave with no body), quotes the call again without transcription
-// and starts it with the new quote and a new idempotency key. With nobody else waiting, the
-// waiting call ends at once and the money set aside for it is released, so the new call
-// starts. With a guest waiting in it, the leave starts the host-left countdown instead: the
-// waiting call stays open with its money set aside, and the key's new start is refused
-// key_in_call until the countdown ends the call.
-func TestStartingAWaitingCallWithoutTranscription(t *testing.T) {
-	waiting := func(t *testing.T, name string) (*callWorld, accountTestKey, callrules.StartResult, amounts) {
-		t.Helper()
-		cw, k, c := ledgerCommerceFixture(t, name, worldSeats)
-		if cw == nil {
-			return nil, accountTestKey{}, callrules.StartResult{}, amounts{}
-		}
-		c.ValidUntil = cw.clock.Now().Add(4 * time.Hour)
-		commerceVerified(t, cw, k)
-		transcriptProcessing(t, cw, 1)
-		cw.svc.talkLoad = 150
-		cw.fill(cw.clock.Now().Add(-time.Minute), 60, 0, 100)
-		before := accountAmounts(t, cw, *k.result.Session)
-		quote := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 6, DurationMinutes: 30, Insights: true, Transcription: true})
-		start, err := cw.svc.Start(context.Background(), *k.result.Session, callrules.StartBody{QuoteID: quote.Quote.QuoteID, IdempotencyKey: "cap-untranscribed-001", Name: "Host", Confirm: agreed})
-		require.NoError(t, err)
-		requireCapacityWait(t, start.Join, "talk_load", 1)
-		require.NotEmpty(t, start.Join.Alternatives)
-		require.Equal(t, callrules.Alternative{StartsAt: cw.clock.Now(), Minutes: 30}, start.Join.Alternatives[0], "the same call now without transcription is not offered first")
-		require.Greater(t, accountAmounts(t, cw, *k.result.Session).reserved, before.reserved, "a waiting call set no money aside")
-		return cw, k, start, before
+// waitingTranscribedCall starts a transcribed configured call of six people for 30 minutes
+// that waits for talk load alone: the speech worker carries 150, 100 of it is held, and the
+// call needs 106. Talk load is asked last, so its seats and its call fit, and the opener's
+// first alternative is the same call now without transcription. It answers the opener's
+// session, which waits.
+func waitingTranscribedCall(t *testing.T, name string) (*callWorld, accountTestKey, callrules.Session, callrules.StartResult) {
+	t.Helper()
+	cw, k, c := ledgerCommerceFixture(t, name, worldSeats)
+	if cw == nil {
+		return nil, accountTestKey{}, callrules.Session{}, callrules.StartResult{}
 	}
-	leave := func(t *testing.T, cw *callWorld, k accountTestKey) {
-		t.Helper()
-		sess, err := cw.svc.Session(context.Background(), cw.ref, k.result.Session.Token)
-		require.NoError(t, err)
-		require.NoError(t, cw.svc.Leave(context.Background(), sess))
-	}
-	t.Run("nobody else waits", func(t *testing.T) {
-		cw, k, start, before := waiting(t, "capuntranscribed")
-		if cw == nil {
-			return
-		}
-		leave(t, cw, k)
-		room := cw.row(roomConcept, start.Call.ID)
-		require.Equal(t, "ended", room["status"], "the waiting call stayed open once its opener left")
-		require.Equal(t, before.reserved, accountAmounts(t, cw, *k.result.Session).reserved, "the waiting call's money stayed set aside")
-		plain, err := configuredStart(t, cw, k, 6, 30, "cap-untranscribed-002")
-		require.NoError(t, err)
-		require.Equal(t, callrules.OutcomeAdmit, plain.Join.Outcome, "%+v", plain.Join)
-	})
-	t.Run("a guest waits", func(t *testing.T) {
-		cw, k, start, before := waiting(t, "capuntranscribedg")
-		if cw == nil {
-			return
-		}
-		ctx := context.Background()
-		joined, _, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: start.Call.GuestToken, Name: "Guest", Confirm: agreed})
-		require.NoError(t, err)
-		require.Equal(t, callrules.OutcomeQueue, joined.Outcome, "%+v", joined)
-		held := accountAmounts(t, cw, *k.result.Session).reserved
-		leave(t, cw, k)
-		room := cw.row(roomConcept, start.Call.ID)
-		require.NotEqual(t, "ended", room["status"], "the waiting call ended with a guest still waiting in it")
-		require.False(t, rowTime(room, "hostLeftAt").IsZero(), "the opener's leave started no countdown")
-		require.Equal(t, held, accountAmounts(t, cw, *k.result.Session).reserved)
-		refused, err := configuredStart(t, cw, k, 6, 30, "cap-untranscribed-002")
-		requireRefused(t, refused.Join, err, callrules.ErrConflict, callrules.ReasonKeyInCall)
+	c.ValidUntil = cw.clock.Now().Add(4 * time.Hour)
+	commerceVerified(t, cw, k)
+	transcriptProcessing(t, cw, 1)
+	cw.svc.talkLoad = 150
+	cw.fill(cw.clock.Now().Add(-time.Minute), 60, 0, 100)
+	quote := commerceDo(t, cw, k, callrules.AccountRequest{Action: "quote_call", ParticipantLimit: 6, DurationMinutes: 30, Insights: true, Transcription: true})
+	start, err := cw.svc.Start(context.Background(), *k.result.Session, callrules.StartBody{QuoteID: quote.Quote.QuoteID, IdempotencyKey: "cap-untranscribed-001", Name: "Host", Confirm: agreed})
+	require.NoError(t, err)
+	requireCapacityWait(t, start.Join, "talk_load", 1)
+	require.NotEmpty(t, start.Join.Alternatives)
+	require.Equal(t, callrules.Alternative{StartsAt: cw.clock.Now(), Minutes: 30}, start.Join.Alternatives[0], "the same call now without transcription is not offered first")
+	sess, err := cw.svc.Session(context.Background(), cw.ref, k.result.Session.Token)
+	require.NoError(t, err)
+	return cw, k, sess, start
+}
 
-		cw.clock.Advance(callrules.DefaultPolicy().HostLeftGrace + time.Second)
-		cw.reconcile()
-		require.Equal(t, "ended", cw.row(roomConcept, start.Call.ID)["status"], "the countdown did not end the waiting call")
-		require.Equal(t, before.reserved, accountAmounts(t, cw, *k.result.Session).reserved)
-		plain, err := configuredStart(t, cw, k, 6, 30, "cap-untranscribed-003")
+// TestStartingAWaitingCallWithoutTranscription: the cue calls.md gives a host whose
+// transcribed call waits for talk load alone (Ruling 30). A guest waits in the call with
+// its opener. The opener stops the call's transcription while it waits (POST /calls/host
+// stop_transcription): its next poll is judged without the talk load and admits it, the
+// media server having seats, with a hold that carries none, and the guest comes in after
+// it, in the same call. Nothing of the call's money changes: no second amount is set
+// aside and none is released. A join after the stop asks for no transcript agreement, and
+// the transcript records the admission, not the wait, as the call's start.
+func TestStartingAWaitingCallWithoutTranscription(t *testing.T) {
+	cw, k, sess, start := waitingTranscribedCall(t, "capuntranscribed")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	joined, guest, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: start.Call.GuestToken, Name: "Guest", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeQueue, joined.Outcome, "%+v", joined)
+	reserved := accountAmounts(t, cw, *k.result.Session).reserved
+	require.Positive(t, reserved, "the waiting call set no money aside, so an unchanged reserve would prove nothing")
+	rooms := len(cw.rowsOf(roomConcept))
+
+	require.NoError(t, cw.act(sess, callrules.HostStopTranscription, ""), "the waiting opener could not stop its call's transcription")
+	state := mustTranscriptState(t, cw, start.Call.ID)
+	require.NotNil(t, state)
+	require.Equal(t, "stopped", state.Status)
+	require.True(t, state.OpenedAt.IsZero(), "a call that has not started recorded an opening")
+	require.True(t, rowBool(cw.row(roomConcept, start.Call.ID), "capacityWaiting"), "the stop admitted the call")
+	require.Nil(t, cw.holdOf(roomHoldID(start.Call.ID)), "the stop wrote a hold")
+	late, _, err := cw.join(start.Call.GuestToken, "Late")
+	require.NoError(t, err, "a join after the stop was asked to agree to a transcript")
+	require.Equal(t, callrules.OutcomeQueue, late.Outcome, "%+v", late)
+
+	now := cw.clock.Now()
+	in, err := cw.svc.Queue(ctx, sess)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, in.Outcome, "the opener was not admitted without transcription: %+v", in)
+	hold := cw.holdOf(roomHoldID(start.Call.ID))
+	require.NotNil(t, hold, "the admitted call holds nothing")
+	require.Equal(t, callrules.Load{Seats: 6, Calls: 1}, hold.Load, "the admitted call holds the talk load it no longer uses")
+	require.Equal(t, callrules.Interval{Start: now, End: now.Add(30 * time.Minute)}, hold.Window)
+	polled, err := cw.svc.Queue(ctx, guest)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, polled.Outcome, "the guest still waits after its opener came in: %+v", polled)
+	require.Equal(t, start.Call.ID, bare(cw.row(seatConcept, guest.SeatID)["roomId"]), "the guest came in to another call")
+	require.Len(t, cw.rowsOf(roomConcept), rooms, "starting without transcription opened another call")
+	require.Equal(t, "open", cw.row(roomConcept, start.Call.ID)["status"])
+	require.Equal(t, reserved, accountAmounts(t, cw, *k.result.Session).reserved, "the call's money changed")
+	state = mustTranscriptState(t, cw, start.Call.ID)
+	require.Equal(t, "stopped", state.Status)
+	require.True(t, state.OpenedAt.Equal(now), "the transcript's opening is not the admission: %v", state.OpenedAt)
+}
+
+// TestOnlyTheOpenerStopsAWaitingCallsTranscription: while a call waits for capacity, only
+// its opener may stop its transcription (Ruling 30), as only a host in the call may in a
+// running call. A guest waiting in it, and a host who came by the host link and waits with
+// it, are refused not_host, and nothing changes: no transcript state is written and the
+// opener's next poll still waits for talk load.
+func TestOnlyTheOpenerStopsAWaitingCallsTranscription(t *testing.T) {
+	cw, _, sess, start := waitingTranscribedCall(t, "capstopopener")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	_, guest, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{Token: start.Call.GuestToken, Name: "Guest", Confirm: agreed})
+	require.NoError(t, err)
+	joined, cohost, err := cw.svc.Join(ctx, cw.ref, nil, callrules.JoinBody{HostToken: start.Call.HostToken, Name: "Co-host", Confirm: agreed})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeQueue, joined.Outcome, "a host by the host link entered a call whose opener waits: %+v", joined)
+	require.Equal(t, true, cw.row(seatConcept, cohost.SeatID)["host"], "the host link seated no host")
+
+	requireReason(t, cw.act(guest, callrules.HostStopTranscription, ""), callrules.ErrForbidden, callrules.ReasonNotHost)
+	requireReason(t, cw.act(cohost, callrules.HostStopTranscription, ""), callrules.ErrForbidden, callrules.ReasonNotHost)
+	require.Nil(t, mustTranscriptState(t, cw, start.Call.ID), "a refused stop wrote the call's transcript state")
+	polled, err := cw.svc.Queue(ctx, sess)
+	require.NoError(t, err)
+	requireCapacityWait(t, polled, "talk_load", 1)
+	require.Nil(t, cw.holdOf(roomHoldID(start.Call.ID)))
+}
+
+// TestACallWithNoConfiguredLengthIsOfferedNoTimes (Ruling 31): a plain start has no
+// configured length, and the day it holds is past the longest call a deployable lets
+// anybody book (maxScheduledMinutes, 480 minutes by default), so neither its
+// capacity_reserved refusal nor its wait offers other times: each carries RetryAfter alone.
+func TestACallWithNoConfiguredLengthIsOfferedNoTimes(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		cw := newLedgerWorld(t, "capnotimesr", worldSeats)
+		if cw == nil {
+			return
+		}
+		now := cw.clock.Now()
+		cw.fill(now.Add(30*time.Minute), 60, worldSeats, 0)
+		rooms := len(cw.rowsOf(roomConcept))
+		_, err := cw.svc.Start(context.Background(), cw.host(), callrules.StartBody{Name: "Host", Confirm: confirmed})
+		requireReason(t, err, callrules.ErrConflict, callrules.ReasonCapacityReserved)
+		var refusal *callrules.Refusal
+		require.True(t, errors.As(err, &refusal))
+		require.Equal(t, "seats", refusal.Resource)
+		require.Equal(t, 30, refusal.FitsNowMinutes)
+		require.Empty(t, refusal.Alternatives, "a call with no configured length was offered times to book it at")
+		require.Equal(t, 90*time.Minute, refusal.RetryAfter, "the whole day fits once the reserved time ends")
+		require.Len(t, cw.rowsOf(roomConcept), rooms, "a refused start opened a call")
+	})
+	t.Run("waits", func(t *testing.T) {
+		cw := newLedgerWorld(t, "capnotimesw", worldSeats)
+		if cw == nil {
+			return
+		}
+		cw.fill(cw.clock.Now().Add(-time.Minute), 60, worldSeats, 0)
+		sess, start := cw.plainStart("Host")
+		requireCapacityWait(t, start.Join, "seats", 1)
+		require.Empty(t, start.Join.Alternatives, "a call with no configured length was offered times to book it at")
+		require.Equal(t, 5*time.Minute, start.Join.RetryAfter)
+		polled, err := cw.svc.Queue(context.Background(), sess)
 		require.NoError(t, err)
-		require.Equal(t, callrules.OutcomeAdmit, plain.Join.Outcome, "%+v", plain.Join)
+		requireCapacityWait(t, polled, "seats", 1)
+		require.Empty(t, polled.Alternatives, "a poll of a call with no configured length was offered times")
+		require.Equal(t, 5*time.Minute, polled.RetryAfter)
 	})
 }

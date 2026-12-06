@@ -1335,7 +1335,8 @@ type callsJoinReply struct {
 	Resource string `json:"resource,omitempty"`
 	// Alternatives are, on that same answer, up to three next times the opener's whole call
 	// fits, in a capacity refusal's shape (callsAlternativeBody). Absent on every other
-	// answer, on an opener that waits only for a media seat, and when they could not be read.
+	// answer, on an opener that waits only for a media seat, on a call with no configured
+	// length (Ruling 31), and when they could not be read.
 	Alternatives []callsAlternativeBody `json:"alternatives,omitempty"`
 }
 

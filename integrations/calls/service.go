@@ -330,11 +330,9 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 		return callrules.StartResult{}, err
 	}
 	ask := joinAsk{name: name, confirm: confirm, asHost: true, pepper: h.pepper, token: strings.TrimSpace(sess.Token)}
-	var wait capacityWait
 	host, seat, err := s.startGated(ctx, h, policy, placed.server, ask, roomOpening{
 		roomID: placed.roomID, identity: identity, keyID: h.row.KeyID, host: true, class: callrules.ClassNewCall, title: title,
 		guestDigest: callrules.Digest(h.pepper, []byte(links.GuestToken)), hostDigest: callrules.Digest(h.pepper, []byte(links.HostToken)),
-		wait: &wait,
 	})
 	if err != nil || host.Outcome == callrules.OutcomeRefuse {
 		return callrules.StartResult{Join: host}, err
@@ -344,12 +342,10 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 			return callrules.StartResult{}, err
 		}
 	}
-	// An opener that waits for capacity is offered the next times its whole call fits, read
-	// once the gates are released (capacity_open.go waitAlternatives). A configured start
-	// and a private visit answer from their poll (Queue), which adds them the same way.
-	if wait.offer != nil {
-		host.Alternatives = s.waitAlternatives(ctx, &wait)
-	}
+	// A plain start is a call with no configured length, so an opener that waits for capacity
+	// here is offered no times, RetryAfter alone (capacity_open.go, Ruling 31). A configured
+	// start and a private visit answer from their poll (Queue), which adds their alternatives
+	// once the gates are released (waitAlternatives).
 	return callrules.StartResult{Call: links, Join: host}, nil
 }
 
@@ -629,9 +625,6 @@ type roomOpening struct {
 	// privateRoomID is the saved private room a visit is opened from, or "": an opening
 	// that names one is asked the private seat rule before anything else (openRoom).
 	privateRoomID string
-	// wait receives the opener's wait when it waits for capacity (openRoom), so Start adds
-	// its alternatives once the gates are released; nil offers none.
-	wait *capacityWait
 }
 
 // openRoom decides a new call's first seat and writes the call. The caller holds the new
@@ -835,9 +828,6 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 	}
 	switch {
 	case opening.wait != nil && decision.Outcome == callrules.OutcomeQueue:
-		if o.wait != nil {
-			*o.wait = *opening.wait
-		}
 		return opening.wait.answer(), out, seat, nil
 	case decision.Outcome == callrules.OutcomeQueue:
 		return queued(decision.Reason, position, policy), out, seat, nil

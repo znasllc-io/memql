@@ -52,7 +52,8 @@ import (
 //     the full call can be booked (bookingCapacityRefusal, its hold opening ten minutes
 //     early), and RetryAfter. Nothing is opened or held. A private visit cannot be booked
 //     and its length is its saved room's, so it is offered the next times the whole visit
-//     fits if it is started then, and no shorter call.
+//     fits if it is started then, and no shorter call. A call with no configured length is
+//     offered no times, RetryAfter alone (below, Ruling 31).
 //   - A call with nothing free for even ten minutes opens its room with NO hold, marked
 //     capacityWaiting, and its opener waits in the capacity line (queue, reason
 //     "capacity", Resource naming what is short, Alternatives the next times the whole
@@ -103,6 +104,30 @@ import (
 // the offer, never the answer. Nobody else's answer carries one, and neither does an opener
 // the ledger has room for that waits only for a media seat: the ledger would offer now.
 //
+// A CALL WITH NO CONFIGURED LENGTH IS OFFERED NO TIMES (Ruling 31), on its capacity_reserved
+// refusal and on its waiting answer, which carry RetryAfter alone. The length it holds is not
+// one its host chose: an open-ended call holds a day, past the longest call a deployable lets
+// anybody book (maxScheduledMinutes, 480 minutes by default), and a usage preview holds its
+// grant's 180 minutes. Times to book it at would name a call nobody asked for and the
+// booking would refuse. holdOpening and capacityTurn build no offer for it (a room with no
+// UsageConfig is one), and its refusal carries no Alternatives.
+//
+// # Starting without transcription while waiting
+//
+// A transcribed call that waits for talk load alone (Shortfall asks seats, then calls, then
+// talk load, so its seats and its call fit) starts without transcription in place (Ruling
+// 30): its opener makes the host control stop_transcription while it waits (host.go's one
+// exception), which writes the call's transcript state stopped under the room's gate
+// (transcript_capture.go). A waiting call holds nothing to lower, so the ledger reads the
+// state instead: a waiting call's shape has no talk load once its transcript is stopped
+// (waitingShape, in capacityTurn and claimsAhead), and the opener's next poll is judged, and
+// its hold written, without it. It stays the same call: the guests waiting in it stay in
+// line with it, nothing of its money changes, and a later join asks for no transcript
+// agreement. The wait's offer is searched from the same shape, so the offer of the call now
+// without transcription is gone from the next answer. Regression tests:
+// TestStartingAWaitingCallWithoutTranscription and
+// TestOnlyTheOpenerStopsAWaitingCallsTranscription.
+//
 // # When to ask again
 //
 // A waiting opener is told the time until its whole window first fits beside what is held
@@ -139,7 +164,11 @@ import (
 // naming somebody's private room on a full installation is told nothing more and writes,
 // holds and counts nothing. Holds are read with direct SQL (capacity_store.go) and rooms
 // with memql.ContextWithFreshRead. A capacityOn refusal or a ledger read failure fails the
-// decision; it is never read as an empty ledger.
+// decision; it is never read as an empty ledger. A waiting opener's stop of its transcription
+// takes the room's gate alone, as a running call's does: the opener's poll holds that gate
+// too, so it reads the stop or comes before it, and another opener's poll, reading the
+// state outside that gate for its claims (claimsAhead), sees the talk load counted or
+// dropped; a stop only lowers a load, so the race can only count too much.
 //
 // Known limits: the capacity line is per media server, which is the ledger's one pool while
 // an installation runs one; a waiter's shape uses its deployable's policy as it is at the
@@ -147,10 +176,9 @@ import (
 // capacity line but not in the media server's line, so a later arrival on the server can
 // take the seat that frees first; a host who comes back to a waiting call on another
 // session waits with the guests, and the call is left to its countdown if its opener's
-// session is gone; RetryAfter assumes every call runs to its limit; a call with no
-// configuration is offered booking times of its own open-ended length, a day, which a
-// deployable whose bookings are shorter (maxScheduledMinutes) refuses, as an opening's
-// refusal already offers them.
+// session is gone, and only the opener can stop the call's transcription while it waits (a
+// host by the host link waiting with it cannot until the call is admitted); RetryAfter
+// assumes every call runs to its limit.
 //
 // Regression tests (capacity_open_db_test.go): TestUnconfiguredRoomHoldsOpenEnded,
 // TestEndingACallReleasesItsHold, TestStopTranscriptionFreesTalkLoad,
@@ -165,9 +193,10 @@ import (
 // TestAgentWatchOpeningOnAFullInstallationLeavesNoClosedVisitBehind,
 // TestOpenCallLimitIsTheLedgers, TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt,
 // TestAWaitingOpenerIsOfferedTheNextTimesItsWholeCallFits,
-// TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime and
+// TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime,
 // TestStartingAWaitingCallWithoutTranscription (the calls.md cue for a call waiting on talk
-// load alone); codeGuestPassesLock:
+// load alone), TestOnlyTheOpenerStopsAWaitingCallsTranscription and
+// TestACallWithNoConfiguredLengthIsOfferedNoTimes; codeGuestPassesLock:
 // TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock (private_code_db_test.go).
 
 const (
@@ -257,6 +286,29 @@ func shapeOfRoom(room roomRow, policy callrules.Policy) (openingShape, error) {
 	return sh, nil
 }
 
+// waitingShape is a waiting room's shape as the ledger judges it now: shapeOfRoom, with no
+// talk load once its transcript is stopped (Ruling 30). The opener of a waiting call may
+// stop its transcription (host.go's one exception; transcript_capture.go), which writes the
+// stopped state under the room's gate and lowers no hold, since a waiting call holds none;
+// so a waiting call's shape asks the state, as a running call's lowered hold answers for it.
+// A stop is never undone, so a state read stopped stays stopped. Only a configuration that
+// carries talk load is asked, one read per transcribed waiting call. A state that cannot be
+// read fails the shape, as a configuration that cannot be read does.
+func (s *Service) waitingShape(ctx context.Context, room roomRow, policy callrules.Policy) (openingShape, error) {
+	sh, err := shapeOfRoom(room, policy)
+	if err != nil || sh.load.TalkLoad == 0 {
+		return sh, err
+	}
+	t, err := s.store.transcriptState(ctx, room.OwnerUserID, room.AccountID, room.ID)
+	if err != nil {
+		return openingShape{}, err
+	}
+	if t != nil && t.Status == "stopped" {
+		sh.load.TalkLoad = 0
+	}
+	return sh, nil
+}
+
 // capacityLine is the calls on this media server whose openers wait for capacity, in the
 // order they wait: the waiting entries of their opening seats, among the entries the queue
 // split held (serverLoad.queue), in the server's queue order. A call whose opener's place
@@ -303,8 +355,10 @@ func (s *Service) standingHolds(ctx context.Context, roomID, bookingID string, w
 // claimsAhead is what the openers ahead in the line would take if each were admitted at
 // now, in line order: an opener whose whole window fits beside the holds and the claims
 // before it claims that window; one that does not fit claims nothing, so it holds up
-// nobody behind it. Each opener's shape is read under its own deployable's policy. A room
-// whose configuration cannot be read claims nothing: its own turn fails the same way.
+// nobody behind it. Each opener's shape is read under its own deployable's policy, without
+// its talk load once its opener stopped its transcription (waitingShape). A room whose
+// configuration or transcript state cannot be read claims nothing: its own turn fails the
+// same way.
 func (s *Service) claimsAhead(ctx context.Context, load serverLoad, ahead []string, holds []callrules.Hold, capacity callrules.Capacity, now time.Time) ([]callrules.Hold, error) {
 	var claims []callrules.Hold
 	policies := map[string]callrules.Policy{}
@@ -318,7 +372,7 @@ func (s *Service) claimsAhead(ctx context.Context, load serverLoad, ahead []stri
 			}
 			policies[room.SiteID] = policy
 		}
-		sh, err := shapeOfRoom(room, policy)
+		sh, err := s.waitingShape(ctx, room, policy)
 		if err != nil {
 			continue
 		}
@@ -507,9 +561,12 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 		if at, ok := firstWholeFit(beside, start, start.Add(ceiling), sh, capacity); ok {
 			retry = min(retryAfterFit(at, ok, now, ceiling), ceiling)
 		}
-		return openingDecision{wait: &capacityWait{resource: dim, position: len(line) + 1, retryAfter: retry, offer: &waitOffer{
-			roomID: o.roomID, private: o.privateRoomID != "", sh: sh, capacity: capacity, claims: claims, policy: policy, start: start, now: now,
-		}}}, nil
+		// A call with no configured length is offered no times (the file note, Ruling 31).
+		var offer *waitOffer
+		if o.configuration != nil {
+			offer = &waitOffer{roomID: o.roomID, private: o.privateRoomID != "", sh: sh, capacity: capacity, claims: claims, policy: policy, start: start, now: now}
+		}
+		return openingDecision{wait: &capacityWait{resource: dim, position: len(line) + 1, retryAfter: retry, offer: offer}}, nil
 	}
 
 	// A refusal: every hold that can overlap a window starting in the span alternatives
@@ -523,9 +580,11 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 	}
 	wide = append(wide, claims...)
 	at, ok := firstWholeFit(wide, start, start.Add(alternativeSpan), sh, capacity)
-	refusal := &callrules.Refusal{
-		Class: callrules.ErrConflict, Resource: string(dim), RetryAfter: retryAfterFit(at, ok, now, alternativeSpan),
-		Alternatives: openingAlternatives(dim, wide, o.privateRoomID != "", sh, capacity, start, now, policy),
+	refusal := &callrules.Refusal{Class: callrules.ErrConflict, Resource: string(dim), RetryAfter: retryAfterFit(at, ok, now, alternativeSpan)}
+	if o.configuration != nil {
+		// A call with no configured length is offered no times, RetryAfter alone (the file
+		// note, Ruling 31); an agent's watch is a private visit, so it always has one.
+		refusal.Alternatives = openingAlternatives(dim, wide, o.privateRoomID != "", sh, capacity, start, now, policy)
 	}
 	if fitsNow < 10 {
 		// An agent's watch with nothing free now: nobody would wait for it.
@@ -567,7 +626,7 @@ func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room
 	if err != nil {
 		return room, nil, err
 	}
-	sh, err := shapeOfRoom(room, policy)
+	sh, err := s.waitingShape(ctx, room, policy)
 	if err != nil {
 		return room, nil, err
 	}
@@ -587,7 +646,11 @@ func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room
 		return room, nil, err
 	}
 	beside := append(narrow, claims...)
-	offer := &waitOffer{roomID: room.ID, private: room.private(), sh: sh, capacity: capacity, claims: claims, policy: policy, start: start, now: now}
+	// A call with no configured length is offered no times (the file note, Ruling 31).
+	var offer *waitOffer
+	if room.UsageConfig != "" {
+		offer = &waitOffer{roomID: room.ID, private: room.private(), sh: sh, capacity: capacity, claims: claims, policy: policy, start: start, now: now}
+	}
 	if dim, fits := callrules.Shortfall(beside, w, sh.load, capacity); !fits {
 		retry := ceiling
 		if at, ok := firstWholeFit(beside, start, start.Add(ceiling), sh, capacity); ok {
@@ -681,7 +744,8 @@ func openingAlternatives(dim callrules.Dimension, holds []callrules.Hold, privat
 // poll hint, capped at half the place's lifetime, and a client cannot read holds, so this
 // is how a waiting host learns when the call could be booked instead (Callkey's "Schedule
 // for" offer). A wait with no offer is answered with none: an opener the ledger has room
-// for, waiting for a seat on its media server (capacityTurn), would be offered now.
+// for, waiting for a seat on its media server (capacityTurn), would be offered now, and a
+// call with no configured length is offered no times (the file note, Ruling 31).
 //
 // READ OUTSIDE THE GATES, once the decision has released them. The read spans 14 days of
 // holds, and holding commerceGlobalGate across it -- the gate every opening, admission and
