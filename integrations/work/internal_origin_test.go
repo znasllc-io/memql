@@ -256,6 +256,15 @@ func TestNoMethodReturnsAContext(t *testing.T) {
 			if strings.HasPrefix(trimmed, "func ownerActor(") || strings.HasPrefix(trimmed, "func (i *Integration) runOwnerActor(") {
 				continue
 			}
+			// The same borrowed owner, standing in the Work destination a
+			// stored run names. Neither builds a service context or stamps
+			// anything: inWorkDestination changes the destination of the actor
+			// it was handed and nothing else, and ownerActorWhereTheRunIs is
+			// ownerActor moved there (work_destination_trigger_test.go). The
+			// stamp gate above holds for them as for every other line here.
+			if strings.HasPrefix(trimmed, "func inWorkDestination(") || strings.HasPrefix(trimmed, "func (i *Integration) ownerActorWhereTheRunIs(") {
+				continue
+			}
 			if strings.Contains(trimmed, ") context.Context {") || strings.Contains(trimmed, "(context.Context, error)") {
 				t.Errorf("%s:%d returns a context:\n\t%s\nA context this package builds must die inside the call it was built for.",
 					filepath.Base(path), lineNo+1, trimmed)

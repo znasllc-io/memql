@@ -1432,6 +1432,9 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 		return ""
 	}
 	signature := canonicalExpression(plan.Root)
+	if scope := currentWorkScope(ctx); scope != "" {
+		signature = "workScope:" + scope + "\x1f" + signature
+	}
 	if plan.RowAuthzInjected || plan.RowAuthzRelaxedForConnector || e.planReferencesActor(plan.Root) || planIsUnbound(plan) {
 		signature = "actor:" + actorCacheKeyComponent(ctx) + "\x1f" + signature
 	}

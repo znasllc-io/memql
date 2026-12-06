@@ -873,7 +873,7 @@ func (i *Integration) loadRetirementVersions(ctx context.Context, db *bun.DB, co
 			if err = json.Unmarshal(raw, &n); err != nil {
 				break
 			}
-			if !i.admitRow(ctx, n) {
+			if !i.admitSweepRow(ctx, n) {
 				err = fmt.Errorf("retention row admission refused; records preserved")
 				break
 			}

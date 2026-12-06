@@ -67,6 +67,15 @@ const anonymousMaxMessageBytes int64 = 5 << 20
 
 // Options configure the WebSocket bridge.
 type Options struct {
+	// AdmitsWork decides a signed-in upgrade from the Host it arrived at and
+	// the Work destination on its verified bearer ("" for a MemQL OS
+	// session). False refuses the upgrade with 403; an error, which is a
+	// site catalog that could not be read, refuses it with 503. Nil admits
+	// every upgrade. It is a function and not a destination to compare
+	// against because one of its answers is neither "this destination" nor
+	// "any": at a product's own front address every session but an OS one is
+	// admitted (identity.WebsocketAdmitsWork).
+	AdmitsWork            func(ctx context.Context, host, workScope string) (bool, error)
 	Logger                *slog.Logger
 	Endpoint              string
 	DialTimeout           time.Duration
@@ -106,6 +115,7 @@ type Handler struct {
 	writeTimeout          time.Duration
 	pingInterval          time.Duration
 	pingTimeout           time.Duration
+	admitsWork            func(context.Context, string, string) (bool, error)
 	originPatterns        []string
 	// serverMessageBytes is the server's message cap, which a request is measured
 	// against before it is forwarded (see withinServerCap). It is always the real
@@ -133,6 +143,7 @@ func New(opts Options) (*Handler, error) {
 		writeTimeout:          firstDuration(opts.WriteTimeout, defaultWriteTimeout),
 		pingInterval:          firstDuration(opts.PingInterval, defaultPingInterval),
 		pingTimeout:           firstDuration(opts.PingTimeout, defaultPingTimeout),
+		admitsWork:            opts.AdmitsWork,
 		originPatterns:        sanitizeOriginPatterns(opts.OriginPatterns),
 		serverMessageBytes:    grpclimits.MaxMessageBytes,
 	}, nil
@@ -188,7 +199,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		identity = anonymousWebsocketIdentity()
 	}
-	// Allow any authenticated user (role check removed to support frontend client apps)
+	// A signed-in connection to a hosted deployable must carry its destination.
+	// Anonymous public reads keep their public-only actor and cannot reach personal Work.
+	if signedIn && h.admitsWork != nil {
+		claims, _ := auth.ClaimsFromContext(r.Context())
+		tokenScope, _ := claims["work_scope"].(string)
+		admitted, err := h.admitsWork(r.Context(), r.Host, tokenScope)
+		if err != nil {
+			http.Error(w, "Cannot verify the Work destination.", http.StatusServiceUnavailable)
+			return
+		}
+		if !admitted {
+			http.Error(w, "Sign in to this Work destination.", http.StatusForbidden)
+			return
+		}
+	}
 
 	originPatterns := h.originPatterns
 	// Editor workers authenticate through the existing bearer subprotocol.

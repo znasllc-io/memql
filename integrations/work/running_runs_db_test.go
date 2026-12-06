@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
@@ -109,5 +111,60 @@ func TestRunningRunsForOwnerReadsTheProjectionNotTheHistory(t *testing.T) {
 	catchUpWorkHeads(t, db)
 	if rows, err := i.runningRunsForOwner(ownerActor(ctx, owner), owner); err != nil || len(rows) != len(want) {
 		t.Fatalf("after the backfill the read must answer again: %v %v", ids(rows), err)
+	}
+}
+
+// THE LIST REACHES EVERY WORK DESTINATION ONLY UNDER THE KILL SWITCH'S MARK.
+// Work is kept apart by destination (MemQL OS, and each installed deployable),
+// and a run passes the row gate only in the one it is stored in. The cluster's
+// kill switch marks its list so each run is put to the gate in its own stored
+// destination; a list without the mark answers the runs of the destination its
+// reader stands in and no other, as every other read of a run does.
+func TestRunningRunsForOwnerReachEveryDestinationOnlyWhenMarked(t *testing.T) {
+	db, i := sweepDB(t)
+	ctx := context.Background()
+	const owner = "v1:identity:user:kill-switch-everywhere"
+	at := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	insertSweepRow(t, db, "v1:work:run:everywhere-os", runConcept, at, map[string]any{"ownerUserId": owner, "status": runStatusRunning})
+	insertSweepRow(t, db, "v1:work:run:everywhere-studio", runConcept, at.Add(time.Second),
+		map[string]any{"ownerUserId": owner, "status": runStatusRunning, "workScope": studio})
+	catchUpWorkHeads(t, db)
+
+	// The engine's rule for a run, as far as destinations go.
+	i.admitRow = func(ctx context.Context, n memorynodes.MemoryNode) bool {
+		var stored struct {
+			Scope string `json:"workScope"`
+		}
+		if err := json.Unmarshal(n.Payload, &stored); err != nil {
+			return false
+		}
+		ac, ok := auth.AccessFromContext(ctx)
+		return ok && ac != nil && ac.WorkScope == stored.Scope
+	}
+	kept := func(reader context.Context) map[string]string {
+		t.Helper()
+		rows, err := i.runningRunsForOwner(reader, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, row := range rows {
+			out[rowString(row, "id")] = rowString(row, "workScope")
+		}
+		return out
+	}
+	as := ownerActor(ctx, owner)
+
+	if got := kept(as); len(got) != 1 || got["v1:work:run:everywhere-os"] != "" {
+		t.Fatalf("from MemQL OS the list answered %v, want the MemQL OS run alone", got)
+	}
+	if got := kept(inWorkDestination(as, studio)); len(got) != 1 || got["v1:work:run:everywhere-studio"] != studio {
+		t.Fatalf("from the deployable the list answered %v, want its own run alone", got)
+	}
+	// Marked: both, each carrying where it is kept, which is what the kill
+	// switch then acts in.
+	got := kept(inEveryDestination(as))
+	if len(got) != 2 || got["v1:work:run:everywhere-os"] != "" || got["v1:work:run:everywhere-studio"] != studio {
+		t.Fatalf("the kill switch's list answered %v, want the person's running runs in every destination, each with its own", got)
 	}
 }

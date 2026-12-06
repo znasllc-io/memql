@@ -683,7 +683,7 @@ func (dr *runDriver) openWork(ctx context.Context, plan pipelines.Plan) (*verdic
 	// which a resume opens (no step rows: Begin again, the same ids), and
 	// never work that nothing names -- a pipeline's work run is its runner's
 	// own, and no sweep would ever close it.
-	goalID, runID, err := workjournal.IDs(work)
+	goalID, runID, err := workjournal.IDsFor(ctx, work)
 	if err != nil {
 		dr.abort("naming the run's work", err)
 		return nil, false

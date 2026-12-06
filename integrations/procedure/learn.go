@@ -81,8 +81,30 @@ type minedCorpus struct {
 // Structure runs beside Mine rather than after it: the tree is what tells a
 // later reader that a pattern was a retry rather than a run of seven steps,
 // and it is recorded on the result instead of being folded into the pattern.
+//
+// THE CORPUS IS MEMQL OS WORK, for every caller. Work is kept apart by
+// destination (MemQL OS, and each installed deployable), and what this
+// pipeline writes is not Work: a learned procedure is a construct in the
+// person's catalog, it carries no destination, and compile's exact tier serves
+// it to a goal with the same signature wherever that goal is. Its constants
+// are read off the recordings it is lifted from, so a procedure lifted from a
+// deployable's recordings would carry what they repeat into MemQL OS and into
+// every other deployable. A caller acting in a deployable is therefore
+// answered that nothing is learned there, before a recording is read. It is an
+// answer and not a refusal, like every other reason nothing was accepted.
+// The two completion triggers drop a deployable's run in their filters
+// (dsl/procedure/automations.memql), and the scheduled sweep carries no
+// destination, so this line is reached by a person calling from a deployable's
+// session. Giving a deployable procedures of its own needs a destination on
+// the construct and on compile's lookup, which is not built.
+// Tests: learn_destination_test.go.
 func (i *Integration) runPipeline(ctx context.Context, k corpusKey) (LearnResult, *minedCorpus, error) {
 	out := LearnResult{OwnerUserId: k.OwnerUserId, GoalSignature: k.GoalSignature, Level: k.Level}
+
+	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil && ac.WorkScope != "" {
+		out.Reason = "a procedure is learned from MemQL OS work only; nothing is learned from a deployable's work"
+		return out, nil, nil
+	}
 
 	recs, err := i.loadCorpus(ctx, k)
 	if err != nil {

@@ -48,6 +48,10 @@ func (e *MemQLEngine) latestLibraryScan(ctx context.Context, expr ExpressionNode
 		q := e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).
 			Where("mn.concept = ? AND (mn.payload->>'ownerUserId') = ?", concept, owner).
 			Where("EXISTS (SELECT 1 WHERE ("+filter.sql+") OFFSET 0)", filter.args...)
+		// A deployable's session does not read the Library's records of
+		// Work. Inside the page, for the reason every other filter is: the
+		// limit must follow the rejection. MemQL OS gains no condition.
+		q = workRecordScan(ctx, q, concept)
 		newer := e.database().NewSelect().TableExpr(`"MemoryNodes" AS later`).ColumnExpr("1").
 			Where(`later.concept = ? AND later.id = mn.id AND later."createdAt" > mn."createdAt"`, concept)
 		if timestamp != nil {

@@ -19,7 +19,7 @@ import (
 // renamed here without its words there would print a bare code. The refusal
 // is wrapped exactly as AppInference.Call returns it.
 func TestEveryAppGateRefusalHasWordsOnTheDecisionRow(t *testing.T) {
-	for _, code := range []string{AppGateNoOwner, AppGateKillSwitchEngaged, AppGateKillSwitchUnreadable, AppGateNotNamedByOwner} {
+	for _, code := range []string{AppGateNoOwner, AppGateDeployableWork, AppGateKillSwitchEngaged, AppGateKillSwitchUnreadable, AppGateNotNamedByOwner} {
 		refusal := &appGateRefusal{code: code, message: "a message naming alice@example.com"}
 		line := router.FailureReason(fmt.Errorf("%w: %w", memqlengine.ErrAppUnavailable, refusal))
 		if !strings.HasPrefix(line, "failed when called: "+code+": ") {

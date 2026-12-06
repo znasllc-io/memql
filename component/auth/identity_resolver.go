@@ -101,6 +101,7 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 		signIn:            signInMark{subject: userId, role: stored},
 		UserId:            userId,
 		RoleTestSessionID: roleTestSessionID(claims),
+		WorkScope:         stringClaim(claims, "work_scope"),
 		PrimaryEmail:      stringField(userRow, "primaryEmail"),
 		// Off the SAME row, on the read that has already happened. See the
 		// note on AccessContext.DisplayName for why it is not an
@@ -152,6 +153,7 @@ func FallbackFromClaims(claims map[string]any) *AccessContext {
 		badgeCredential:   stringClaim(claims, "class") == ForwardedClassBadge,
 		UserId:            subject,
 		RoleTestSessionID: roleTestSessionID(claims),
+		WorkScope:         stringClaim(claims, "work_scope"),
 		PrimaryEmail:      email,
 		// Best-effort, from the OIDC-style name claims the identity issuer
 		// stamps (component/identity/jwt.go). This path runs when there is no

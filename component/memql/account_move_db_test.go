@@ -207,6 +207,37 @@ func TestAccountMoveMovesRoots(t *testing.T) {
 	require.EqualValues(t, 2, pendingFor(t, db, f.b), "one change record per root")
 }
 
+// A MOVE CHANGES WHOSE A ROW IS, NEVER WHERE ITS WORK IS KEPT. Work is kept
+// apart by destination (MemQL OS, and each installed deployable); the account
+// is a different question, answered by a different field. The move writes the
+// account in place and is done from MemQL OS only (integrations/accounts), for
+// rows in every destination: a deployable's goal changes account like any
+// other and keeps its stamp, so it is still found from that deployable and
+// from nowhere else.
+func TestAccountMoveChangesTheAccountAndLeavesTheWorkDestination(t *testing.T) {
+	engine, db := recordingEngine(t)
+	ctx := moveAsTheCluster()
+	f := newMoveFixture(t, db, t.Name())
+	inOS := f.goal(t, db, "os", f.a)
+	inCanvas := f.row(t, db, "v1:work:goal", "canvas", map[string]any{
+		"ownerUserId": f.owner, "title": "canvas", "accountId": f.a, "workScope": "site:canvas:production",
+	})
+
+	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{
+		Rows: []AccountRowRef{{Concept: "v1:work:goal", ID: inOS}, {Concept: "v1:work:goal", ID: inCanvas}},
+		To:   f.b, By: f.owner,
+	})
+	require.NoError(t, err)
+	require.Equal(t, []MoveLine{{Concept: "v1:work:goal", Rows: 2}}, res.Moved)
+
+	moved := newestPayload(t, db, inCanvas)
+	require.Equal(t, f.b, moved["accountId"])
+	require.Equal(t, "site:canvas:production", moved["workScope"], "the move must leave the row where its work is kept")
+	plain := newestPayload(t, db, inOS)
+	require.Equal(t, f.b, plain["accountId"])
+	require.NotContains(t, plain, "workScope", "a MemQL OS row gains no stamp by moving")
+}
+
 func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 	engine, db := recordingEngine(t)
 	ctx := moveAsTheCluster()

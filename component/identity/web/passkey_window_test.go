@@ -15,8 +15,8 @@ import (
 //
 // The page exists to run a passkey request on identity's OWN origin, so what
 // is pinned is that it stays there (every other identity page goes to OS),
-// that it trusts exactly the installed first-party client origins to hand it a request, and
-// that it carries the strict policy and no cached copy.
+// that it answers MemQL OS and nobody else, and that it carries the strict
+// policy and no cached copy.
 
 func passkeyWindowServer() *Server {
 	return &Server{
@@ -45,8 +45,8 @@ func TestThePasskeyWindowRendersOnIdentitysOwnOrigin(t *testing.T) {
 		t.Errorf("Content-Type = %q", ct)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com https://canvas.lab.example.com"`) {
-		t.Errorf("the window must trust exactly the installed first-party client origins:\n%s", body)
+	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com"`) {
+		t.Errorf("the window must answer MemQL OS and nobody else:\n%s", body)
 	}
 	if !strings.Contains(body, "/static/passkey-window.js") {
 		t.Errorf("the window lost its script:\n%s", body)
@@ -59,6 +59,44 @@ func TestThePasskeyWindowRendersOnIdentitysOwnOrigin(t *testing.T) {
 		if !strings.Contains(policy, directive) {
 			t.Errorf("the window's policy lost %q:\n  %s", directive, policy)
 		}
+	}
+}
+
+// The window hands whoever opened it a passkey assertion made ON IDENTITY'S
+// ORIGIN, for whatever request the opener prepared. A sign-in trusts such an
+// assertion to name any client (component/identity/http, a passkey sign-in
+// hands its code to the page that asked), because only identity's own pages
+// and MemQL OS, which renders them, can come to hold one.
+//
+// A product's front page is an installed passkey client: it may prompt on its
+// own page, and what it gets there says so. It is not one of identity's
+// pages. Answering it here would give it an assertion that reads as
+// identity's own, for a sign-in it began as MemQL OS.
+func TestThePasskeyWindowDoesNotAnswerAProductsPage(t *testing.T) {
+	s := passkeyWindowServer()
+	if clients := s.Cfg.PasskeyClientOrigins(); len(clients) != 2 || clients[1] != "https://canvas.lab.example.com" {
+		t.Fatalf("the fixture's product page is no longer a passkey client (%v): this test would pass for nothing", clients)
+	}
+	body := getPath(s, PasskeyWindowPath).Body.String()
+	if strings.Contains(body, "canvas.lab.example.com") {
+		t.Fatalf("the window answers a product's page:\n%s", body)
+	}
+	if !strings.Contains(body, `data-opener-origins="https://os.lab.example.com"`) {
+		t.Fatalf("the window no longer answers MemQL OS:\n%s", body)
+	}
+
+	// An installation that cannot name its shell answers nobody. The script
+	// stops when the list is empty; a list of every passkey client would be
+	// the product's page alone here.
+	s.Cfg.BaseURL = "https://login.lab.example.com"
+	if body := getPath(s, PasskeyWindowPath).Body.String(); !strings.Contains(body, `data-opener-origins=""`) {
+		t.Fatalf("with no shell to name, the window must answer nobody:\n%s", body)
+	}
+	// Nobody is an empty list, not a list holding one empty origin. The two
+	// render alike, and the second would match a request that names no origin
+	// the day anything compares against it.
+	if openers := s.passkeyWindowOpeners(nil); len(openers) != 0 {
+		t.Fatalf("with no shell to name, the list of openers must be empty: %q", openers)
 	}
 }
 
@@ -79,7 +117,7 @@ func TestThePasskeyWindowIgnoresItsQuery(t *testing.T) {
 	if strings.Contains(asked, "evil.example") || strings.Contains(asked, "Bearer") {
 		t.Errorf("the window echoed its query into the page:\n%s", asked)
 	}
-	if len(plain) == 0 || !strings.Contains(asked, `data-opener-origins="https://os.lab.example.com https://canvas.lab.example.com"`) {
+	if len(plain) == 0 || !strings.Contains(asked, `data-opener-origins="https://os.lab.example.com"`) {
 		t.Errorf("a query changed who the window trusts:\n%s", asked)
 	}
 }

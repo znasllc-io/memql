@@ -48,11 +48,14 @@ type fakeEngine struct {
 	callerSeen    memql.ToolCaller
 	actorUserSeen string // auth.AccessContext.UserId observed during ExecuteToolByName
 	actorRoleSeen string // auth.AccessContext.Role observed during ExecuteToolByName
-	query         string
-	authoredOwner string
-	authoredReg   *memql.AuthoredRuntimeRegistry
-	promoted      *memql.AuthoredConstruct
-	durableOwner  string // owner threaded into PromoteConstructDurable (memql#1557)
+	// actorWorkScopeSeen is the Work destination that actor acts in: "" is
+	// MemQL OS. The engine selects and stamps Work rows by it.
+	actorWorkScopeSeen string
+	query              string
+	authoredOwner      string
+	authoredReg        *memql.AuthoredRuntimeRegistry
+	promoted           *memql.AuthoredConstruct
+	durableOwner       string // owner threaded into PromoteConstructDurable (memql#1557)
 	// staged / stagedOwner are the STAGED tier's counterparts (memql#3928), kept
 	// SEPARATE from promoted / durableOwner rather than reusing them. The whole
 	// difference between the two tools is which registry a construct lands in,
@@ -93,6 +96,7 @@ func (e *fakeEngine) ExecuteToolByName(ctx context.Context, name string, args ma
 	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
 		e.actorUserSeen = ac.UserId
 		e.actorRoleSeen = string(ac.Role)
+		e.actorWorkScopeSeen = ac.WorkScope
 	}
 	tool, err := e.reg.Get(name)
 	if err != nil {

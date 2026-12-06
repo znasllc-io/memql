@@ -793,6 +793,14 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		return nil, meta, err
 	}
 
+	// A STORED JOB IS SET UP FROM MEMQL OS (work_stored_jobs.go). Here, with
+	// the checks above and for their reasons: the answer is a property of the
+	// concept and of where the caller acts, so it covers the named mutations
+	// and a raw write alike, and a refused write reads nothing.
+	if err := guardStoredJobWrite(ctx, conceptMeta.Name); err != nil {
+		return nil, meta, err
+	}
+
 	// RETIRED CONCEPT: registered, readable, CLOSED TO NEW WRITES (memql#3756).
 	// A promoted concept demoted while rows already existed under it keeps its
 	// registry entry precisely so those rows stay readable -- which means the
@@ -1010,6 +1018,45 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		meta.priorExisted = existed
+		// A WORK ROW'S DESTINATION IS DECIDED HERE, AND NO WRITER WAITS FOR ANOTHER
+		// BECAUSE OF IT. A stored row's destination never changes: this refuses a
+		// write from anywhere else before anything is written, on the version just
+		// read. So an update needs no version fence for the destination's sake, and
+		// Work rows are not in the fence above (a goal is, as it was before
+		// destinations). Fencing them made every write of a run, step, model call
+		// and observation a locked transaction with two more reads, and made a
+		// run's heartbeat and a person's cancel fail each other with an error no
+		// writer of a run handles.
+		//
+		// NOT FENCED, KNOWINGLY: two destinations creating one caller-chosen id in
+		// the same instant. Both read "absent", both insert, and the later version
+		// decides whose the id is, exactly as two owners racing to create one id
+		// are not fenced on any owned concept. Nothing is disclosed (each version
+		// carries only its own writer's payload, and a read asks the newest
+		// version's destination), the id is afterwards writable from one
+		// destination only, and reaching it needs one id chosen in two destinations
+		// at once: the engine's derived ids hash the destination, and an insert
+		// with no id is addressed by its content, which includes this stamp.
+		// Closing it needs every writer of the row to take a lock, MemQL OS's
+		// included, on every create. harness-decisions.md, "Work history across
+		// installed deployables", has the measurements and the alternative.
+		// Tests: work_scope_write_fence_db_test.go.
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, priorPayload, existed); err != nil {
+			return nil, meta, err
+		}
+		// THE LIBRARY'S RECORD OF WORK IS MEMQL OS'S FOR EVERY WRITER (work_scope.go).
+		// The row-authz guard below refuses a deployable's session this write, and
+		// internal origin skips that guard, which is how the engine's own code
+		// writes on a caller's behalf. Such a write could otherwise change the
+		// record, or point it at something that is not Work, after which the
+		// deployable's session reads the title it was kept from. Asked here, on the
+		// stored row and before the merge, for the guard's reasons; a session with
+		// no destination is asked nothing.
+		if existed && conceptMeta.Name == conceptLibraryArtifact && currentWorkScope(ctx) != "" {
+			if err := e.WorkDestinationWriteRefusal(ctx, conceptMeta.Name, priorPayload); err != nil {
+				return nil, meta, err
+			}
+		}
 
 		// ROW-AUTHZ ON THE WRITE PATH (memql#3174). When the target
 		// concept declares a tier, the caller must satisfy it against
@@ -1176,6 +1223,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			payload = priorPayload
 		}
 	}
+	if id == "" {
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, nil, false); err != nil {
+			return nil, meta, err
+		}
+	}
 	if requirePrior && !meta.priorExisted {
 		if id == "" {
 			return nil, meta, fmt.Errorf("update() requires an explicit id; use insert() to create new rows")
@@ -1203,6 +1255,22 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	beforeWriteIncomingStatus := payload["status"]
 	if err := e.applyBeforeWrite(ctx, conceptName, id, meta.priorExisted, payload); err != nil {
 		return nil, meta, err
+	}
+	// Evaluate the final write too: hooks can change fields after admission.
+	if workScopedConcept(conceptMeta.Name) {
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, organizationPrior, meta.priorExisted); err != nil {
+			return nil, meta, err
+		}
+		if err := e.validateWorkParents(ctx, conceptMeta.Name, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
+	}
+	// The Library keeps no record of a deployable's Work (work_scope.go).
+	// After the hooks, for the reason the stamp is checked again above.
+	if conceptMeta.Name == conceptLibraryArtifact {
+		if err := e.validateWorkRecord(ctx, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
 	}
 	if conceptMeta.Name == conceptPlatformPackage {
 		if err := e.validatePackageLifecycleWrite(ctx, organizationPrior, payload); err != nil {

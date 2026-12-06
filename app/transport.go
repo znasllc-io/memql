@@ -196,6 +196,12 @@ func (a *App) transportBase() {
 		a.fatal("failed to load memql websocket env options", "error", err)
 	}
 	wsOptions := memqlws.Options{
+		// The engine is read when a connection arrives, not when the bridge is
+		// built, and WorkSites answers a nil one with no catalog: the upgrade
+		// to a deployable's address is then refused, never admitted as OS.
+		AdmitsWork: func(ctx context.Context, host, workScope string) (bool, error) {
+			return identity.WebsocketAdmitsWork(ctx, WorkSites(a.engine), host, os.Getenv("MEMQL_DOMAIN"), workScope)
+		},
 		Logger:   a.Logger,
 		Endpoint: a.grpcServer.Address(),
 	}

@@ -144,6 +144,18 @@ func (a *Activator) Activate(ctx context.Context, owner, ruleID string) (Result,
 		return Result{}, fmt.Errorf("emailrules: arming an event-email rule is owner or developer only -- it authors an automation that sends mail on this cluster's behalf")
 	}
 
+	// A RULE IS MANAGED FROM MEMQL OS (component/memql work_stored_jobs.go).
+	// Armed, it fires as its author on a context that names no Work
+	// destination, so a call acting in a deployable arms none. The engine
+	// refuses the activation itself; asked here, before the first read, because
+	// everything between here and that call writes: a refusal that arrived
+	// there would leave a version of the bundle nobody can arm and a rule row
+	// reading failed. After who is asking, so a caller who may not author is
+	// told that, not where to go.
+	if err := memql.StoredJobRefusal(ctx); err != nil {
+		return Result{}, err
+	}
+
 	rule, found, err := a.store.RuleByID(ctx, ruleID)
 	if err != nil {
 		return Result{}, err
@@ -245,6 +257,12 @@ func (a *Activator) Activate(ctx context.Context, owner, ruleID string) (Result,
 func (a *Activator) Retire(ctx context.Context, owner, ruleID string) (Result, error) {
 	if a.deps == nil {
 		return Result{}, fmt.Errorf("emailrules: the authored runtime is not wired on this node, so a rule cannot be retired here")
+	}
+	// Turning a rule off is managing it, and a rule is managed from MemQL OS
+	// (see Activate). Before the first read: the engine would refuse the
+	// retirement, and the row would then be recorded as a turn-off that failed.
+	if err := memql.StoredJobRefusal(ctx); err != nil {
+		return Result{}, err
 	}
 	rule, found, err := a.store.RuleByID(ctx, ruleID)
 	if err != nil {

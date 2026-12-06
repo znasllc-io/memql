@@ -28,6 +28,7 @@ use identity.concepts.{ user }
 @rowAuthz(owner="ownerUserId")
 @belongsTo(account)
 concept calendarEvent {
+  workScope string @serverSet @description("Product environment authenticated at admission. Absent on legacy OS records.")
   ownerUserId  string! @description("v1:identity:user.id who owns this event. Stamped from actor.userId at create time. Every read self-scopes on this field; it is the load-bearing per-row authz guard.")
   title        string! @description("Human-readable event title, e.g. 'Karate class' or 'Dentist'. Shown as the primary line on the event card and in agent-facing listings.")
   startsAt     datetime! @description("Event start instant (RFC3339). For allDay events this is midnight at the start of the day in the user's timezone. upcomingEvents + eventsByDay range over this field.")
@@ -94,6 +95,7 @@ concept booking {
 @rowAuthz(owner="ownerUserId", clusterOwner, account="accountId")
 @belongsTo(account, stated)
 concept accountCalendarEvent {
+  workScope string @serverSet @description("Product environment authenticated at admission. Absent on legacy OS records.")
   accountId   string! @description("Client account that shares this event.")
   ownerUserId string! @description("Person who created the event in this account.")
   title       string!

@@ -76,6 +76,17 @@ const (
 
 // meshIdentityFields are what a reader needs to find the row and to judge the
 // event, so they always travel. `payload` is the nested copy, thinned in place.
+//
+// `workScope` is the row's Work destination (MemQL OS when absent, else one
+// installed deployable), and it is here because its ABSENCE is an answer. The
+// far node's row gate decides from the event which streams hear of the row
+// (component/grpc handleBusEvent, before the id-only notice a thinned copy
+// becomes). Every other field that gate reads denies when it is missing; a
+// missing destination reads as MemQL OS, so a deployable's row that lost it
+// would be announced by id to its owner's MemQL OS views and withheld from the
+// deployable's own. Fields leave largest first, so this is a row of thousands
+// of tiny fields and nothing seen in production; the stamp is a few dozen
+// bytes. Test: TestAThinnedRowEventKeepsItsWorkDestination.
 var meshIdentityFields = map[string]struct{}{
 	"id":        {},
 	"nodeId":    {},
@@ -86,6 +97,7 @@ var meshIdentityFields = map[string]struct{}{
 	"eventKind": {},
 	"actor":     {},
 	"payload":   {},
+	"workScope": {},
 }
 
 // thinOversizedRowEvent removes a row event's largest fields, flat and under

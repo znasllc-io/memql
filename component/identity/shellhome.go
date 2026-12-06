@@ -89,11 +89,29 @@ func DefaultPostLoginLanding(clusterDomain, identityBaseURL string) string {
 	return "/me"
 }
 
+// ShellOrigin is the origin of MemQL OS on this installation, or "" when the
+// identity base URL does not say where that is.
+//
+// MemQL OS is a passkey client like any other in PasskeyClientOrigins, and it
+// is ALSO the page that renders identity's own screens, the sign-in screen for
+// every client among them (web.nativeUI sends a browser there). That second
+// fact is what the two callers of this ask about, and no other passkey client
+// has it: a sign-in asserted there may name any client
+// (webauthn.Ceremony.IssuersOwnPage), and identity's passkey window answers it
+// (web.passkeyWindowOpeners).
+func (c Config) ShellOrigin() string {
+	return strings.TrimSuffix(ShellHomeURL("", c.BaseURL), "/")
+}
+
 // PasskeyClientOrigins lists the installed browser clients that can request a
 // passkey for the identity RP. Neither an OAuth registration nor a request
 // header can add an origin to this list.
+//
+// BEING ON THIS LIST IS PERMISSION TO PROMPT ON ONE'S OWN PAGE, and nothing
+// more. It does not make a page one of identity's: see ShellOrigin for the one
+// client that is.
 func (c Config) PasskeyClientOrigins() []string {
-	osOrigin := strings.TrimSuffix(ShellHomeURL("", c.BaseURL), "/")
+	osOrigin := c.ShellOrigin()
 	if osOrigin == "" {
 		return nil
 	}

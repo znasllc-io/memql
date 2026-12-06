@@ -602,9 +602,16 @@ own on the package's Source stop.
 A transfer finishes, and it reports each row it found as moved or as left
 where it was, never as moved because a write was attempted. The answer's
 `skipped` list, and the audit entry beside `rowCount` (`skipped`,
-`skippedCount`, `keptCount`, `unplacedCount` and the `skippedReason`
-sentence), give one of three reasons for each row left:
+`skippedCount`, `keptCount`, `unplacedCount`, `destinationCount` and the
+`skippedReason` sentence), give one of four reasons for each row left:
 
+- `work_destination`: the row is Work kept in an installed deployable. Work is
+  kept apart by destination (MemQL OS, and each installed deployable), and a
+  stored Work row is changed only from its own destination, by any writer. The
+  transfer asks the engine before it writes (`WorkDestinationWriteRefusal`)
+  and writes nothing, so a leaver's Work in a deployable stays theirs. No
+  caller is exempt, the operator credential included. Whether an heir should
+  find that Work in the deployable is not decided.
 - `client_account`: the row is recorded under a client account that has not
   admitted the person running the transfer, or admitted them as a Viewer. The
   client boundary refuses them a write onto it, so the transfer asks the
@@ -622,6 +629,10 @@ sentence), give one of three reasons for each row left:
   primary account's included: the engine keeps the owner of a site, a package
   or a campaign on every write, so a transfer moves none of them, and how
   their ownership should move is not decided.
+
+A transfer is run from MemQL OS. A session for a deployable is refused before
+anything is read: it changes Work in that deployable alone, so a transfer run
+there would leave most of what the person owns.
 
 Any other failure stops the transfer where it stands, the outcome it always
 had, and an organization's row recorded under no account is one: its write is

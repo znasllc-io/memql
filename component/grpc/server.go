@@ -1854,6 +1854,10 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	}
 
 	claims, _ := auth.ClaimsFromContext(s.stream.Context())
+	oldScope, _ := claims["work_scope"].(string)
+	if vc.WorkScope != oldScope {
+		return reply(false, "work_scope_reconnect_required", "Open a new connection for this Work destination.")
+	}
 	if vc.Class == auth.RoleTestClass || claims["class"] == auth.RoleTestClass {
 		return reply(false, "role_test_reconnect_required", "Role tests use a separate connection; start a new test session.")
 	}

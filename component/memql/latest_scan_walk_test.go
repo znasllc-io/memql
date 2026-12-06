@@ -11,6 +11,7 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
+	"github.com/znasllc-io/memql/component/auth"
 )
 
 // latestScanWalkSQL renders the walk latestScanWalk builds for expr, or "" for
@@ -74,11 +75,45 @@ func TestLatestScanWalkTakesOnlyReadsItsTermDecides(t *testing.T) {
 				return
 			}
 			require.Contains(t, walk, `(w.payload->>'ownerUserId') = 'v1:identity:user:owner'`)
-			require.Contains(t, walk, `AND NOT EXISTS (SELECT 1 FROM "MemoryNodes" AS later`, "a version is kept only when no newer one exists")
-			require.Contains(t, walk, `LIMIT 1 OFFSET 0)`, "the probe stays a subplan, so chunks are excluded at run time")
+			require.Contains(t, walk, `AND CASE WHEN NOT EXISTS (SELECT 1 FROM "MemoryNodes" AS later`,
+				"a version is kept only when no newer one exists, and that is asked before anything reads its payload")
+			require.Contains(t, walk, `LIMIT 1 OFFSET 0) THEN COALESCE(w.payload->>'workScope','') = '' ELSE false END`,
+				"the probe stays a subplan, so chunks are excluded at run time; a run is Work, and these sessions are MemQL OS's")
 			require.Contains(t, walk, `ORDER BY w."createdAt" DESC, w.id ASC`+"\nLIMIT 50", "the page's limit rides inside the walk, or the planner sorts the range")
 		})
 	}
+
+	// Work is kept apart by destination, and the walk cuts the page, so the
+	// walk decides the destination: on a version it keeps, never on one it
+	// passes (latest_scan_walk.go says what each cost).
+	t.Run("a session for a deployable walks to that destination's runs", func(t *testing.T) {
+		access, ok := auth.AccessFromContext(writer)
+		require.True(t, ok)
+		scoped := *access
+		scoped.WorkScope = "site:canvas:production"
+		walk := latestScanWalkSQL(t, auth.ContextWithAccessAsGiven(writer, &scoped), feed, nil, nil)
+		require.Contains(t, walk, `LIMIT 1 OFFSET 0) THEN COALESCE(w.payload->>'workScope','') = 'site:canvas:production' ELSE false END`)
+		require.Equal(t, 1, strings.Count(walk, "workScope"), "the destination is asked once, in the branch a kept version takes")
+	})
+	t.Run("a kind that is not Work is asked no destination", func(t *testing.T) {
+		// No such walk is built today. One that is must not hide every row
+		// from a deployable's session, whose destination no such row carries.
+		const kind = "v1:test:walked"
+		lookups, walks := payloadLookups, payloadWalks
+		defer func() { payloadLookups, payloadWalks = lookups, walks }()
+		payloadLookups = append(append([]payloadLookup(nil), lookups...),
+			payloadLookup{index: "test_walked_owner_lookup_idx", field: "ownerUserId", concepts: []string{kind}, coarse: true})
+		payloadWalks = append(append([]payloadWalk(nil), walks...),
+			payloadWalk{index: "test_walked_owner_walk_idx", field: "ownerUserId", concepts: []string{kind}})
+		access, ok := auth.AccessFromContext(writer)
+		require.True(t, ok)
+		scoped := *access
+		scoped.WorkScope = "site:canvas:production"
+		other := and(and(irConceptEq(kind), ownerTerm), or(ownerTerm, clusterOwner))
+		walk := latestScanWalkSQL(t, auth.ContextWithAccessAsGiven(writer, &scoped), other, nil, nil)
+		require.Contains(t, walk, `AND NOT EXISTS (SELECT 1 FROM "MemoryNodes" AS later`)
+		require.NotContains(t, walk, "workScope")
+	})
 
 	t.Run("asOf bounds the walk and the newer-version probe", func(t *testing.T) {
 		asOf := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)

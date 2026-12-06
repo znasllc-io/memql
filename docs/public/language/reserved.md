@@ -27,7 +27,7 @@ local args / fields:
 | Name | What | Where |
 |------|------|-------|
 | `args` | Caller-passed arguments object. Read fields as `args.X`. | every body |
-| `actor` | The auth envelope. Closed member set (#2623, section 3 below): `userId`, `role`, `identityId`, `isClusterOwner`, `primaryEmail`, `now`, plus the legacy `isOwner` alias. Reading it requires `@actor` (#2621). | every body |
+| `actor` | The auth envelope. Closed member set (#2623, section 3 below): `userId`, `role`, `workScope`, `identityId`, `isClusterOwner`, `primaryEmail`, `now`, plus the legacy `isOwner` alias. Reading it requires `@actor` (#2621). | every body |
 | `now` | RFC3339 timestamp captured at evaluation start. | every body |
 | `partition` | Active partition for this call. | every body |
 | `config` | Allow-listed config entries. See `component/config/policy_exposable.go` for the surface. Read as `config.X`. | every body |
@@ -175,6 +175,7 @@ fixed envelope. Field paths under `actor.` are restricted to:
 |------|------|
 | `actor.userId` | The acting user's id. |
 | `actor.role` | Cluster role: `owner` / `admin` / `developer` / `writer` / `reader`. |
+| `actor.workScope` | The Work destination the call acts in: empty in MemQL OS, `site:<siteId>:production` or `site:<siteId>:sandbox` for a session signed in to an installed deployable. The engine sets it from the verified sign-in; a caller cannot supply it. |
 | `actor.identityId` | The credential row (token, magic-link, PAT). |
 | `actor.isClusterOwner` | Bool short-circuit; bypasses the per-partition ACL. |
 | `actor.primaryEmail` | The acting user's primary email address. |

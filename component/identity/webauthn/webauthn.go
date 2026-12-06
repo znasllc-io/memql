@@ -85,6 +85,12 @@ type Config struct {
 	// UIOrigins are trusted first-party origins, supplied by installation
 	// wiring. They never come from request headers or registered OAuth clients.
 	UIOrigins []string
+	// ShellOrigin is the one UI origin that renders this issuer's own screens:
+	// MemQL OS for the cluster (identity.Config.ShellOrigin), and a door's
+	// `app.` host for an account issuer, which NewForDoor names itself. Empty
+	// means no client does, and the issuer's own origin is then its only page.
+	// See Ceremony.IssuersOwnPage for what that decides.
+	ShellOrigin string
 	// PlanFrameOrigin is the configured client origin of the identity-hosted approval button.
 	PlanFrameOrigin  string
 	PlanFrameOrigins []string
@@ -110,6 +116,7 @@ type Ceremony struct {
 	rp                *gowebauthn.WebAuthn
 	rpID              string
 	origin            string
+	shell             string
 	challenges        *ChallengeStore
 	planFrameRP       *gowebauthn.WebAuthn
 	defaultPlanOrigin string
@@ -223,6 +230,7 @@ func newCeremony(rpID, origin string, cfg Config) (*Ceremony, error) {
 		planFrameRP: planFrameRP, defaultPlanOrigin: defaultPlanOrigin,
 		rpID:       rpID,
 		origin:     origin,
+		shell:      strings.TrimSpace(cfg.ShellOrigin),
 		challenges: challenges,
 	}, nil
 }
@@ -233,6 +241,42 @@ func (c *Ceremony) RPID() string { return c.rpID }
 
 // Origin returns the single origin ceremonies are accepted from.
 func (c *Ceremony) Origin() string { return c.origin }
+
+// IssuersOwnPage reports whether origin is one of the pages that ARE this
+// issuer to a person signing in: the issuer's own origin, or the shell that
+// renders its screens.
+//
+// It exists for one decision. A sign-in ceremony answers the PAGE THAT RAN IT
+// with an auth code for whichever registered client that page named, where
+// every other sign-in sends the browser to the client's callback. So "which
+// client is this sign-in for" is the page's to say only when the page is the
+// issuer: identity's sign-in screen has to be able to sign a person in to any
+// client, because that is what a sign-in screen is. Any other page that the
+// installation allows to prompt for a passkey gets a code for a callback on
+// its own origin and no other (the sign-in handler,
+// component/identity/http/webauthn_login.go).
+//
+// AN ALLOW LIST, ON PURPOSE. The configured origins are everything that may
+// PROMPT; this is the strict subset that may also DECIDE. Deriving it the
+// other way round ("every origin but the product's") would make the next kind
+// of passkey client one of the issuer's pages by default.
+//
+// It is only as good as the claim that nobody else can hold an assertion made
+// on these origins. Three things keep that true, each with its own test: a
+// product's page cannot open identity's passkey window
+// (web.passkeyWindowOpeners), the embedded plan button's assertions are
+// marked as framed and a sign-in refuses a framed assertion, and the plan
+// button hands back nothing a browser did not mark.
+//
+// Regression tests: signin_page_test.go.
+func (c *Ceremony) IssuersOwnPage(origin string) bool {
+	// "No page" is nobody's page. It is also what an issuer with no shell
+	// holds in c.shell, so without this the two would equal each other.
+	if origin == "" {
+		return false
+	}
+	return origin == c.origin || origin == c.shell
+}
 
 // RP exposes the underlying relying party. The login ceremony
 // (memql#3407) needs it to begin and finish a discoverable assertion
@@ -417,7 +461,12 @@ func NewForDoor(reservedName string, cfg Config) (*Ceremony, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg.UIOrigins = append(cfg.UIOrigins, "https://"+frontdoor.AccountRoleHost(frontdoor.AccountRoleApp, reservedName))
+	// A door's `app.` host is to the door what MemQL OS is to the cluster: a
+	// passkey client, and the page that renders this issuer's screens. Named
+	// here rather than taken from the caller, whose shell is the cluster's.
+	app := "https://" + frontdoor.AccountRoleHost(frontdoor.AccountRoleApp, reservedName)
+	cfg.UIOrigins = append(cfg.UIOrigins, app)
+	cfg.ShellOrigin = app
 	// The plan frame belongs to the cluster issuer, never an account issuer.
 	cfg.PlanFrameOrigin = ""
 	cfg.PlanFrameOrigins = nil

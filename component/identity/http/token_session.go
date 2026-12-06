@@ -28,6 +28,7 @@ import (
 
 // sessionMintInput names the facts a grant carries into the session.
 type sessionMintInput struct {
+	WorkScope string
 	// UserId is the authenticated subject. Required.
 	UserId string
 	// IdentityId is the credential row the sign-in came through, used
@@ -65,7 +66,7 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 		source = "bff_exchange"
 	}
 
-	refreshPlain, refreshHash, err := refresh.NewRefreshToken()
+	refreshPlain, refreshHash, err := refresh.NewScopedRefreshToken(in.WorkScope)
 	if err != nil {
 		return out, fmt.Errorf("token mint: %w", err)
 	}
@@ -86,6 +87,7 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 	// name claims would be empty strings -- the SPA would render the
 	// profile as "N/A" until the next /auth/refresh.
 	tokenInput := identity.IssueInput{
+		WorkScope:   in.WorkScope,
 		UserId:      in.UserId,
 		SessionId:   sessionId,
 		TTLOverride: live.AccessTokenTTL,

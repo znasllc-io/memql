@@ -280,8 +280,11 @@ func (a *App) integrationsIdentity() {
 	deviceCodeStore := &devicecode.Store{Engine: a.engine, Logger: a.Logger}
 
 	httpSrv := &httpidentity.Server{
-		Cfg:               cfg,
-		Store:             store,
+		Cfg:   cfg,
+		Store: store,
+		// Which installed deployable a callback or an origin belongs to, so a
+		// session is minted for that deployable's Work and not for MemQL OS.
+		WorkSites:         WorkSites(a.engine),
 		DeviceCodes:       deviceCodeStore,
 		Issuer:            svc.Issuer(),
 		MLIssuer:          mlIssuer,

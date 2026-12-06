@@ -382,6 +382,64 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// THE PAGE THAT ASKED IS HANDED THE ANSWER, SO IT GETS ONLY WHAT IT MAY
+	// HOLD.
+	//
+	// Every other sign-in delivers its code by sending the browser to the
+	// client's registered callback, so only a page on the callback's origin
+	// ever sees one. This handler answers its CALLER, and the caller chose the
+	// client, the callback and the PKCE challenge at begin. It answers with
+	// two things: the code, in the body, and identity's own browser session,
+	// as cookies on the same response (startBrowserSession: an access token
+	// for MemQL OS and the credential that renews it).
+	//
+	// A product's front page may be named by the installation as a passkey
+	// client, so that it can prompt on its own page. Before this rule that
+	// was enough to be MemQL OS: name the OS client at begin and redeem the
+	// code with the verifier it made up, or name nothing unusual at all and
+	// read the session cookies off the answer, from the product's own server
+	// if it likes. One prompt, and it looks like the page's own.
+	//
+	// THE RULE. A sign-in asserted on one of the issuer's own pages (its
+	// origin, or the shell that renders its sign-in screen for every client:
+	// Ceremony.IssuersOwnPage) is for whichever client that page says, and
+	// leaves identity's browser session, as before. A sign-in asserted on any
+	// other page gets a code for a callback ON THAT PAGE'S ORIGIN, which is
+	// the property a redirect has, and nothing else:
+	//
+	//   - not a code for a callback anywhere else (callback_elsewhere);
+	//   - not the ceremony that mints no code, whose whole product is the
+	//     browser session (first_party_elsewhere);
+	//   - not the browser session beside its own code (ownPage, below).
+	//
+	// WHY THE ASSERTION AND NOT THE Origin HEADER. The browser writes the
+	// page's origin into the client data and the authenticator signs over it;
+	// the library has already held it to the configured origins. The header
+	// is what the sender typed: a product's server can call begin and finish
+	// with any header, and still cannot make a passkey sign for a page the
+	// person was not on. Requiring the header as well would stop nobody this
+	// does not stop.
+	//
+	// BEFORE ANYTHING IS MINTED OR STARTED. The challenge is spent by now, as
+	// it is on every other refusal here.
+	//
+	// Not built: refusing at begin. Nothing is verified there, so it would be
+	// a courtesy to an honest page and no part of the rule.
+	//
+	// Regression tests: passkey_signin_page_test.go.
+	ownPage := ceremony.IssuersOwnPage(asserted.Origin)
+	if refused := signInPageRefusal(ownPage, asserted.Origin, asserted.OAuth); refused != "" {
+		s.auditPasskey(r, "passkey_login_denied", strings.TrimSpace(asserted.Row.UserId), asserted.Row.ID,
+			identity.AuditOutcomeBlocked, refused, map[string]any{
+				"clientId": asserted.OAuth.ClientId,
+				"page":     asserted.Origin,
+			})
+		writeJSON(w, http.StatusForbidden, WebAuthnLoginFinishResponse{
+			ErrorCode: refused,
+			Error:     "This page can sign people in to itself only."})
+		return
+	}
+
 	userId := strings.TrimSpace(asserted.Row.UserId)
 	if userId == "" {
 		s.auditPasskey(r, "passkey_login_denied", "", asserted.Row.ID, identity.AuditOutcomeFailure, "credential_unowned", nil)
@@ -528,20 +586,29 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 	// a caller holding a success response and no session -- and /enroll acts
 	// on that response by navigating, so the person would land on a page
 	// that asks them to sign in with no idea why.
-	if err := s.startBrowserSession(w, r, browserSessionSubject{
-		UserId: userId,
-		lookup: func(ctx context.Context) (*identity.UserRow, error) {
-			return s.Store.LookupUserById(ctx, userId)
-		},
-	}, "passkey_session_started"); err != nil {
-		s.logErr("webauthn: passkey browser session not started", err)
-		if firstParty {
-			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID,
-				identity.AuditOutcomeFailure, "session_start_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-				ErrorCode: "session_failed",
-				Error:     "the passkey was accepted but the sign-in could not be completed"})
-			return
+	//
+	// ONLY FOR A PAGE THAT IS THE ISSUER'S. This session is identity's own,
+	// for MemQL OS, and it rides on the answer to whoever called. A page that
+	// is not identity's was admitted above for a code on its own callback; it
+	// is not handed this beside it (see the rule after FinishLogin). It loses
+	// nothing it was meant to have: the single sign-on this cookie buys is
+	// between identity's pages.
+	if ownPage {
+		if err := s.startBrowserSession(w, r, browserSessionSubject{
+			UserId: userId,
+			lookup: func(ctx context.Context) (*identity.UserRow, error) {
+				return s.Store.LookupUserById(ctx, userId)
+			},
+		}, "passkey_session_started"); err != nil {
+			s.logErr("webauthn: passkey browser session not started", err)
+			if firstParty {
+				s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID,
+					identity.AuditOutcomeFailure, "session_start_failed", nil)
+				writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
+					ErrorCode: "session_failed",
+					Error:     "the passkey was accepted but the sign-in could not be completed"})
+				return
+			}
 		}
 	}
 
@@ -570,6 +637,53 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		Success:    true,
 		RedirectTo: target,
 	})
+}
+
+// signInPageRefusal is the rule in handleWebAuthnLoginFinish as a function of
+// what it reads: whether the page the assertion was made on is one of the
+// issuer's own, that page, and the client the ceremony was begun for. It
+// returns the refusal's code, or "" to admit.
+//
+// A function so that every line of it can be asked directly. The handler
+// cannot be driven to a page that could not be named (the ceremony has
+// already held the page to its configured origins), and the guard for that
+// case would otherwise be a line no test notices losing.
+//
+// page == "" is refused outright. Without it a page that could not be named
+// would equal a callback that names no web page (a custom scheme), and the
+// two "nothing"s would admit each other.
+func signInPageRefusal(ownPage bool, page string, oauth webauthn.OAuthContext) string {
+	switch {
+	case ownPage:
+		return ""
+	case !oauth.HasClient():
+		return "first_party_elsewhere"
+	case page == "" || callbackOrigin(oauth.RedirectURI) != page:
+		return "callback_elsewhere"
+	}
+	return ""
+}
+
+// callbackOrigin is the origin a browser would report for a page at the given
+// redirect URI, or "" when no web page can be there: a custom scheme, a
+// malformed address. A passkey prompt runs on a web page, so "" never equals
+// the page an assertion was made on.
+//
+// identity.ValidateCORSOrigin is the one place that knows how a browser spells
+// an origin (lowercase, the scheme's default port dropped), so the spelling
+// here cannot drift from the one the configured origins are held to. It is
+// also what refuses an address with no scheme, no host or a scheme that is
+// not the web's, which is why none of those is asked about here.
+func callbackOrigin(redirectURI string) string {
+	u, err := url.Parse(strings.TrimSpace(redirectURI))
+	if err != nil {
+		return ""
+	}
+	origin, err := identity.ValidateCORSOrigin(u.Scheme + "://" + u.Host)
+	if err != nil {
+		return ""
+	}
+	return origin
 }
 
 // passkeyRoleFloorRefusal resolves the user's cluster-wide role and asks the

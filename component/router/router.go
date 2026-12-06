@@ -914,6 +914,14 @@ func (r *Router) walkChain(
 					continue
 				}
 			}
+			// AN OPEN APP DOOR THIS TURN MAY NOT USE (appTurnRefusal): a
+			// deployable's vision turn, which would hand the app images.
+			// Passed here with the reason, so the route's next source is
+			// tried; a vision winner has nothing behind it.
+			if why := appTurnRefusal(ctx, cand.Name, mod); why != "" {
+				report.note(cand.Name, why)
+				continue
+			}
 			// Confirm interface support for the requested modality.
 			//
 			// An app door lands here for a TOOL turn and is NOT passed over
@@ -1165,6 +1173,11 @@ func (r *Router) providerLookup(ctx context.Context, req ResolveRequest, name st
 	// Rechecked for call-time fallback and cloud consent, which may resolve a
 	// provider after the initial chain walk has completed.
 	if req.NoPaidProviders && doorFor(name) == DoorFederation {
+		return nil, Resolved{}, false
+	}
+	// The walk passes an app door for a turn it may not use (appTurnRefusal);
+	// a lookup by name that did not go through the walk passes it too.
+	if appTurnRefusal(ctx, name, mod) != "" {
 		return nil, Resolved{}, false
 	}
 	entry, ok := r.providers.EntryForUser(ctx, req.UserId, name)

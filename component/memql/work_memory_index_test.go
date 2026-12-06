@@ -144,7 +144,7 @@ func TestConversationSemanticEvidenceAcrossReplicasAndSourceChanges(t *testing.T
 	// validation and durable writes are real. The similarity integration has
 	// its own database/provider cache test.
 	b.builtinExecutorHandlers["integration.similarity.similarTo"] = func(c context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-		require.Equal(t, []any{conversationMemoryDomain(owner.UserId)}, args["domains"])
+		require.Equal(t, []any{conversationMemoryDomain(ctx, owner.UserId)}, args["domains"])
 		var nodes []memorynodes.MemoryNode
 		for _, candidate := range oldCandidates {
 			raw, _ := json.Marshal(candidate)

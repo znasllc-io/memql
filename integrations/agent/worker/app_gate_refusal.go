@@ -37,6 +37,18 @@ const AppGateNotNamedByOwner = "app_not_named_by_owner"
 // so the router's skip line and this refusal read alike.
 const AppGateNoOwner = "app_no_owner"
 
+// AppGateDeployableWork is the refusal code for a session that would have an
+// app ACT for a deployable's work: the call acts in a deployable's Work
+// destination and is a step, or a turn with a picture or a file
+// (memqlengine.AppDoorForDeployableWork). A tool-free turn there is admitted
+// and never carries this code. The message is the engine's own
+// AppDeployableWorkReason, so the router's skip line and this refusal read
+// alike.
+//
+// NOT AppGateDestination, which is about where a goal's TOOLS run (Workbench,
+// the person's computer). This one is about where the WORK IS KEPT.
+const AppGateDeployableWork = "app_deployable_work"
+
 const AppGateDestination = "execution_destination_requires_permission"
 
 // appGateRefusal is a named refusal from the app gate. Both doors wrap it, so
@@ -53,12 +65,13 @@ func (r *appGateRefusal) Error() string { return r.code + ": " + r.message }
 func (r *appGateRefusal) Code() string { return r.code }
 
 // isAppGateCode reports whether a refusal code is the app gate's. A gate
-// refusal is about the OWNER -- their pin, their kill switch -- and not about
-// one machine, so a forwarded call that met one stops there rather than
-// trying the owner's next machine, which the same gate would refuse.
+// refusal is about the OWNER or the CALL -- their pin, their kill switch, where
+// the call acts -- and not about one machine, so a forwarded call that met one
+// stops there rather than trying the owner's next machine, which the same gate
+// would refuse.
 func isAppGateCode(code string) bool {
 	switch code {
-	case AppGateKillSwitchEngaged, AppGateKillSwitchUnreadable, AppGateNotNamedByOwner, AppGateNoOwner, AppGateDestination:
+	case AppGateKillSwitchEngaged, AppGateKillSwitchUnreadable, AppGateNotNamedByOwner, AppGateNoOwner, AppGateDeployableWork, AppGateDestination:
 		return true
 	}
 	return false
@@ -73,5 +86,5 @@ func appToolFreeRefusal(d workerservice.AppDescriptor, known bool, appId string)
 	if known && d.InferenceOnly {
 		return ""
 	}
-	return "its Cockpit cannot run " + appId + " without tools, and this goal has not been given your computer"
+	return "its Cockpit does not say it can run " + appId + " without tools, and this call is admitted only as a turn that uses none"
 }

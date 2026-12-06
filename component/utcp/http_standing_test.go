@@ -87,6 +87,13 @@ type utcpStandingFixture struct {
 
 func newUTCPStandingFixture(t *testing.T) *utcpStandingFixture {
 	t.Helper()
+	return newUTCPVerifiedFixture(t, nil)
+}
+
+// newUTCPVerifiedFixture is the real handler behind a real verifier, serving
+// the given engine (nil: the protocol surface alone).
+func newUTCPVerifiedFixture(t *testing.T, engine any) *utcpStandingFixture {
+	t.Helper()
 	mux := http.NewServeMux()
 	feed := httptest.NewServer(mux)
 	t.Cleanup(feed.Close)
@@ -122,7 +129,7 @@ func newUTCPStandingFixture(t *testing.T) *utcpStandingFixture {
 	dep, err := NewHTTPDependency(HTTPConfig{
 		Verifier:  v,
 		PublicURL: "https://utcp.example.test",
-		NewServer: func(c Config) *Server { return NewServer(nil, "memql-utcp", "9.9.9", nil, c) },
+		NewServer: func(c Config) *Server { return NewServer(nil, "memql-utcp", "9.9.9", engine, c) },
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -169,6 +169,19 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 		return
 	}
 
+	// A callback that resolves to a refusal makes this no native client
+	// either, so it is answered below with the others; only a catalog that
+	// did not answer is told to try again.
+	needsCallback, err := identity.ClientNeedsWorkCallback(ctx, s.Cfg, s.WorkSites, row.ClientId)
+	if err != nil && !s.workDestinationRefused("device_work_destination_refused", row.ClientId, "", err) {
+		writeDeviceGrantError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the deployable for this sign-in.", 0)
+		return
+	}
+	if needsCallback {
+		writeDeviceGrantError(w, http.StatusBadRequest, "unauthorized_client", "Sign in from the deployable using its registered callback.", 0)
+		return
+	}
+
 	if row.ApprovedByUserId == "" {
 		// An approved row with no approver is a write that half
 		// landed. Refuse rather than mint a session for nobody.

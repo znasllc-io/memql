@@ -149,9 +149,10 @@ func reservedKeywords() []Keyword {
 	return []Keyword{
 		// Reserved engine identifiers (bare top-level names, not args).
 		{Name: "now", Doc: "Reserved: RFC3339 timestamp captured at eval start.", Kind: "reserved"},
-		{Name: "actor", Doc: "Reserved: the auth envelope. Closed member set (#2623): userId, role, identityId, isClusterOwner, primaryEmail, now, plus the legacy isOwner alias. Reading it requires @actor in the construct preamble (#2621).", Kind: "reserved", Properties: []KeywordProperty{
+		{Name: "actor", Doc: "Reserved: the auth envelope. Closed member set (#2623): userId, role, workScope, identityId, isClusterOwner, primaryEmail, now, plus the legacy isOwner alias. Reading it requires @actor in the construct preamble (#2621).", Kind: "reserved", Properties: []KeywordProperty{
 			{Name: "userId", Doc: "The acting user's id."},
 			{Name: "role", Doc: "Cluster role: owner / admin / developer / writer / reader."},
+			{Name: "workScope", Doc: "Authenticated product environment for Work; empty for the OS journal."},
 			{Name: "identityId", Doc: "The credential row (token, magic-link, PAT)."},
 			{Name: "isClusterOwner", Doc: "Bool short-circuit; bypasses the per-partition ACL."},
 			{Name: "primaryEmail", Doc: "The acting user's primary email address."},
