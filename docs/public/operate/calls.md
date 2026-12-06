@@ -492,9 +492,12 @@ mail server would otherwise make every other kind fail with a busy gate and hold
 process's two calls write-gate slots, slowing call admission. The reservation keeps the cap
 exact without the gate: two different kinds sent at once from two replicas against a day already
 at 3 yield one mail and one capped notice, never a fifth. A failed or timed-out send gives its
-place back (the cap counts mails sent). A process that dies between the reservation and the
-outcome leaves the row: the cap holds and the kind reads as sent, which was chosen over a second
-mail. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
+place back (the cap counts mails sent), and the outcome is written even when the caller's
+context was cancelled mid-send (a shutdown, a lost lease), under its own 5 second bound, so the
+kind is retried after 30 minutes. One rule covers a process that dies mid-send: a reservation
+with no recorded outcome (`pending`, migration `20261206040000`) older than the send bound plus
+a minute counts as a failed send. It no longer counts toward the day's cap, and the kind is sent
+again on the next pass; an owner may hear twice, never not at all. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
 any real cadence), and sends nothing. A failed send records nothing and is tried again after 30
 minutes. **Known limit:** a failed mail also skips the Discord post for that window; posting on
 failure would repeat the post at every 30-minute retry (each claim has its own request id), and

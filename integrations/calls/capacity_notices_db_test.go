@@ -728,3 +728,73 @@ func TestATimedOutSendGivesItsPlaceBackAndIsRetried(t *testing.T) {
 	require.Equal(t, true, notifyDirect(t, cw, "hot:seats")["sent"], "not retried after the thirty minutes")
 	require.Equal(t, []string{"hot:seats"}, sink.kinds())
 }
+
+// TestACancelledParentStillGivesItsPlaceBack: the caller's context is cancelled while the mail
+// hangs (a shutdown, a lost lease). The reservation is still released, so the kind is retried
+// after thirty minutes instead of waiting out its cadence behind a phantom send.
+func TestACancelledParentStillGivesItsPlaceBack(t *testing.T) {
+	cw, sink := noticeWorld(t, "notecancel")
+	if cw == nil {
+		return
+	}
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	sink.hook = hangUntil("hot:seats", started, release)
+	ctx, cancel := context.WithCancel(automationCtx(noticeAutomation, cw.suffix))
+	defer cancel()
+	type answer struct {
+		out map[string]any
+		err error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		got, err := cw.calls.handleCapacityNotify(ctx, map[string]any{"kind": "hot:seats", "subject": "s", "body": "b"}, 0)
+		if err != nil {
+			done <- answer{err: err}
+			return
+		}
+		done <- answer{out: nodeMap(t, got[0].Payload)}
+	}()
+	<-started
+	cancel()
+	got := <-done
+	require.NoError(t, got.err, "the release failed under the cancelled context")
+	require.Equal(t, "send_failed", got.out["reason"])
+	var n int
+	require.NoError(t, cw.db.QueryRowContext(context.Background(), `SELECT count(*) FROM calls_capacity_notice_log`).Scan(&n))
+	require.Zero(t, n, "a cancelled send left its place in the log")
+
+	close(release)
+	cw.clock.Advance(35 * time.Minute)
+	require.Equal(t, true, notifyDirect(t, cw, "hot:seats")["sent"], "not retried after the thirty minutes")
+}
+
+// TestAnAbandonedReservationCountsAsFailed: a pending reservation older than the send bound plus
+// slack (a process died mid-send) does not count toward the day's cap and its kind is sent again
+// on the next pass; a fresh one still counts and still holds its kind.
+func TestAnAbandonedReservationCountsAsFailed(t *testing.T) {
+	cw, sink := noticeWorld(t, "noteabandon")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	now := cw.clock.Now()
+	insert := func(kind string, age time.Duration, pending bool) {
+		at := now.Add(-age)
+		_, err := cw.db.ExecContext(ctx, `INSERT INTO calls_capacity_notice_log (at, kind, level, emailed, discord, pending) VALUES (?, ?, 0, TRUE, FALSE, ?)`, at, kind, pending)
+		require.NoError(t, err)
+		require.NoError(t, cw.calls.store.claimNotice(ctx, kind, at))
+	}
+	// Two real mails today, one abandoned reservation (3 minutes old, inside the 4-minute
+	// dedupe), one fresh reservation (10 seconds old).
+	for _, k := range []string{"over:seats", "over:calls"} {
+		insert(k, time.Hour, false)
+	}
+	insert("hot:seats", 3*time.Minute, true)
+	insert("hot:calls", 10*time.Second, true)
+
+	require.Equal(t, "recent", notifyDirect(t, cw, "hot:calls")["reason"], "a fresh reservation no longer holds its kind")
+	got := notifyDirect(t, cw, "hot:seats")
+	require.Equal(t, true, got["sent"], "an abandoned reservation held its kind: %v", got)
+	require.Equal(t, true, got["emailed"], "an abandoned reservation still counted toward the cap (2 real + 1 fresh = 3 leaves a place)")
+	require.Equal(t, []string{"hot:seats"}, sink.kinds())
+}

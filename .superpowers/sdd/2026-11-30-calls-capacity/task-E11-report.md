@@ -124,3 +124,49 @@ Green after (go test -v -run ... ./integrations/calls/, DSN memql_capacity):
 --- PASS: TestATimedOutSendGivesItsPlaceBackAndIsRetried (0.55s)
 ok  	github.com/znasllc-io/memql/integrations/calls	13.948s
 ```
+
+## Fix round 3
+
+1. Release and settle run under context.WithoutCancel(ledger) with a 5 s bound (noticeOutcomeTimeout). Test TestACancelledParentStillGivesItsPlaceBack. 2. A reservation is `pending` (new migration 20261206040000, count 250 to 252 in embed_inventory_test.go); a pending row older than abandonedAfter (send bound + 60 s) is reaped: out of the cap, its claim no longer holds the kind, sent again. Test TestAnAbandonedReservationCountsAsFailed. Comments and calls.md state this one rule; the "could miss that mail" limit is gone.
+
+Red on 3340f4ca6 (its capacity_notices.go, same tests, DSN memql_capacity):
+```
+        	Error:      	Received unexpected error:
+        	            	That did not complete. Reload to see where it stands, and try again.
+
+        	Messages:   	the release failed under the cancelled context
+--- FAIL: TestACancelledParentStillGivesItsPlaceBack (3.65s)
+=== RUN   TestAnAbandonedReservationCountsAsFailed
+
+        	Error:      	Not equal: 
+        	            	expected: true
+        	            	actual  : false
+        	Test:       	TestAnAbandonedReservationCountsAsFailed
+        	Messages:   	an abandoned reservation held its kind: map[reason:recent sent:false]
+--- FAIL: TestAnAbandonedReservationCountsAsFailed (0.37s)
+FAIL
+FAIL	github.com/znasllc-io/memql/integrations/calls	4.944s
+FAIL
+```
+
+Green after (go test -v -run <the notice, cap, hung, timeout, cancel, abandoned and shipped tests> ./integrations/calls/):
+```
+--- PASS: TestRunningHotNoticeOnceUntilItWorsens (6.88s)
+--- PASS: TestOverCapacityAheadDaily (1.87s)
+--- PASS: TestAtCapacityNowHourlyWithCounts (1.72s)
+--- PASS: TestTranscriptionUnavailableAfterTwoMinutesWithoutALease (2.38s)
+--- PASS: TestNoticeSentOnceAcrossTwoReplicas (0.99s)
+--- PASS: TestEmailCapOfFourADay (0.46s)
+--- PASS: TestDiscordRowNamesTheSecretNotTheURL (0.72s)
+--- PASS: TestMonthlyReportCarriesTheLookAhead (0.58s)
+--- PASS: TestNoPrimaryOwnerSettlesWithoutSending (1.33s)
+--- PASS: TestTheShippedNoticeAutomationSendsThroughTheEngine (2.24s)
+--- PASS: TestTheShippedMonthlyAutomationSendsTheReport (0.68s)
+--- PASS: TestTranscriptionBehindEventsReachTheReportAndTheNotice (1.07s)
+--- PASS: TestTheEmailCapHoldsAcrossKindsOnTwoReplicas (1.06s)
+--- PASS: TestAHungMailSendHoldsNoGate (0.51s)
+--- PASS: TestATimedOutSendGivesItsPlaceBackAndIsRetried (0.83s)
+--- PASS: TestACancelledParentStillGivesItsPlaceBack (0.62s)
+--- PASS: TestAnAbandonedReservationCountsAsFailed (0.55s)
+ok  	github.com/znasllc-io/memql/integrations/calls	25.503s
+```

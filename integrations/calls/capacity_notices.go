@@ -58,9 +58,11 @@ import (
 // noticeSendTimeout: a gate held across a hung mail would fail every other kind with a busy gate
 // and hold one of the process's callsGateShare slots, slowing call admission. A send that fails or
 // times out releases its reservation, so the cap counts mails sent; the claim stays and the kind is
-// tried again after 30 minutes. A process that dies mid-send leaves the reservation: the cap holds
-// and the kind reads as sent. The one
-// way an owner hears twice: the send went and the record failed; chosen over possibly never.
+// tried again after 30 minutes. The outcome is written under context.WithoutCancel with its own
+// bound (noticeOutcomeTimeout), so a cancelled caller still gives the place back. A process that
+// dies mid-send leaves a pending reservation; one older than abandonedAfter counts as a failed send
+// (out of the cap, its claim no longer holds the kind), so the notice is sent again. Two ways an
+// owner hears twice, chosen over possibly never: that, and a send that went while its record failed.
 //
 // # Email cap, Discord, settling
 //
@@ -155,12 +157,13 @@ type noticeLast struct {
 }
 
 // lastNotices is the last send of every kind.
-func (s *Store) lastNotices(ctx context.Context) (map[string]noticeLast, error) {
+func (s *Store) lastNotices(ctx context.Context, now time.Time) (map[string]noticeLast, error) {
 	db, err := s.ledger()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT ON (kind) kind, at, level FROM calls_capacity_notice_log ORDER BY kind, at DESC, id DESC`)
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT ON (kind) kind, at, level FROM calls_capacity_notice_log
+		 WHERE NOT (pending AND at < ?) ORDER BY kind, at DESC, id DESC`, now.Add(-abandonedAfter()).UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -206,11 +209,16 @@ func (s *Store) claimNotice(ctx context.Context, kind string, at time.Time) erro
 	return err
 }
 
-// reserveNotice writes the notice's place in the log BEFORE the mail goes, as an emailed row, so
-// the day's count (which reads this table) already includes it while the mail is in flight and
-// two kinds cannot both read 3. The caller settles it (settleNotice) or gives it back
-// (releaseNotice). A process that dies in between leaves the row: the cap stays respected and the
-// kind reads as sent, a conservative answer chosen over a second mail.
+// abandonedAfter is how old a reservation with no recorded outcome must be to count as a failed
+// send: the send bound plus a minute of slack for the settle. The one rule for a process that
+// died mid-send: the notice is sent again (an owner may hear twice, never not at all), and the
+// dead send's place no longer counts toward the day's cap.
+func abandonedAfter() time.Duration { return noticeSendTimeout + time.Minute }
+
+// reserveNotice writes the notice's place in the log BEFORE the mail goes, as an emailed row
+// marked pending, so the day's count (which reads this table) already includes it while the mail
+// is in flight and two kinds cannot both read 3. The caller settles it (settleNotice) or gives
+// it back (releaseNotice). A pending row older than abandonedAfter is read as a failed send.
 func (s *Store) reserveNotice(ctx context.Context, kind string, level int, emailed bool, at time.Time) (int64, error) {
 	db, err := s.ledger()
 	if err != nil {
@@ -218,8 +226,8 @@ func (s *Store) reserveNotice(ctx context.Context, kind string, level int, email
 	}
 	var id int64
 	err = db.QueryRowContext(ctx,
-		`INSERT INTO calls_capacity_notice_log (at, kind, level, emailed, discord) VALUES (?, ?, ?, ?, FALSE) RETURNING id`,
-		at.UTC(), kind, level, emailed).Scan(&id)
+		`INSERT INTO calls_capacity_notice_log (at, kind, level, emailed, discord, pending) VALUES (?, ?, ?, ?, FALSE, ?) RETURNING id`,
+		at.UTC(), kind, level, emailed, emailed).Scan(&id)
 	return id, err
 }
 
@@ -229,7 +237,7 @@ func (s *Store) settleNotice(ctx context.Context, id int64, emailed, discord boo
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `UPDATE calls_capacity_notice_log SET emailed = ?, discord = ? WHERE id = ?`, emailed, discord, id)
+	_, err = db.ExecContext(ctx, `UPDATE calls_capacity_notice_log SET emailed = ?, discord = ?, pending = FALSE WHERE id = ?`, emailed, discord, id)
 	return err
 }
 
@@ -243,15 +251,44 @@ func (s *Store) releaseNotice(ctx context.Context, id int64) error {
 	return err
 }
 
-// noticeEmailsSince counts the emails sent at or after since, the monthly report excluded.
-func (s *Store) noticeEmailsSince(ctx context.Context, since time.Time) (int, error) {
+// reapAbandoned deletes the kind's reservations that never recorded an outcome and are older
+// than abandonedAfter, and says whether any was at or after the kind's last claim: that claim
+// died with its send, so it must not hold the kind for the retry window.
+func (s *Store) reapAbandoned(ctx context.Context, kind string, claimed, now time.Time) (bool, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return false, err
+	}
+	rows, err := db.QueryContext(ctx,
+		`DELETE FROM calls_capacity_notice_log WHERE kind = ? AND pending AND at < ? RETURNING at`, kind, now.Add(-abandonedAfter()).UTC())
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	covered := false
+	for rows.Next() {
+		var at time.Time
+		if err := rows.Scan(&at); err != nil {
+			return false, err
+		}
+		if !claimed.IsZero() && !at.UTC().Before(claimed) {
+			covered = true
+		}
+	}
+	return covered, rows.Err()
+}
+
+// noticeEmailsSince counts the emails sent at or after since, the monthly report excluded, and
+// the places reserved for sends still in flight (an abandoned reservation is not one).
+func (s *Store) noticeEmailsSince(ctx context.Context, since, now time.Time) (int, error) {
 	db, err := s.ledger()
 	if err != nil {
 		return 0, err
 	}
 	var n int
 	err = db.QueryRowContext(ctx,
-		`SELECT count(*) FROM calls_capacity_notice_log WHERE emailed AND kind <> ? AND at >= ?`, noticeMonthlyKind, since.UTC()).Scan(&n)
+		`SELECT count(*) FROM calls_capacity_notice_log WHERE emailed AND kind <> ? AND at >= ? AND NOT (pending AND at < ?)`,
+		noticeMonthlyKind, since.UTC(), now.Add(-abandonedAfter()).UTC()).Scan(&n)
 	return n, err
 }
 
@@ -362,7 +399,7 @@ func (s *Service) capacityReport(ctx context.Context, now time.Time) (map[string
 		return nil, err
 	}
 	holds := holdsExcept(rows, "")
-	last, err := s.store.lastNotices(ctx)
+	last, err := s.store.lastNotices(ctx, now)
 	if err != nil {
 		return nil, err
 	}
@@ -490,6 +527,10 @@ const uncoveredAfter = 2 * time.Minute
 // behindDimension is the dimension noteDroppedRange records a dropped-speech event under
 // (capacityEventCounts keys an event "kind:dimension"), so the report reads the same key.
 const behindDimension = "talk_load"
+
+// noticeOutcomeTimeout bounds writing a send's outcome, which runs even when the caller's
+// context was cancelled mid-send.
+const noticeOutcomeTimeout = 5 * time.Second
 
 // noticeSendTimeout bounds one mail send; a var so a test can shorten it.
 var noticeSendTimeout = 30 * time.Second
@@ -652,7 +693,19 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 	)
 	func() {
 		defer release()
-		lasts, e := s.store.lastNotices(ledger)
+		// A send that died with its process left a pending reservation: read it as failed, free
+		// its place, and do not let its claim hold the kind (it is sent again on this pass).
+		claimedBefore, e := s.store.noticeClaimedAt(ledger, kind)
+		if e != nil {
+			err = e
+			return
+		}
+		abandoned, e := s.store.reapAbandoned(ledger, kind, claimedBefore, now)
+		if e != nil {
+			err = e
+			return
+		}
+		lasts, e := s.store.lastNotices(ledger, now)
 		if e != nil {
 			err = e
 			return
@@ -666,11 +719,11 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 			err = e
 			return
 		}
-		if !claimed.IsZero() && now.Sub(claimed) < noticeRetryAfter && lasts[kind].At.Before(claimed) {
+		if !abandoned && !claimed.IsZero() && now.Sub(claimed) < noticeRetryAfter && lasts[kind].At.Before(claimed) {
 			reason = "claimed"
 			return
 		}
-		sentToday, e := s.store.noticeEmailsSince(ledger, now.Add(-24*time.Hour))
+		sentToday, e := s.store.noticeEmailsSince(ledger, now.Add(-24*time.Hour), now)
 		if e != nil {
 			err = e
 			return
@@ -691,6 +744,12 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 	}
 
 	// Outside every gate: the mail, bounded, then Discord (a database write), then the outcome.
+	// The outcome is written under a context that survives the caller's cancellation (a
+	// shutdown mid-send, a lost lease) with its own short bound: a release that failed would
+	// leave a pending place with no mail, and the kind would wait its full cadence.
+	outcomeContext := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ledger), noticeOutcomeTimeout)
+	}
 	emailed := !capped
 	if !capped {
 		sendCtx, cancel := context.WithTimeout(ctx, noticeSendTimeout)
@@ -708,14 +767,19 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 			// (each claim has its own request id), and a Discord-only record would stop the
 			// mail retry.
 			i.logger.Warn("calls: a capacity notice could not be mailed; it is tried again later", "component", pluginName, "kind", kind, "reason", failureReason(e))
-			if re := s.store.releaseNotice(ledger, reserved); re != nil {
+			octx, stop := outcomeContext()
+			re := s.store.releaseNotice(octx, reserved)
+			stop()
+			if re != nil {
 				return nil, i.failed("capacityNotify", kind, re)
 			}
 			return i.node("capacityNotify", map[string]any{"sent": false, "reason": "send_failed"})
 		}
 	}
 	discord := i.stageDiscord(ctx, kind, subject, body, mention, claimedAt)
-	if err := s.store.settleNotice(ledger, reserved, emailed, discord); err != nil {
+	octx, stop := outcomeContext()
+	defer stop()
+	if err := s.store.settleNotice(octx, reserved, emailed, discord); err != nil {
 		return nil, i.failed("capacityNotify", kind, err)
 	}
 	return i.node("capacityNotify", map[string]any{"sent": true, "emailed": emailed, "discord": discord, "emailCapped": capped})
