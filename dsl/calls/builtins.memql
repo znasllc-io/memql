@@ -338,11 +338,11 @@ builtin callsCapacityAudit { }
 
 /// Each day's peak load against capacity, for the runbook and for checking a rollout.
 ///
-/// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, calls, talkLoad}}]}. days is 1 to 90, from today in UTC, 14 when absent.
+/// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, talkLoad, callsLimited, calls?}}]}. A calls limit of 0 means NO limit on calls: then callsLimited is false and calls is left out, so a 0 is never read as a pool already full. days is 1 to 90, from today in UTC, 14 when absent.
 @sdk
 @executor("integration.calls.capacity")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Each of the next days' peak load per dimension (seats, calls, talk load) against the installation's capacity, under the default destination's commerce envelope, which the answer names. A cluster owner's read, outside a run. Returns {destination, days: [{day, peak, capacity}]}.")
+@description("Each of the next days' peak load per dimension (seats, calls, talk load) against the installation's capacity, under the default destination's commerce envelope, which the answer names. A cluster owner's read, outside a run. Returns {destination, days: [{day, peak, capacity}]}; capacity.callsLimited false means no limit on calls (capacity.calls is then absent).")
 builtin callsCapacity {
   days int
 }

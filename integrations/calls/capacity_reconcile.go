@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
-	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -22,8 +23,8 @@ import (
 //	              (extend), which are old history (trim).
 //	auditHolds    once a day (auditCallsCapacity, 04:50) and once after a release: which
 //	              bookings and open calls have no hold and should (restore).
-//	capacityDays, the operator reads: what the ledger holds, for a runbook and for
-//	and the holds checking a rollout.
+//	capacityDays and the holds read (operator.go): what the ledger holds, for a runbook
+//	              and for checking a rollout.
 //
 // WHY TWO PASSES AND NOT ONE. Removing is cheap and urgent (an orphan hold takes capacity
 // from people who ask), and each judgement is about one hold and its one source, so the
@@ -43,12 +44,22 @@ import (
 // running a pass at once repeat each other and nothing else; the reconcile automation's
 // lease makes that rare, and the gates make it harmless.
 //
-// KNOWN LIMITS. Each pass reads each hold's source once per pass: a room from the open
-// rooms of the media servers (one read per server, as the reconcile pass already makes),
-// a booking by its id (one indexed read per booking hold, every 30 seconds). That is
-// linear in the bookings that hold anything, which the near term and the horizon bound.
-// A booked call that opened and has no hold is restored with a window to its booked end
-// (or a short overrun past it), not the window it first held: decisions only ever ask
+// WHAT A PASS READS (Ruling 34). The reconcile pass has already read the media servers
+// and each server's open rooms; the repair takes them from it (reconcileTally) and reads
+// only what Reconcile did not (a server whose read failed, a room that is not open). A room
+// hold is judged on every pass: a room ends, waits or changes within a pass. A BOOKING hold
+// is judged at most once every bookingJudgeEvery (10 minutes) per replica, and one whose
+// window has ended is never source-read at all (the trim removes it a week after its end).
+// WHY THAT IS ENOUGH: a booking hold's source changes only through booking writes (cancel,
+// move, start, end), and every one of them removes or moves the hold under the same gates in
+// the same step, so the repair is only the backstop for a crash between the two writes. What
+// it costs: a hold such a crash leaves can make a time look full for up to 10 minutes (plus
+// the two-minute age) instead of 30 seconds. Alternative rejected: one indexed read per
+// booking hold every 30 seconds, linear in everything booked within the horizon, every pass,
+// on a path whose only job is a crash backstop.
+//
+// A booked or configured call that opened and has no hold is restored with the window its
+// opening held (restoreRoomHold), cut to start no earlier than now: decisions only ever ask
 // about time from now on.
 //
 // Regression tests: capacity_reconcile_db_test.go.
@@ -69,9 +80,9 @@ const (
 	openEndedHold   = time.Duration(openEndedMinutes) * time.Minute
 	// repairPage is how many holds a pass reads at a time.
 	repairPage = 200
-	// bookingOverrunHold is the window restored for a booked call that has run past its
-	// booked end: ten minutes from now, marked overrun, so it still counts while it runs.
-	bookingOverrunHold = 10 * time.Minute
+	// bookingJudgeEvery is how seldom a replica judges the holds of bookings still to come
+	// (Ruling 34, the file note).
+	bookingJudgeEvery = 10 * time.Minute
 )
 
 // holdVerdict is what the repair decides about one hold.
@@ -127,44 +138,36 @@ func judgeHold(h holdRow, room *roomRow, booking *bookingRow, now time.Time) (ho
 	return holdKeep, time.Time{}
 }
 
-// clusterRoom and clusterBooking read one row by id as the cluster, fresh, whoever owns it.
-// The callsRoomById and callsScheduledCallById filters admit the cluster owner's actor.
-func (s *Store) clusterRoom(ctx context.Context, roomID string) (*roomRow, error) {
-	cluster, err := clusterRowsAs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	call, err := langparser.RenderCall("callsRoomById", map[string]any{"id": memql.BareShortId(roomID)})
-	rows, err := s.read(cluster, "a call", call, err)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	room := roomFromRow(rows[0])
-	return &room, nil
+// repairSeen is what the reconcile pass read this pass, handed to the repair so it reads
+// nothing twice: the servers not removed, the open rooms of those it read, and which
+// servers' rooms those are. A nil *repairSeen means a repair that reads for itself.
+type repairSeen struct {
+	servers []MediaServer
+	rooms   map[string]roomRow
+	read    map[string]bool
 }
 
-func (s *Store) clusterBooking(ctx context.Context, bookingID string) (*bookingRow, error) {
-	cluster, err := clusterRowsAs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	call, err := langparser.RenderCall("callsScheduledCallById", map[string]any{"id": memql.BareShortId(bookingID)})
-	rows, err := s.read(cluster, "a booking", call, err)
-	if err != nil || len(rows) == 0 {
-		return nil, err
-	}
-	b := bookingFromRow(rows[0])
-	return &b, nil
-}
-
-// openRooms is every open room on every media server not removed, by id.
-func (s *Service) openRooms(ctx context.Context) (map[string]roomRow, error) {
-	servers, err := s.store.MediaServersNotRemoved(ctx)
-	if err != nil {
-		return nil, err
-	}
+// openRooms is every open room on every media server not removed, by id: the rooms the
+// reconcile pass read, plus those of any server it did not read (a failed read, or a repair
+// that runs on its own).
+func (s *Service) openRooms(ctx context.Context, seen *repairSeen) (map[string]roomRow, error) {
 	out := map[string]roomRow{}
+	var servers []MediaServer
+	if seen != nil {
+		for id, r := range seen.rooms {
+			out[id] = r
+		}
+		servers = seen.servers
+	} else {
+		var err error
+		if servers, err = s.store.MediaServersNotRemoved(ctx); err != nil {
+			return nil, err
+		}
+	}
 	for _, server := range servers {
+		if seen != nil && seen.read[server.ID] {
+			continue
+		}
 		rooms, err := s.store.openRoomsOn(ctx, server)
 		if err != nil {
 			return nil, err
@@ -176,11 +179,42 @@ func (s *Service) openRooms(ctx context.Context) (map[string]roomRow, error) {
 	return out, nil
 }
 
+// repairState is one replica's memory of the repair: when it last judged the holds of
+// bookings still to come, and how many booking rows it has read (a test asks the second).
+type repairState struct {
+	mu               sync.Mutex
+	lastBookingJudge time.Time
+	bookingReads     atomic.Int64
+}
+
+// bookingJudgeDue says whether this replica judges the holds of bookings still to come on
+// this pass, and records that it does (bookingJudgeEvery).
+func (s *Service) bookingJudgeDue(now time.Time) bool {
+	st := s.repair
+	if st == nil {
+		return true
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.lastBookingJudge.IsZero() && now.Sub(st.lastBookingJudge) < bookingJudgeEvery {
+		return false
+	}
+	st.lastBookingJudge = now
+	return true
+}
+
 // repairHolds is one repair pass over the ledger at now (see the file note): it removes
 // the holds whose source says they mean nothing, extends the holds of open-ended calls that
 // are still open, and trims holds that ended more than seven days ago. It tries every hold
 // and answers the first failure with the counts of what it did.
 func (s *Service) repairHolds(ctx context.Context, now time.Time) (removed, extended, trimmed int, err error) {
+	return s.repairHoldsWith(ctx, now, nil)
+}
+
+// repairHoldsWith is repairHolds over what the reconcile pass already read (seen, or nil).
+// Only the counts of repairs that were made are returned: a delete or extension that failed
+// is the first error and counts nothing.
+func (s *Service) repairHoldsWith(ctx context.Context, now time.Time, seen *repairSeen) (removed, extended, trimmed int, err error) {
 	var first error
 	note := func(e error) {
 		if e != nil && first == nil {
@@ -197,10 +231,11 @@ func (s *Service) repairHolds(ctx context.Context, now time.Time) (removed, exte
 			break
 		}
 	}
-	open, err := s.openRooms(ctx)
+	open, err := s.openRooms(ctx, seen)
 	if err != nil {
 		return removed, extended, trimmed, err
 	}
+	judgeBookings := s.bookingJudgeDue(now)
 	after := ""
 	for {
 		page, e := s.store.holdsPage(ctx, after, repairPage)
@@ -208,8 +243,15 @@ func (s *Service) repairHolds(ctx context.Context, now time.Time) (removed, exte
 			return removed, extended, trimmed, e
 		}
 		for _, h := range page {
+			// A booking hold is judged only when due, and never once its window ended.
+			if h.Kind == "booking" && (!judgeBookings || !h.Window.End.After(now)) {
+				continue
+			}
 			verdict, e := s.repairOne(ctx, h, open, now)
 			note(e)
+			if e != nil {
+				continue
+			}
 			switch verdict {
 			case holdRemove:
 				removed++
@@ -237,6 +279,9 @@ func (s *Service) holdSource(ctx context.Context, h holdRow, open map[string]roo
 		room, err := s.store.clusterRoom(ctx, h.SourceID)
 		return room, nil, err
 	case "booking":
+		if s.repair != nil {
+			s.repair.bookingReads.Add(1)
+		}
 		booking, err := s.store.clusterBooking(ctx, h.SourceID)
 		return nil, booking, err
 	}
@@ -280,11 +325,11 @@ func (s *Service) repairOne(ctx context.Context, h holdRow, open map[string]room
 	return holdKeep, nil
 }
 
-// repairHoldsQuietly is the repair pass as the reconcile pass runs it: a replica with no
-// ledger database has no ledger to repair and answers nothing, and the counts are logged
-// when anything changed.
-func (s *Service) repairHoldsQuietly(ctx context.Context) error {
-	removed, extended, trimmed, err := s.repairHolds(ctx, s.now())
+// repairHoldsQuietly is the repair pass as the reconcile pass runs it, over the servers and
+// rooms it read: a replica with no ledger database has no ledger to repair and answers
+// nothing, and the counts are logged when anything changed.
+func (s *Service) repairHoldsQuietly(ctx context.Context, seen *repairSeen) error {
+	removed, extended, trimmed, err := s.repairHoldsWith(ctx, s.now(), seen)
 	if removed+extended+trimmed > 0 {
 		s.logger.Info("calls: repaired the capacity ledger", "component", pluginName,
 			"removed", removed, "extended", extended, "trimmed", trimmed)
@@ -303,7 +348,7 @@ func (s *Service) repairHoldsQuietly(ctx context.Context) error {
 // that has no hold is given one, WRITTEN WITHOUT ASKING WHETHER IT FITS. The booking was
 // accepted and the call is running; refusing either now would change nothing but the ledger's
 // honesty, and a ledger that leaves them out lets the next decision overbook the pool. Each
-// restoration is counted as a hold_restored capacity event so the operator sees how often the
+// restoration is counted as a hold_restored_booking or hold_restored_room capacity event so the operator sees how often the
 // write order's failure window was hit. It answers how many holds it wrote and the first
 // failure.
 //
@@ -394,13 +439,13 @@ func (s *Service) restoreBookingHold(ctx context.Context, site callrules.SiteRef
 	if err := s.store.putHold(ctx, hold); err != nil {
 		return false, err
 	}
-	s.noteCapacityEvent(ctx, "hold_restored", "booking", b.SiteID, now)
+	s.noteCapacityEvent(ctx, "hold_restored_booking", "", b.SiteID, now)
 	return true, nil
 }
 
 // auditRooms restores the hold of every open, admitted call that lacks one.
 func (s *Service) auditRooms(ctx context.Context, now time.Time) (int, error) {
-	open, err := s.openRooms(ctx)
+	open, err := s.openRooms(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -427,11 +472,12 @@ func (s *Service) auditRooms(ctx context.Context, now time.Time) (int, error) {
 	return added, first
 }
 
-// restoreRoomHold writes the hold an open, admitted call should have and has not. The window
-// is what the call still holds from now on: a configured call's is its configured length
-// from its start (nothing is written when that has passed: the call is about to end), an
-// open-ended call's is a day from now (the repair keeps it ahead of the call), and a booked
-// call's runs to its booked end, or ten minutes marked overrun when that has passed.
+// restoreRoomHold writes the hold an open, admitted call should have and has not: the window
+// its opening held, from now on. An open-ended call's is a day from now (the repair keeps it
+// ahead of the call); a booked call with no configuration holds its booking's length from
+// its opening, so one that opened late and still runs keeps counting; any other call's is
+// its configured shape's window from its start. The part before now is dropped, and nothing
+// is written when no part is left (the call is about to end).
 func (s *Service) restoreRoomHold(ctx context.Context, hint roomRow, now time.Time) (bool, error) {
 	if existing, err := s.store.holdByID(ctx, roomHoldID(hint.ID)); err != nil || existing != nil {
 		return false, err
@@ -459,19 +505,34 @@ func (s *Service) restoreRoomHold(ctx context.Context, hint roomRow, now time.Ti
 	}
 	hold := holdRow{HoldID: roomHoldID(room.ID), Pool: mediaPool, SiteID: room.SiteID, Kind: "room", SourceID: room.ID, Load: sh.load}
 	switch {
-	case room.ScheduledCallID != "":
-		end := now.Add(bookingOverrunHold)
-		hold.Overrun = true
-		if b, err := s.store.clusterBooking(ctx, room.ScheduledCallID); err != nil {
-			return false, err
-		} else if b != nil && b.End.After(now) {
-			end, hold.Overrun = b.End, false
-		}
-		hold.Window = callrules.Interval{Start: now, End: end}
 	case openEnded(*room):
+		// No end of its own: a day from now, which the repair then keeps ahead of the call.
 		hold.Window = callrules.Interval{Start: now, End: now.Add(openEndedHold)}
+	case room.ScheduledCallID != "" && room.UsageConfig == "":
+		// A booked call with no configuration held its booking's length from its OPENING
+		// (shapeOf), so a call opened late still runs its whole length: rebuild that window
+		// (an unusable length is the day shapeOf falls back to), not one that ends at the
+		// booked end while the call is still running.
+		minutes := openEndedMinutes
+		b, err := s.store.clusterBooking(ctx, room.ScheduledCallID)
+		if err != nil {
+			return false, err
+		}
+		if b != nil {
+			if m := int(b.End.Sub(b.Start) / time.Minute); m >= 1 && m <= openEndedMinutes {
+				minutes = m
+			}
+		}
+		hold.Window = openingShape{load: sh.load, minutes: minutes}.window(room.callStart())
 	default:
+		// A configured call, a booked configured call or a usage preview: the shape's
+		// own window from its opening.
 		hold.Window = sh.window(room.callStart())
+	}
+	// Decisions ask only about time from now on, so the part before now is dropped; a window
+	// that has already ended holds nothing (the call is past what it held).
+	if hold.Window.Start.Before(now) {
+		hold.Window.Start = now
 	}
 	if !hold.Window.End.After(now) {
 		return false, nil
@@ -479,7 +540,7 @@ func (s *Service) restoreRoomHold(ctx context.Context, hint roomRow, now time.Ti
 	if err := s.store.putHold(ctx, hold); err != nil {
 		return false, err
 	}
-	s.noteCapacityEvent(ctx, "hold_restored", "room", room.SiteID, now)
+	s.noteCapacityEvent(ctx, "hold_restored_room", "", room.SiteID, now)
 	return true, nil
 }
 

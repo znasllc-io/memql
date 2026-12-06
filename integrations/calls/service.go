@@ -153,7 +153,10 @@ const (
 // Service is the calls service. New builds it beside the integration's operator acts,
 // over the same store, gate pool, pepper, clock and randomness.
 type Service struct {
-	lifecycle           *lifecycleScans
+	lifecycle *lifecycleScans
+	// repair is the capacity repair's own state (capacity_reconcile.go); nil judges every
+	// pass. A pointer because a Service is copied by value.
+	repair              *repairState
 	portraitMaintenance *portraitMaintenanceState
 	portraitStorage     PortraitStorage
 	guestRetirement     *guestRetirementScan

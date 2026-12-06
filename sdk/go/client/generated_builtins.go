@@ -896,7 +896,7 @@ func CalendarOccurrencesInWindowBuild(args CalendarOccurrencesInWindowArgs) stri
 }
 
 // CallsCapacity -- Each day's peak load against capacity, for the runbook and for checking a rollout.
-// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, calls, talkLoad}}]}. days is 1 to 90, from today in UTC, 14 when absent.
+// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, talkLoad, callsLimited, calls?}}]}. A calls limit of 0 means NO limit on calls: then callsLimited is false and calls is left out, so a 0 is never read as a pool already full. days is 1 to 90, from today in UTC, 14 when absent.
 type CallsCapacityArgs struct {
 	Days    int
 	DaysSet bool // set true to send an explicit zero; nonzero values are always sent

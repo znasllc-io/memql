@@ -37,8 +37,9 @@ type holdRow struct {
 	Window     callrules.Interval
 	Load       callrules.Load
 	Overrun    bool
-	// CreatedAt is when the row was first written, read only by holdsPage (the repair
-	// pass judges a hold's age by it); a hold being written leaves it zero.
+	// CreatedAt is when the row was first written, by the service clock (putHold stamps
+	// it), which the repair pass judges a hold's age by. Every read carries it; a hold
+	// being written leaves it zero.
 	CreatedAt time.Time
 }
 
@@ -63,7 +64,10 @@ func (s *Store) ledger() (*bun.DB, error) {
 	return db, nil
 }
 
-const holdColumns = `hold_id, pool, site_id, kind, source_id, generation, starts_at, ends_at, seats, calls, talk_load, overrun`
+// holdWriteColumns is what a write names; holdColumns is what every read selects, with
+// created_at last, and scanHolds is the one scanner of that list.
+const holdWriteColumns = `hold_id, pool, site_id, kind, source_id, generation, starts_at, ends_at, seats, calls, talk_load, overrun`
+const holdColumns = holdWriteColumns + `, created_at`
 
 func scanHolds(rows interface {
 	Next() bool
@@ -76,10 +80,10 @@ func scanHolds(rows interface {
 	for rows.Next() {
 		var h holdRow
 		if err := rows.Scan(&h.HoldID, &h.Pool, &h.SiteID, &h.Kind, &h.SourceID, &h.Generation,
-			&h.Window.Start, &h.Window.End, &h.Load.Seats, &h.Load.Calls, &h.Load.TalkLoad, &h.Overrun); err != nil {
+			&h.Window.Start, &h.Window.End, &h.Load.Seats, &h.Load.Calls, &h.Load.TalkLoad, &h.Overrun, &h.CreatedAt); err != nil {
 			return nil, err
 		}
-		h.Window.Start, h.Window.End = h.Window.Start.UTC(), h.Window.End.UTC()
+		h.Window.Start, h.Window.End, h.CreatedAt = h.Window.Start.UTC(), h.Window.End.UTC(), h.CreatedAt.UTC()
 		out = append(out, h)
 	}
 	return out, rows.Err()
@@ -105,7 +109,9 @@ func (s *Store) holdsOverlapping(ctx context.Context, pool string, w callrules.I
 }
 
 // putHold writes a hold, replacing the one with the same id (a retry or a
-// re-extension is the same row; created_at is kept).
+// re-extension is the same row; created_at is kept). A new row's created_at is the
+// service clock's, not the database's, because the repair judges a hold's age against
+// that clock (a second clock made a test's backdated hold look old to a real one).
 //
 // A hold whose end is not after its start, or that is longer than longestHold, is
 // refused and nothing is written: holdsOverlapping's one index range would never
@@ -123,8 +129,8 @@ func (s *Store) putHold(ctx context.Context, h holdRow) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx,
-		`INSERT INTO calls_capacity_holds (`+holdColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO calls_capacity_holds (`+holdWriteColumns+`, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (hold_id) DO UPDATE SET
 		   pool = EXCLUDED.pool, site_id = EXCLUDED.site_id, kind = EXCLUDED.kind,
 		   source_id = EXCLUDED.source_id, generation = EXCLUDED.generation,
@@ -132,7 +138,7 @@ func (s *Store) putHold(ctx context.Context, h holdRow) error {
 		   seats = EXCLUDED.seats, calls = EXCLUDED.calls, talk_load = EXCLUDED.talk_load,
 		   overrun = EXCLUDED.overrun`,
 		h.HoldID, h.Pool, h.SiteID, h.Kind, h.SourceID, h.Generation,
-		h.Window.Start.UTC(), h.Window.End.UTC(), h.Load.Seats, h.Load.Calls, h.Load.TalkLoad, h.Overrun)
+		h.Window.Start.UTC(), h.Window.End.UTC(), h.Load.Seats, h.Load.Calls, h.Load.TalkLoad, h.Overrun, s.clockNow().UTC())
 	return err
 }
 
@@ -181,22 +187,11 @@ func (s *Store) holdsPage(ctx context.Context, after string, limit int) ([]holdR
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx,
-		`SELECT `+holdColumns+`, created_at FROM calls_capacity_holds WHERE hold_id > ? ORDER BY hold_id LIMIT ?`, after, limit)
+		`SELECT `+holdColumns+` FROM calls_capacity_holds WHERE hold_id > ? ORDER BY hold_id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []holdRow
-	for rows.Next() {
-		var h holdRow
-		if err := rows.Scan(&h.HoldID, &h.Pool, &h.SiteID, &h.Kind, &h.SourceID, &h.Generation,
-			&h.Window.Start, &h.Window.End, &h.Load.Seats, &h.Load.Calls, &h.Load.TalkLoad, &h.Overrun, &h.CreatedAt); err != nil {
-			return nil, err
-		}
-		h.Window.Start, h.Window.End, h.CreatedAt = h.Window.Start.UTC(), h.Window.End.UTC(), h.CreatedAt.UTC()
-		out = append(out, h)
-	}
-	return out, rows.Err()
+	return scanHolds(rows)
 }
 
 // holdByID is one hold as stored, with its CreatedAt, or nil. Read straight from the
@@ -206,22 +201,15 @@ func (s *Store) holdByID(ctx context.Context, holdID string) (*holdRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	var h holdRow
-	rows, err := db.QueryContext(ctx,
-		`SELECT `+holdColumns+`, created_at FROM calls_capacity_holds WHERE hold_id = ?`, holdID)
+	rows, err := db.QueryContext(ctx, `SELECT `+holdColumns+` FROM calls_capacity_holds WHERE hold_id = ?`, holdID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	if !rows.Next() {
-		return nil, rows.Err()
-	}
-	if err := rows.Scan(&h.HoldID, &h.Pool, &h.SiteID, &h.Kind, &h.SourceID, &h.Generation,
-		&h.Window.Start, &h.Window.End, &h.Load.Seats, &h.Load.Calls, &h.Load.TalkLoad, &h.Overrun, &h.CreatedAt); err != nil {
+	holds, err := scanHolds(rows)
+	if err != nil || len(holds) == 0 {
 		return nil, err
 	}
-	h.Window.Start, h.Window.End, h.CreatedAt = h.Window.Start.UTC(), h.Window.End.UTC(), h.CreatedAt.UTC()
-	return &h, rows.Err()
+	return &holds[0], nil
 }
 
 // deleteHoldsEndedBefore removes at most limit holds that ended before t and says
@@ -281,4 +269,12 @@ func (s *Store) capacityEventCounts(ctx context.Context, since time.Time) (map[s
 		out[key] += n
 	}
 	return out, rows.Err()
+}
+
+// clockNow is the service clock the store was given (plugin.go), or the wall clock.
+func (s *Store) clockNow() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }

@@ -367,8 +367,9 @@ that frees.
 
 The admission writes the hold, from now for the call's length, and then the room
 (`capacityWaiting` false, `capacityAdmittedAt` set), so a crash between the two leaves a
-hold that the opener's next poll writes again, and that counts until its window ends if no
-poll comes, never an admitted call with no hold. **A call's time starts at its
+hold that the opener's next poll writes again, and that the repair removes once it is two
+minutes old if no poll comes (the ledger's repair, below), never an admitted call with no
+hold. **A call's time starts at its
 admission**: a waiting call's funding deadline does not run, and is set to the admission
 plus the call's length when it is admitted; every other limit counted from a call's start
 (messages, questions, reports, processing, the transcript's span) counts from the
@@ -418,7 +419,8 @@ A hold is written before the row it covers and removed after it, so a crash leav
 that over-counts and never a row that holds nothing. Two passes bring the ledger back to the
 rows (`integrations/calls/capacity_reconcile.go`):
 
-- **The repair**, inside the reconcile pass every 30 seconds. It **removes** a hold whose
+- **The repair**, inside the reconcile pass every 30 seconds, over the media servers and open
+  rooms that pass has already read. It **removes** a hold whose
   source is gone, cancelled, ended, started (a booking), of another generation (a booking
   that was moved) or still waiting for capacity (a room), once the hold is two minutes
   old: a younger hold may only be a row not yet written. It **extends** the hold of a call
@@ -433,17 +435,34 @@ rows (`integrations/calls/capacity_reconcile.go`):
   It gives a hold to every upcoming booking and every open, admitted call that has none,
   **even where the pool is already past capacity**: the booking was accepted and the call is
   running, and leaving them out would let the next decision overbook the pool. Each
-  restoration is counted as a `hold_restored` capacity event. A call whose opener waits for
-  capacity is given none, a private visit included. A booked call restored this way holds
-  from now to its booked end (ten minutes, marked `overrun`, once that has passed) and not the
-  window it first held. The audit is also how the ledger is first filled: **rooms and
+  restoration is counted as a `hold_restored_booking` or `hold_restored_room` capacity event.
+  A call whose opener waits for capacity is given none, a private visit included. A call
+  restored this way holds the window its opening held, from now on: a booked call with no
+  configuration its booking's length from its opening (so one that opened late and still runs
+  keeps counting to the end of that length, not to the booked end), a configured call or
+  a preview its own length, a call with no end of its own a day, and the part before now is
+  dropped. A call whose window has already ended gets none. The audit reads the bookings
+  through `callsLiveBookings`, one paginated server-only read of every booking still to come,
+  once a day, instead of a read per key: a key's reads cover every booking the key ever had.
+  The audit is also how the ledger is first filled: **rooms and
   bookings already open when this engine version first starts hold nothing until the audit
   restores their holds**, so right after a release an operator can run `callsCapacityAudit`
   once instead of waiting for 04:50 (and check the result with `callsCapacity`).
 
-Not verified against a live cluster: the repair's per-booking read costs one indexed read per
-booking hold every 30 seconds, which the near term and the schedule horizon bound; measure it
-before a deployable books far more than a few thousand calls ahead.
+What the repair reads, and why (Ruling 34). A room's hold is judged on every 30-second pass,
+from the open rooms the reconcile pass already read (a room that is not among them is read by
+id), because a room ends, waits or changes within a pass. A **booking's** hold is judged at
+most once every 10 minutes per replica, and a hold whose window has ended is never read at
+all (a no-show stays `scheduled`, so its hold would otherwise cost a read a pass for the week
+it is kept). That is enough because a booking hold's source changes only through booking
+writes, and each of them removes or moves the hold under the same gates in the same step: the
+repair is the backstop for a crash between the two writes. The cost is that a hold such a
+crash leaves can over-count for up to about 12 minutes (ten plus the two-minute age) instead
+of 2.5. The rejected alternative is one indexed read per booking hold every 30 seconds, which
+grows with everything booked inside the horizon on a path whose only job is that backstop.
+Not verified against a live cluster: the audit's daily `callsLiveBookings` walk and the
+by-id reads of the 10-minute booking pass at a production-sized booking count; measure before
+a deployable books far more than a few thousand calls ahead.
 
 ### Hosts
 
@@ -907,7 +926,9 @@ builtin callsMediaServers()
   `auditCallsCapacity` automation runs it daily at 04:50 and an operator runs it once right
   after a release. `callsCapacity(days)` (1 to 90, 14 when absent) answers, for each UTC day
   from today, its peak seats, calls and talk load beside the installation's capacity:
-  `{destination: "default", days: [{day, peak, capacity}]}`. The pool is the installation's
+  `{destination: "default", days: [{day, peak, capacity}]}`. A calls limit of 0 means **no
+  limit on calls** (commerce is off), so then `capacity.callsLimited` is false and
+  `capacity.calls` is left out, rather than a 0 that reads as a pool already full. The pool is the installation's
   one, but its limits are a commerce envelope's and the envelopes differ by destination, so
   the read reports under the envelope of the DEFAULT destination (the one a deployable that
   is neither the sandbox nor the production destination resolves, which is commerce off when
@@ -1959,9 +1980,10 @@ reaches it.
   worked out from its deployable's policy as it is when the call is admitted, not when it
   opened.
 - An orphan hold (one whose call ended without removing it, or whose room was never
-  written) counts until the repair pass removes it, which is at most about 2.5 minutes
-  after it was written: the repair runs every 30 seconds and leaves a hold under two
-  minutes old alone. A call open longer than a day keeps counting, because the repair
+  written) counts until the repair pass removes it: about 2.5 minutes after it was written
+  for a room's hold (the repair runs every 30 seconds and leaves a hold under two minutes
+  old alone), and up to about 12 minutes for a booking's, which a replica judges once every
+  10 minutes. A call open longer than a day keeps counting, because the repair
   extends an open-ended call's hold while its room is open. Rooms already open when this
   engine version first starts hold nothing until the audit restores their holds (the
   bookings are covered the same way), so they are not counted in the meantime; an

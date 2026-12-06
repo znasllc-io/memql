@@ -1259,7 +1259,7 @@ query scheduledCall callsBookingsWithoutReserve {
   shape callsScheduledCallFull
 }
 
-/// Every booking that has not started, ended or been cancelled and whose end has not passed, for the daily capacity audit (callsCapacityAudit), which restores a hold a booking should have and has not. Only the cluster's own walk scans across owners; the audit rereads each booking under its gates before it writes anything.
+/// Every booking that has not started, ended or been cancelled and whose end has not passed, for the daily capacity audit (callsCapacityAudit), which restores a hold a booking should have and has not. Only the cluster's own walk scans across owners; the audit rereads each booking under its gates before it writes anything. It is one paginated read a day instead of the per-key reads the brief named, because a key's reads cover every booking the key ever had.
 /// actor.userId scoping is not the fix: the walk crosses owners by design, and what @serverOnly withholds is the WIRE.
 @serverOnly
 @actor

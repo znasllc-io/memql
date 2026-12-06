@@ -126,8 +126,10 @@ type Store struct {
 	platformDB      func() *sql.DB
 	// ledgerDB is the capacity ledger's database (capacity_store.go); nil means none.
 	ledgerDB func() *bun.DB
-	engine   Engine
-	secrets  func(ctx context.Context, name string) (string, error)
+	// now is the service clock, which stamps a new hold's created_at; nil is the wall clock.
+	now     func() time.Time
+	engine  Engine
+	secrets func(ctx context.Context, name string) (string, error)
 	// logger says when the engine's read of a site's account failed (saveMediaSignals).
 	// New sets it; nil is quiet.
 	logger *slog.Logger

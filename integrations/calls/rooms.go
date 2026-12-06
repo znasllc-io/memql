@@ -96,10 +96,43 @@ func rowsAs(ctx context.Context, owner, siteAccount string) (context.Context, bo
 	return auth.ContextWithInternalOrigin(owned), true
 }
 
+// clusterRoom and clusterBooking read one row by id as the cluster, fresh, whoever owns it. They live beside clusterRowsAs, which stamps the
+// internal origin both @serverOnly-adjacent reads need (server_only_callers_stamp_test.go
+// asks the file that renders the call for the stamp).
+// The callsRoomById and callsScheduledCallById filters admit the cluster owner's actor.
+func (s *Store) clusterRoom(ctx context.Context, roomID string) (*roomRow, error) {
+	cluster, err := clusterRowsAs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := langparser.RenderCall("callsRoomById", map[string]any{"id": memql.BareShortId(roomID)})
+	rows, err := s.read(cluster, "a call", call, err)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	room := roomFromRow(rows[0])
+	return &room, nil
+}
+
+func (s *Store) clusterBooking(ctx context.Context, bookingID string) (*bookingRow, error) {
+	cluster, err := clusterRowsAs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := langparser.RenderCall("callsScheduledCallById", map[string]any{"id": memql.BareShortId(bookingID)})
+	rows, err := s.read(cluster, "a booking", call, err)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	b := bookingFromRow(rows[0])
+	return &b, nil
+}
+
 // clusterRowsAs is the context the calls integration's cluster-wide reads are made under -- a
 // media server's load and its open rooms (loadOn, openRoomsOn), the call a media webhook names
-// (roomForMediaRoom), the server-wide message rate (takeMessageRateOnce) and every deployable's
-// due transcripts (transcriptsDue) -- each a read that names no deployable: the cluster acting,
+// (roomForMediaRoom), the server-wide message rate (takeMessageRateOnce), every deployable's
+// due transcripts (transcriptsDue) and the capacity repair and audit's reads of a room or booking
+// (Store.clusterRoom, Store.clusterBooking, lifecyclePage) -- each a read that names no deployable: the cluster acting,
 // with internal origin, roots only and fresh, as readAsCluster's reads are.
 func clusterRowsAs(ctx context.Context) (context.Context, error) {
 	cluster, err := asCluster(ctx)

@@ -222,6 +222,7 @@ func New(d Deps) *Integration {
 	}
 	i.store.platformDB = d.GateDB
 	i.store.ledgerDB = d.BunDB
+	i.store.now = i.now
 	if i.logger == nil {
 		i.logger = slog.Default()
 	}
@@ -238,6 +239,7 @@ func New(d Deps) *Integration {
 	}
 	i.service = &Service{
 		lifecycle: &lifecycleScans{},
+		repair:    &repairState{},
 		store:     i.store, gateDB: i.gateDB, pepper: i.pepper, random: i.random, testerCodes: siteaccess.NewGraphStore(d.Engine),
 		now: i.now, media: media, logger: i.logger, guestRetirement: &guestRetirementScan{}, portraitMaintenance: &portraitMaintenanceState{},
 		invitationSender: d.MailSender, talkLoad: d.TranscriptionTalkers,

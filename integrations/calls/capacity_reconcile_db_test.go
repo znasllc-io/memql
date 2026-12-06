@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -15,7 +16,10 @@ import (
 // capacity_reconcile_db_test.go -- the hold repair, the daily audit and the operator reads
 // (capacity_reconcile.go, plan task E8) against a real engine and database. A ledger test
 // owns the installation-wide pool (newLedgerWorld). A hold's age is judged by its created_at,
-// which the database stamps, so a test ages a hold by writing created_at itself.
+// which putHold stamps from the service clock, so a test ages a hold by writing created_at
+// itself. A booking hold is judged at most once every bookingJudgeEvery per replica
+// (Ruling 34), so a test that calls repairHolds twice over booking holds moves its clock by
+// that between the calls.
 
 // ageHold sets a hold's created_at to age before the service's clock, as if it had been
 // written that long ago.
@@ -89,6 +93,7 @@ func TestRepairRemovesOrphanHoldsAfterTwoMinutes(t *testing.T) {
 	require.NotNil(t, cw.holdOf(bookingHoldID(cancelled.ID, 0)))
 
 	require.NoError(t, cw.svc.Cancel(ctx, cancelSess, cancelled.ID))
+	cw.clock.Advance(bookingJudgeEvery)
 	cw.orphan(bookingHoldID(cancelled.ID, 0), "booking", cancelled.ID, 0, 3*time.Minute)
 	removed, _, _, err = replica.repairHolds(ctx, replica.now())
 	require.NoError(t, err)
@@ -110,16 +115,17 @@ func TestRepairKeepsAFreshHold(t *testing.T) {
 	require.Zero(t, removed+extended+trimmed)
 	require.NotNil(t, cw.holdOf("room:fresh"))
 	require.NotNil(t, cw.holdOf("booking:fresh:0"))
-	// Two minutes on, the same holds are orphans.
-	removed, _, _, err = cw.svc.repairHolds(context.Background(), cw.clock.Now().Add(2*time.Minute))
+	// Ten minutes on (the booking holds' next judgment), the same holds are orphans.
+	removed, _, _, err = cw.svc.repairHolds(context.Background(), cw.clock.Now().Add(bookingJudgeEvery))
 	require.NoError(t, err)
 	require.Equal(t, 2, removed)
 }
 
 // TestRepairExtendsAnOpenEndedHold: a call with no configuration holds a day from its
 // opening and its hold is kept ahead of it while the room is open, so a call open for
-// three days still counts. A hold with most of its day left is not rewritten, and a
-// configured call's hold, which has an end of its own, is never extended.
+// three days still counts. A hold with most of its day left is not rewritten. That a
+// configured call, a booked call, a usage preview and a private visit are NEVER extended
+// is TestJudgeHoldOverEachKindAndState's.
 func TestRepairExtendsAnOpenEndedHold(t *testing.T) {
 	cw := newLedgerWorld(t, "caprepairextend", worldSeats)
 	if cw == nil {
@@ -153,7 +159,9 @@ func TestRepairExtendsAnOpenEndedHold(t *testing.T) {
 		cw.clock.Advance(13 * time.Hour)
 	}
 
-	// The call ends: its hold goes with it and is not extended again.
+	// The call's hold is gone (the call's end removes it, which this test stands in for by
+	// deleting it directly while the room stays as it is): a missing hold is not extended
+	// again, because the repair judges the holds that exist.
 	require.NoError(t, cw.calls.store.deleteHold(ctx, holdID))
 	_, extended, _, err = cw.svc.repairHolds(ctx, cw.clock.Now())
 	require.NoError(t, err)
@@ -217,8 +225,8 @@ func TestAuditRestoresAMissingHoldEvenPastCapacity(t *testing.T) {
 	require.Equal(t, wantRoom.Load, gotRoom.Load)
 	require.Equal(t, "room", gotRoom.Kind)
 	require.Equal(t, wantRoom.Window.End.Sub(wantRoom.Window.Start), gotRoom.Window.End.Sub(gotRoom.Window.Start))
-	require.Equal(t, before["hold_restored:booking"]+1, cw.capacityEvents()["hold_restored:booking"])
-	require.Equal(t, before["hold_restored:room"]+1, cw.capacityEvents()["hold_restored:room"])
+	require.Equal(t, before["hold_restored_booking"]+1, cw.capacityEvents()["hold_restored_booking"])
+	require.Equal(t, before["hold_restored_room"]+1, cw.capacityEvents()["hold_restored_room"])
 
 	added, err = cw.svc.auditHolds(ctx, cw.clock.Now())
 	require.NoError(t, err)
@@ -273,7 +281,7 @@ func TestCapacityDaysReportsTheInstallationPoolUnderTheDefaultDestination(t *tes
 
 // TestCallsCapacityIsClusterOwnerOnly: the three operator builtins answer a cluster owner
 // and nobody else, whatever part they hold, and none runs inside a run. The audit is also
-// the cluster's own automation's act (the automation path is events_db_test.go's table).
+// the cluster's own automation's act (the automation path is TestCapacityAuditRunsForItsAutomationAndAClusterOwnerOnly).
 func TestCallsCapacityIsClusterOwnerOnly(t *testing.T) {
 	cw := newLedgerWorld(t, "capoperator", worldSeats)
 	if cw == nil {
@@ -296,6 +304,7 @@ func TestCallsCapacityIsClusterOwnerOnly(t *testing.T) {
 		inRun := common.ContextWithRun(actorContext(cw.operator, auth.RoleOwner), common.RunContext{RunId: "run-" + cw.suffix})
 		_, err = cw.builtin(inRun, name, args)
 		require.Error(t, err, "%s ran inside a run", name)
+		require.Contains(t, requireSentence(t, err), "run", "%s: the refusal does not say a run is the reason", name)
 	}
 
 	rows, err := cw.builtin(actorContext(cw.operator, auth.RoleOwner), "callsCapacityHolds", window)
@@ -330,14 +339,188 @@ func TestCapacityAuditRunsForItsAutomationAndAClusterOwnerOnly(t *testing.T) {
 	internal := func(ac *auth.AccessContext) context.Context {
 		return auth.ContextWithInternalOrigin(auth.ContextWithAccess(ctx, ac))
 	}
-	_, err := cw.calls.handleCapacityAudit(internal(auth.AutomationActor(auth.AutomationOriginEngine, capacityAuditAutomation)), nil, 0)
+	// Every automation step carries a run, so the daily audit is asked WITH one: a handler
+	// that checked the run before the automation would refuse the daily pass.
+	withRun := func(c context.Context) context.Context {
+		return common.ContextWithRun(c, common.RunContext{RunId: "run-" + cw.suffix})
+	}
+	_, err := cw.calls.handleCapacityAudit(withRun(internal(auth.AutomationActor(auth.AutomationOriginEngine, capacityAuditAutomation))), nil, 0)
 	require.NoError(t, err)
 	for name, caller := range map[string]context.Context{
 		"another automation":                     internal(auth.AutomationActor(auth.AutomationOriginEngine, reconcileAutomation)),
 		"a pack's automation of the same name":   internal(auth.AutomationActor(auth.AutomationOriginOther, capacityAuditAutomation)),
 		"the automation without internal origin": auth.ContextWithClientOrigin(auth.ContextWithAccess(ctx, auth.AutomationActor(auth.AutomationOriginEngine, capacityAuditAutomation))),
 	} {
-		_, err := cw.calls.handleCapacityAudit(caller, nil, 0)
+		_, err := cw.calls.handleCapacityAudit(withRun(caller), nil, 0)
 		require.Error(t, err, "%s ran the capacity audit", name)
 	}
+}
+
+// TestAuditLeavesAWaitingPrivateVisitWithoutAHold (Ruling 23, private visits included): a
+// saved private room's visit that waits for seats holds nothing until its turn admits it,
+// so the audit gives it none, where it would restore a plain admitted visit's.
+func TestAuditLeavesAWaitingPrivateVisitWithoutAHold(t *testing.T) {
+	pw := newLedgerPrivateWorld(t, "capauditprivate", worldSeats)
+	if pw == nil {
+		return
+	}
+	room := pw.saved("Garage")
+	pw.fill(pw.clock.Now().Add(-time.Minute), 20, worldSeats, 0)
+	start, err := pw.enter(pw.svc, pw.first, room.ID)
+	require.NoError(t, err)
+	requireCapacityWait(t, start.Join, "seats", 1)
+	require.Nil(t, pw.holdOf(roomHoldID(start.Call.ID)), "a waiting visit holds nothing")
+	added, err := pw.svc.auditHolds(context.Background(), pw.clock.Now())
+	require.NoError(t, err)
+	require.Zero(t, added, "the audit gave a waiting private visit a hold")
+	require.Nil(t, pw.holdOf(roomHoldID(start.Call.ID)))
+}
+
+// TestAuditRestoresALateOpenedBookedCallWithItsWholeLength (review I1): a booked call that
+// opened twenty minutes late held its whole booked length from its opening, to 80 minutes
+// past the booked start. Its hold, deleted, comes back with that window cut to start now:
+// not one that ends at the booked end while the call still runs, and not the ten-minute
+// overrun the first version gave it.
+func TestAuditRestoresALateOpenedBookedCallWithItsWholeLength(t *testing.T) {
+	cw := newLedgerWorld(t, "capauditlate", worldSeats)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	base := cw.clock.Now().Truncate(time.Hour).Add(2 * time.Hour)
+	booked, err := cw.bookAt(cw.host(), base, 60)
+	require.NoError(t, err)
+	cw.advanceTo(base.Add(20 * time.Minute))
+	joined, _, err := cw.joinBy(callrules.JoinBody{HostToken: booked.HostToken, Name: "Host"})
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, joined.Outcome, "%+v", joined)
+	holdID := roomHoldID(cw.roomOf(booked.ID))
+	opened := cw.holdOf(holdID)
+	require.NotNil(t, opened)
+	require.NoError(t, cw.calls.store.deleteHold(ctx, holdID))
+
+	// Past the booked end, with the call still running: the rest of its opening's window.
+	now := base.Add(65 * time.Minute)
+	cw.advanceTo(now)
+	added, err := cw.svc.auditHolds(ctx, now)
+	require.NoError(t, err)
+	require.Equal(t, 1, added)
+	got := cw.holdOf(holdID)
+	require.NotNil(t, got)
+	require.Equal(t, callrules.Interval{Start: now, End: opened.Window.End}, got.Window,
+		"the restored window is the opening's, from now: the call opened late and still runs its whole booked length")
+	require.False(t, got.Overrun)
+}
+
+// TestRepairReadsBookingHoldsOnceEveryTenMinutes (Ruling 34): a replica judges the holds of
+// bookings still to come once per bookingJudgeEvery, while a room's hold is judged on every
+// pass. An orphan booking hold written after a judgment survives the passes before the next
+// one and goes at it; an orphan room hold goes on the very next pass.
+func TestRepairReadsBookingHoldsOnceEveryTenMinutes(t *testing.T) {
+	cw := newLedgerWorld(t, "caprepaircadence", worldSeats)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	reads := func() int64 { return cw.svc.repair.bookingReads.Load() }
+	_, _, _, err := cw.svc.repairHolds(ctx, cw.clock.Now())
+	require.NoError(t, err)
+
+	cw.orphan("booking:cadence:0", "booking", "cadence", 0, 3*time.Minute)
+	cw.orphan("room:cadence", "room", "cadence", 0, 3*time.Minute)
+	before := reads()
+	cw.clock.Advance(2 * time.Minute)
+	removed, _, _, err := cw.svc.repairHolds(ctx, cw.clock.Now())
+	require.NoError(t, err)
+	require.Equal(t, 1, removed, "only the room's hold is judged on a pass inside the booking cadence")
+	require.Nil(t, cw.holdOf("room:cadence"))
+	require.NotNil(t, cw.holdOf("booking:cadence:0"))
+	require.Equal(t, before, reads(), "a booking was read inside the cadence")
+
+	cw.clock.Advance(bookingJudgeEvery)
+	removed, _, _, err = cw.svc.repairHolds(ctx, cw.clock.Now())
+	require.NoError(t, err)
+	require.Equal(t, 1, removed)
+	require.Nil(t, cw.holdOf("booking:cadence:0"))
+	require.Greater(t, reads(), before)
+}
+
+// TestRepairNeverReadsABookingForAnEndedBookingHold (Ruling 34): a no-show booking stays
+// scheduled and its hold is kept a week past its end, but a hold whose window has ended can
+// change no decision, so its booking is not read at all, on a pass that judges bookings.
+func TestRepairNeverReadsABookingForAnEndedBookingHold(t *testing.T) {
+	cw := newLedgerWorld(t, "caprepairended", worldSeats)
+	if cw == nil {
+		return
+	}
+	now := cw.clock.Now()
+	require.NoError(t, cw.calls.store.putHold(context.Background(), holdRow{
+		HoldID: "booking:noshow:0", Pool: mediaPool, SiteID: cw.site, Kind: "booking", SourceID: "noshow",
+		Window: callrules.Interval{Start: now.Add(-3 * time.Hour), End: now.Add(-2 * time.Hour)}, Load: callrules.Load{Seats: 4, Calls: 1},
+	}))
+	cw.ageHold("booking:noshow:0", 3*time.Hour)
+	before := cw.svc.repair.bookingReads.Load()
+	removed, _, trimmed, err := cw.svc.repairHolds(context.Background(), now)
+	require.NoError(t, err)
+	require.Zero(t, removed+trimmed)
+	require.NotNil(t, cw.holdOf("booking:noshow:0"), "an ended booking hold is kept for the week, for diagnosis")
+	require.Equal(t, before, cw.svc.repair.bookingReads.Load(), "its booking was read")
+}
+
+// TestReconcileRepairsFromTheRoomsItAlreadyRead: the repair runs inside Reconcile over the
+// servers and rooms the pass read (Ruling 34), so an orphan room hold is removed by a
+// reconcile pass and a live call's hold stays.
+func TestReconcileRepairsFromTheRoomsItAlreadyRead(t *testing.T) {
+	cw := newLedgerWorld(t, "capreconcilerepair", worldSeats)
+	if cw == nil {
+		return
+	}
+	_, live := cw.started("Live")
+	cw.ageHold(roomHoldID(live.Call.ID), 10*time.Minute)
+	cw.orphan("room:gone", "room", "gone", 0, 3*time.Minute)
+	require.NoError(t, cw.svc.Reconcile(context.Background()))
+	require.Nil(t, cw.holdOf("room:gone"))
+	require.NotNil(t, cw.holdOf(roomHoldID(live.Call.ID)))
+}
+
+// TestCapacityDaysDefaultDestinationIsNotTheSandbox (Ruling 32, review M10): with the
+// installation's destinations named, the read sits on the envelope of a site with no
+// destination of its own (commerce off, media seats alone), and answers; the sandbox
+// destination, whose mock envelope is not configured here, is refused admission. A read
+// that took any named destination's site would fail where this one answers.
+func TestCapacityDaysDefaultDestinationIsNotTheSandbox(t *testing.T) {
+	cw := newLedgerWorld(t, "capdaysdest", worldSeats)
+	if cw == nil {
+		return
+	}
+	data, err := json.Marshal(callrules.Destinations{Website: cw.site, Sandbox: cw.site, Production: cw.second, SandboxHost: "sandbox.example.com", ProductionHost: "example.com"})
+	require.NoError(t, err)
+	t.Setenv("MEMQL_CALLS_DESTINATIONS", string(data))
+	t.Setenv("MEMQL_CALLS_COMMERCE_MODE", "mock")
+	cw.svc.commerce = nil
+	ctx := context.Background()
+	_, err = cw.svc.capacityOn(ctx, cw.site)
+	require.Error(t, err, "the sandbox destination's envelope is not configured in this test")
+	days, err := cw.svc.capacityDays(ctx, cw.clock.Now().UTC().Truncate(24*time.Hour), 1)
+	require.NoError(t, err)
+	require.Equal(t, worldSeats, days[0].Capacity.Seats)
+	require.Zero(t, days[0].Capacity.Calls, "commerce is off for a site with no destination: no limit on calls")
+}
+
+// TestCapacityReadSaysNoLimitOnCallsExplicitly (review M7): a calls limit of 0 is no limit,
+// not a pool already full, so the answer carries callsLimited false and leaves calls out.
+func TestCapacityReadSaysNoLimitOnCallsExplicitly(t *testing.T) {
+	cw := newLedgerWorld(t, "capnolimit", worldSeats)
+	if cw == nil {
+		return
+	}
+	rows, err := cw.builtin(actorContext(cw.operator, auth.RoleOwner), "callsCapacity", map[string]any{"days": 1})
+	require.NoError(t, err)
+	payload, _ := rows[0]["payload"].(map[string]any)
+	days, _ := payload["days"].([]any)
+	require.Len(t, days, 1)
+	capacity, _ := days[0].(map[string]any)["capacity"].(map[string]any)
+	require.Equal(t, false, capacity["callsLimited"])
+	require.NotContains(t, capacity, "calls", "a 0 would read as a full pool")
+	require.EqualValues(t, worldSeats, capacity["seats"])
 }

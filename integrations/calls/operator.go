@@ -609,7 +609,7 @@ func (i *Integration) handleCapacity(ctx context.Context, args map[string]any, _
 	}
 	days := 14
 	if v, ok := args["days"]; ok && v != nil {
-		n, ok := numberArg(v)
+		n, ok := wholeNumber(v)
 		if !ok || n < 1 || n > capacityDaysMax {
 			return nil, refuse("The capacity read covers 1 to %d days.", capacityDaysMax)
 		}
@@ -621,10 +621,17 @@ func (i *Integration) handleCapacity(ctx context.Context, args map[string]any, _
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, d := range rows {
+		// A calls limit of 0 means NO limit on calls (component/calls/capacity.go), not a
+		// limit of none, so the answer says so instead of printing a 0 a reader would take
+		// for a pool already over capacity: "callsLimited" is false and "calls" is left out.
+		capacity := map[string]any{"seats": d.Capacity.Seats, "talkLoad": d.Capacity.TalkLoad, "callsLimited": d.Capacity.Calls > 0}
+		if d.Capacity.Calls > 0 {
+			capacity["calls"] = d.Capacity.Calls
+		}
 		out = append(out, map[string]any{
 			"day":      d.Day.Format("2006-01-02"),
 			"peak":     map[string]any{"seats": d.Peak.Seats, "calls": d.Peak.Calls, "talkLoad": d.Peak.TalkLoad},
-			"capacity": map[string]any{"seats": d.Capacity.Seats, "calls": d.Capacity.Calls, "talkLoad": d.Capacity.TalkLoad},
+			"capacity": capacity,
 		})
 	}
 	return i.node("capacity", map[string]any{"destination": defaultDestination, "days": out})
@@ -663,18 +670,4 @@ func (i *Integration) handleCapacityHolds(ctx context.Context, args map[string]a
 		})
 	}
 	return i.node("capacityHolds", map[string]any{"holds": holds, "total": len(rows)})
-}
-
-// numberArg is a whole number argument, as the engine hands it (a JSON number is a float64).
-func numberArg(v any) (int, bool) {
-	switch n := v.(type) {
-	case int:
-		return n, true
-	case int64:
-		return num.ClampInt64(n), true
-	case float64:
-		whole, ok := num.WholeInt64(n)
-		return num.ClampInt64(whole), ok
-	}
-	return 0, false
 }

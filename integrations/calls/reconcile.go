@@ -135,6 +135,9 @@ const mediaCallBound = 10 * time.Second
 // reconcileTally is what one pass changed, for its log line.
 type reconcileTally struct {
 	rooms, closed, missing, seen, disconnected, expired, handedOver, ended int
+	// read is what the pass read, handed on to the capacity repair so it reads nothing twice
+	// (Ruling 34): the rooms of each server whose room read succeeded.
+	read repairSeen
 }
 
 func (t reconcileTally) changed() bool {
@@ -152,7 +155,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	tally := &reconcileTally{}
 	failed := 0
 	var first error
-	for _, reconcile := range []func(context.Context) error{s.ReconcileResources, s.ReconcileWorkflows, s.ReconcileGuestKeys, s.ReconcilePortraits, s.reconcileBookingCalendars, s.repairHoldsQuietly} {
+	for _, reconcile := range []func(context.Context) error{s.ReconcileResources, s.ReconcileWorkflows, s.ReconcileGuestKeys, s.ReconcilePortraits, s.reconcileBookingCalendars} {
 		if err := reconcile(ctx); err != nil && first == nil {
 			first = err
 			failed++
@@ -164,6 +167,12 @@ func (s *Service) Reconcile(ctx context.Context) error {
 		if first == nil {
 			first = err
 		}
+	}
+	// The capacity repair runs after the servers, over the servers and rooms just read.
+	tally.read.servers = servers
+	if err := s.repairHoldsQuietly(ctx, &tally.read); err != nil && first == nil {
+		first = err
+		failed++
 	}
 	if tally.changed() {
 		s.logger.Info("calls: reconciled the open calls", "component", pluginName,
@@ -193,6 +202,13 @@ func (s *Service) reconcileServer(ctx context.Context, server MediaServer, tally
 	rooms, err := s.store.openRoomsOn(ctx, server)
 	if err != nil {
 		return 1, err
+	}
+	if tally.read.rooms == nil {
+		tally.read.rooms, tally.read.read = map[string]roomRow{}, map[string]bool{}
+	}
+	tally.read.read[server.ID] = true
+	for _, r := range rooms {
+		tally.read.rooms[r.ID] = r
 	}
 	failed := 0
 	var first error
