@@ -20,7 +20,10 @@ func ledgerStore(t *testing.T) (*Store, string) {
 		return nil, ""
 	}
 	pool := fmt.Sprintf("test-%s-%d", t.Name(), time.Now().UnixNano())
-	s := &Store{ledgerDB: func() *bun.DB { return db }}
+	// Built by NewStore, as every Store is (TestEveryStoreIsBuiltByNewStore); the ledger
+	// reads and writes need only its database.
+	s := NewStore(nil, nil)
+	s.ledgerDB = func() *bun.DB { return db }
 	t.Cleanup(func() {
 		_, _ = db.Exec(`DELETE FROM calls_capacity_holds WHERE pool = ?`, pool)
 	})
