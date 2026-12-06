@@ -485,10 +485,16 @@ cost one hourly notice.
 
 **Sending (`callsCapacityNotify`).** The kind is claimed under two gates taken in one call: its
 own, `calls.capacity.notice.<kind>`, and `calls.capacity.notice.emailcap`, shared by every kind.
-Both are held through the mail and the record, so the day's count of mails is read and spent
-under one lock: two different kinds sent at once from two replicas against a day already at 3
-yield one mail and one capped notice, never a fifth mail. A notice is rare and a mail takes
-seconds, so the serialization costs nothing that matters. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
+Under them the notice is claimed and its place in the day's mail is RESERVED (a row in
+`calls_capacity_notice_log` that the count reads), then both gates are released and the mail is
+sent outside every gate under a 30 second bound. No gate is held across a network send: a hung
+mail server would otherwise make every other kind fail with a busy gate and hold one of the
+process's two calls write-gate slots, slowing call admission. The reservation keeps the cap
+exact without the gate: two different kinds sent at once from two replicas against a day already
+at 3 yield one mail and one capped notice, never a fifth. A failed or timed-out send gives its
+place back (the cap counts mails sent). A process that dies between the reservation and the
+outcome leaves the row: the cap holds and the kind reads as sent, which was chosen over a second
+mail. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
 any real cadence), and sends nothing. A failed send records nothing and is tried again after 30
 minutes. **Known limit:** a failed mail also skips the Discord post for that window; posting on
 failure would repeat the post at every 30-minute retry (each claim has its own request id), and

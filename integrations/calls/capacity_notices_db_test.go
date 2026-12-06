@@ -46,9 +46,16 @@ type noticeSink struct {
 	err  error
 	// delay holds a send open, so two concurrent sends overlap the way two slow mails do.
 	delay time.Duration
+	// hook, when set, answers a send instead of the default (a send that hangs).
+	hook func(context.Context, CapacityNotice) error
 }
 
-func (n *noticeSink) notify(_ context.Context, c CapacityNotice) error {
+func (n *noticeSink) notify(ctx context.Context, c CapacityNotice) error {
+	if n.hook != nil {
+		if err := n.hook(ctx, c); err != nil {
+			return err
+		}
+	}
 	time.Sleep(n.delay)
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -640,4 +647,84 @@ func TestTheEmailCapHoldsAcrossKindsOnTwoReplicas(t *testing.T) {
 	var n int
 	require.NoError(t, cw.db.QueryRowContext(context.Background(), `SELECT count(*) FROM calls_capacity_notice_log WHERE emailed`).Scan(&n))
 	require.Equal(t, 4, n)
+}
+
+// hangUntil is a notifier hook that blocks a send of kind until release is closed, its context
+// ends, or a safety bound passes (so a build without the fix fails instead of hanging).
+func hangUntil(kind string, started chan<- struct{}, release <-chan struct{}) func(context.Context, CapacityNotice) error {
+	return func(ctx context.Context, c CapacityNotice) error {
+		if c.Kind != kind {
+			return nil
+		}
+		started <- struct{}{}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(15 * time.Second):
+			return errors.New("test safety bound")
+		}
+	}
+}
+
+// TestAHungMailSendHoldsNoGate: a send that never returns delays no other kind's notice, and a
+// calls decision on the same process still gets both of its write-gate slots (callsGateShare),
+// because no gate is held across the network send.
+func TestAHungMailSendHoldsNoGate(t *testing.T) {
+	cw, sink := noticeWorld(t, "notehung")
+	if cw == nil {
+		return
+	}
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	sink.hook = hangUntil("hot:seats", started, release)
+	hung := make(chan map[string]any, 1)
+	go func() { hung <- notifyDirect(t, cw, "hot:seats") }()
+	<-started
+
+	begin := time.Now()
+	other := notifyDirect(t, cw, "over:seats")
+	require.Equal(t, true, other["sent"], "another kind's notice was delayed by the hung send")
+	require.Less(t, time.Since(begin), 2*time.Second, "another kind waited on a gate the hung send held")
+
+	// Both of the process's calls gate slots are free: two decisions hold gates at once.
+	gctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	first, err := cw.calls.service.gates(gctx, "calls.test.slot.a")
+	require.NoError(t, err, "the hung send holds one of the two calls gate slots")
+	defer first()
+	second, err := cw.calls.service.gates(gctx, "calls.test.slot.b")
+	require.NoError(t, err, "the hung send halved call admission's gate capacity")
+	second()
+
+	close(release)
+	require.Equal(t, true, (<-hung)["sent"])
+}
+
+// TestATimedOutSendGivesItsPlaceBackAndIsRetried: a send that outlasts the bound is cancelled,
+// the day's mail count does not keep its place, nothing is recorded, and the claim is retried
+// after thirty minutes.
+func TestATimedOutSendGivesItsPlaceBackAndIsRetried(t *testing.T) {
+	cw, sink := noticeWorld(t, "notetimeout")
+	if cw == nil {
+		return
+	}
+	previous := noticeSendTimeout
+	noticeSendTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { noticeSendTimeout = previous })
+	started, release := make(chan struct{}, 4), make(chan struct{})
+	sink.hook = hangUntil("hot:seats", started, release)
+	first := notifyDirect(t, cw, "hot:seats")
+	require.Equal(t, false, first["sent"])
+	require.Equal(t, "send_failed", first["reason"])
+	var n int
+	require.NoError(t, cw.db.QueryRowContext(context.Background(), `SELECT count(*) FROM calls_capacity_notice_log`).Scan(&n))
+	require.Zero(t, n, "a timed-out send kept its place in the log")
+
+	close(release)
+	cw.clock.Advance(10 * time.Minute)
+	require.Equal(t, "claimed", notifyDirect(t, cw, "hot:seats")["reason"])
+	cw.clock.Advance(25 * time.Minute)
+	require.Equal(t, true, notifyDirect(t, cw, "hot:seats")["sent"], "not retried after the thirty minutes")
+	require.Equal(t, []string{"hot:seats"}, sink.kinds())
 }

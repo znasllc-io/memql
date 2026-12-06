@@ -78,3 +78,49 @@ FAIL
         	            	--- Expected
 ```
 Green runs: integrations/calls notice/capacity/transcription tests ok (164.6s), vendor gates ok, `component/memql -run TestNamedPrimaryOwner` ok, `app -run CapacityNotice` ok.
+
+## Fix round 2
+
+Change: no gate is held across the mail. Under the kind gate plus the shared cap gate (one s.gates call) the notice is claimed and its place in the day count is reserved (a log row); the gates are released; the mail is sent under a 30 s bound (noticeSendTimeout); the outcome settles the row (or deletes it on a failed or timed-out send). Discord staging (a DB write) stays after the send, outside the gates, so the failed-mail limit is unchanged. Comments and calls.md updated.
+
+Tests: TestAHungMailSendHoldsNoGate (other kind not delayed; two calls gate slots still available while a send hangs), TestATimedOutSendGivesItsPlaceBackAndIsRetried; TestTheEmailCapHoldsAcrossKindsOnTwoReplicas stays green.
+
+Red on f33954016 (its capacity_notices.go plus a noticeSendTimeout stub so the tests compile):
+```
+--- FAIL: TestAHungMailSendHoldsNoGate (9.40s)
+    capacity_notices_db_test.go:686: 
+        	Error Trace:	/Users/znas/projects/memql/.claude/worktrees/capacity/integrations/calls/capacity_notices_db_test.go:384
+        	            				/Users/znas/projects/memql/.claude/worktrees/capacity/integrations/calls/capacity_notices_db_test.go:686
+        	Error:      	Received unexpected error:
+        	            	Someone else is changing this at the same moment. Try again in a moment.
+        	Test:       	TestAHungMailSendHoldsNoGate
+--- FAIL: TestATimedOutSendGivesItsPlaceBackAndIsRetried (6.25s)
+    capacity_notices_db_test.go:717: 
+        	Error Trace:	/Users/znas/projects/memql/.claude/worktrees/capacity/integrations/calls/capacity_notices_db_test.go:384
+        	            				/Users/znas/projects/memql/.claude/worktrees/capacity/integrations/calls/capacity_notices_db_test.go:717
+        	Error:      	Received unexpected error:
+        	            	Someone else is changing this at the same moment. Try again in a moment.
+        	Test:       	TestATimedOutSendGivesItsPlaceBackAndIsRetried
+FAIL
+FAIL	github.com/znasllc-io/memql/integrations/calls	16.660s
+FAIL
+```
+
+Green after (go test -v -run ... ./integrations/calls/, DSN memql_capacity):
+```
+--- PASS: TestRunningHotNoticeOnceUntilItWorsens (5.13s)
+--- PASS: TestOverCapacityAheadDaily (1.07s)
+--- PASS: TestAtCapacityNowHourlyWithCounts (1.06s)
+--- PASS: TestNoticeSentOnceAcrossTwoReplicas (0.53s)
+--- PASS: TestEmailCapOfFourADay (0.28s)
+--- PASS: TestDiscordRowNamesTheSecretNotTheURL (0.47s)
+--- PASS: TestMonthlyReportCarriesTheLookAhead (0.28s)
+--- PASS: TestNoPrimaryOwnerSettlesWithoutSending (0.50s)
+--- PASS: TestTheShippedNoticeAutomationSendsThroughTheEngine (1.15s)
+--- PASS: TestTheShippedMonthlyAutomationSendsTheReport (0.44s)
+--- PASS: TestTranscriptionBehindEventsReachTheReportAndTheNotice (0.55s)
+--- PASS: TestTheEmailCapHoldsAcrossKindsOnTwoReplicas (0.68s)
+--- PASS: TestAHungMailSendHoldsNoGate (0.25s)
+--- PASS: TestATimedOutSendGivesItsPlaceBackAndIsRetried (0.55s)
+ok  	github.com/znasllc-io/memql/integrations/calls	13.948s
+```

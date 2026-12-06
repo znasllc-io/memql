@@ -52,10 +52,14 @@ import (
 // under it the pass reads the kind's last send and its last claim, refuses when a send of the
 // kind landed in the last noticeDedupe (4 minutes: the shortest cadence the DSL has is hourly, so
 // no legitimate notice is suppressed) or when another attempt claimed it in the last
-// noticeRetryAfter and has not recorded a send since, and otherwise writes its own claim. It
-// then RELEASES the gate, sends, and records. The gate is not held across the send for the reason
-// vendorkeys' is not (a mail takes seconds and a held gate stalls everybody else's). A send that
-// fails records nothing, so the claim stays and the kind is tried again after 30 minutes. The one
+// noticeRetryAfter and has not recorded a send since, and otherwise writes its own claim and
+// RESERVES a place in the day's mail (a log row the cap's count reads). It then RELEASES the gates
+// (the kind's and the shared noticeEmailCapGate) and sends outside every gate, bounded by
+// noticeSendTimeout: a gate held across a hung mail would fail every other kind with a busy gate
+// and hold one of the process's callsGateShare slots, slowing call admission. A send that fails or
+// times out releases its reservation, so the cap counts mails sent; the claim stays and the kind is
+// tried again after 30 minutes. A process that dies mid-send leaves the reservation: the cap holds
+// and the kind reads as sent. The one
 // way an owner hears twice: the send went and the record failed; chosen over possibly never.
 //
 // # Email cap, Discord, settling
@@ -202,14 +206,40 @@ func (s *Store) claimNotice(ctx context.Context, kind string, at time.Time) erro
 	return err
 }
 
-func (s *Store) recordNotice(ctx context.Context, kind string, level int, emailed, discord bool, at time.Time) error {
+// reserveNotice writes the notice's place in the log BEFORE the mail goes, as an emailed row, so
+// the day's count (which reads this table) already includes it while the mail is in flight and
+// two kinds cannot both read 3. The caller settles it (settleNotice) or gives it back
+// (releaseNotice). A process that dies in between leaves the row: the cap stays respected and the
+// kind reads as sent, a conservative answer chosen over a second mail.
+func (s *Store) reserveNotice(ctx context.Context, kind string, level int, emailed bool, at time.Time) (int64, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = db.QueryRowContext(ctx,
+		`INSERT INTO calls_capacity_notice_log (at, kind, level, emailed, discord) VALUES (?, ?, ?, ?, FALSE) RETURNING id`,
+		at.UTC(), kind, level, emailed).Scan(&id)
+	return id, err
+}
+
+// settleNotice records the outcome on a reserved row.
+func (s *Store) settleNotice(ctx context.Context, id int64, emailed, discord bool) error {
 	db, err := s.ledger()
 	if err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx,
-		`INSERT INTO calls_capacity_notice_log (at, kind, level, emailed, discord) VALUES (?, ?, ?, ?, ?)`,
-		at.UTC(), kind, level, emailed, discord)
+	_, err = db.ExecContext(ctx, `UPDATE calls_capacity_notice_log SET emailed = ?, discord = ? WHERE id = ?`, emailed, discord, id)
+	return err
+}
+
+// releaseNotice gives a reserved place back: the mail did not go, so the cap counts mails sent.
+func (s *Store) releaseNotice(ctx context.Context, id int64) error {
+	db, err := s.ledger()
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM calls_capacity_notice_log WHERE id = ?`, id)
 	return err
 }
 
@@ -461,6 +491,9 @@ const uncoveredAfter = 2 * time.Minute
 // (capacityEventCounts keys an event "kind:dimension"), so the report reads the same key.
 const behindDimension = "talk_load"
 
+// noticeSendTimeout bounds one mail send; a var so a test can shorten it.
+var noticeSendTimeout = 30 * time.Second
+
 // noticeEmailCapGate is the one gate every kind takes beside its own, so the 4-a-day mail cap
 // is counted and spent under one lock across kinds and replicas.
 const noticeEmailCapGate = "calls.capacity.notice.emailcap"
@@ -601,37 +634,54 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 	now := i.now()
 	ledger := memql.ContextWithFreshRead(ctx)
 
-	// Under the kind's gate AND the shared cap gate, taken in one call (sorted, so two kinds
-	// never deadlock): judge, claim, count the day's mail, send, record. The cap gate is held
-	// across the one mail on purpose: counting under a gate released before the send let two
-	// kinds both read 3 and both send (a fourth and a fifth). A notice is rare and a mail is
-	// seconds, so the serialization costs nothing that matters.
+	// Under the kind's gate AND the shared cap gate (one call, sorted, so two kinds never
+	// deadlock): judge, claim, count the day's mail and RESERVE this notice's place in it. The
+	// gates are released before any network send: a hung mail server must never hold a gate,
+	// which would make every other notice fail ErrWriteGateBusy and take one of the process's
+	// calls write-gate slots (callsGateShare), slowing call admission. The reservation is what
+	// keeps the cap exact without the gate: the next kind counts it.
 	release, err := s.gates(ctx, "calls.capacity.notice."+kind, noticeEmailCapGate)
 	if err != nil {
 		return nil, i.failed("capacityNotify", kind, err)
 	}
-	defer release()
-	reason, claimedAt := func() (string, time.Time) {
+	var (
+		reason    string
+		claimedAt time.Time
+		reserved  int64
+		capped    bool
+	)
+	func() {
+		defer release()
 		lasts, e := s.store.lastNotices(ledger)
 		if e != nil {
 			err = e
-			return "", time.Time{}
+			return
 		}
 		if l, ok := lasts[kind]; ok && now.Sub(l.At) < noticeDedupe {
-			return "recent", time.Time{}
+			reason = "recent"
+			return
 		}
 		claimed, e := s.store.noticeClaimedAt(ledger, kind)
 		if e != nil {
 			err = e
-			return "", time.Time{}
+			return
 		}
 		if !claimed.IsZero() && now.Sub(claimed) < noticeRetryAfter && lasts[kind].At.Before(claimed) {
-			return "claimed", time.Time{}
+			reason = "claimed"
+			return
 		}
+		sentToday, e := s.store.noticeEmailsSince(ledger, now.Add(-24*time.Hour))
+		if e != nil {
+			err = e
+			return
+		}
+		capped = kind != noticeMonthlyKind && sentToday >= noticeEmailsPerDay
 		if e := s.store.claimNotice(ledger, kind, now); e != nil {
 			err = e
+			return
 		}
-		return "", now
+		claimedAt = now
+		reserved, err = s.store.reserveNotice(ledger, kind, level, !capped, now)
 	}()
 	if err != nil {
 		return nil, i.failed("capacityNotify", kind, err)
@@ -640,29 +690,32 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 		return i.node("capacityNotify", map[string]any{"sent": false, "reason": reason})
 	}
 
-	// Still under both gates: mail, then Discord.
-	emailed := false
-	sentToday, err := s.store.noticeEmailsSince(ledger, now.Add(-24*time.Hour))
-	if err != nil {
-		return nil, i.failed("capacityNotify", kind, err)
-	}
-	capped := kind != noticeMonthlyKind && sentToday >= noticeEmailsPerDay
+	// Outside every gate: the mail, bounded, then Discord (a database write), then the outcome.
+	emailed := !capped
 	if !capped {
-		switch e := notify(ctx, CapacityNotice{Kind: kind, Subject: subject, Body: body, Mention: mention}); {
+		sendCtx, cancel := context.WithTimeout(ctx, noticeSendTimeout)
+		e := notify(sendCtx, CapacityNotice{Kind: kind, Subject: subject, Body: body, Mention: mention})
+		cancel()
+		switch {
 		case e == nil:
-			emailed = true
 		case errors.Is(e, ErrNoCapacityNoticeRecipient):
 			// Settled: nobody to mail, so record it and stop asking.
+			emailed = false
 		default:
-			// Known limit: a failed mail also skips this window's Discord post. Posting on
-			// failure would repeat the post at every 30-minute retry (each claim has its own
-			// request id), and recording a Discord-only notice would stop the mail retry.
+			// Gives the place back, so the cap counts mails sent; the claim stays and the kind
+			// is tried again after noticeRetryAfter. Known limit: a failed mail also skips this
+			// window's Discord post. Posting on failure would repeat the post at every retry
+			// (each claim has its own request id), and a Discord-only record would stop the
+			// mail retry.
 			i.logger.Warn("calls: a capacity notice could not be mailed; it is tried again later", "component", pluginName, "kind", kind, "reason", failureReason(e))
+			if re := s.store.releaseNotice(ledger, reserved); re != nil {
+				return nil, i.failed("capacityNotify", kind, re)
+			}
 			return i.node("capacityNotify", map[string]any{"sent": false, "reason": "send_failed"})
 		}
 	}
 	discord := i.stageDiscord(ctx, kind, subject, body, mention, claimedAt)
-	if err := s.store.recordNotice(ledger, kind, level, emailed, discord, i.now()); err != nil {
+	if err := s.store.settleNotice(ledger, reserved, emailed, discord); err != nil {
 		return nil, i.failed("capacityNotify", kind, err)
 	}
 	return i.node("capacityNotify", map[string]any{"sent": true, "emailed": emailed, "discord": discord, "emailCapped": capped})
