@@ -997,7 +997,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// two edits racing would let the later commit restore what the earlier
 	// changed, so it is fenced too (account_calendar.go).
 	// A sandbox build and a production promotion may update the same site concurrently.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || workScopedConcept(conceptMeta.Name) || conceptMeta.Name == conceptPlatformSite) && id != "" {
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || conceptMeta.Name == workGoalConcept || conceptMeta.Name == conceptPlatformSite) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -1010,6 +1010,29 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		meta.priorExisted = existed
+		// A WORK ROW'S DESTINATION IS DECIDED HERE, AND NO WRITER WAITS FOR ANOTHER
+		// BECAUSE OF IT. A stored row's destination never changes: this refuses a
+		// write from anywhere else before anything is written, on the version just
+		// read. So an update needs no version fence for the destination's sake, and
+		// Work rows are not in the fence above (a goal is, as it was before
+		// destinations). Fencing them made every write of a run, step, model call
+		// and observation a locked transaction with two more reads, and made a
+		// run's heartbeat and a person's cancel fail each other with an error no
+		// writer of a run handles.
+		//
+		// NOT FENCED, KNOWINGLY: two destinations creating one caller-chosen id in
+		// the same instant. Both read "absent", both insert, and the later version
+		// decides whose the id is, exactly as two owners racing to create one id
+		// are not fenced on any owned concept. Nothing is disclosed (each version
+		// carries only its own writer's payload, and a read asks the newest
+		// version's destination), the id is afterwards writable from one
+		// destination only, and reaching it needs one id chosen in two destinations
+		// at once: the engine's derived ids hash the destination, and an insert
+		// with no id is addressed by its content, which includes this stamp.
+		// Closing it needs every writer of the row to take a lock, MemQL OS's
+		// included, on every create. harness-decisions.md, "Work history across
+		// installed deployables", has the measurements and the alternative.
+		// Tests: work_scope_write_fence_db_test.go.
 		if err := stampWorkScope(ctx, conceptMeta.Name, payload, priorPayload, existed); err != nil {
 			return nil, meta, err
 		}
@@ -1906,29 +1929,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		}
 	}
 
-	// A caller can also choose an explicit ID equal to another request's
-	// predicted content ID. Fence and admit that collision on automatic IDs
-	// just as on an explicit upsert, after the final payload is known.
-	if id == "" && workScopedConcept(conceptMeta.Name) {
-		id = conceptMeta.DeriveContentId(memorynodes.StripReservedPayloadFields(payload))
-		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
-		if err != nil {
-			return nil, meta, err
-		}
-		prior, exists, err := e.loadPriorPayload(ctx, conceptMeta, id)
-		if err != nil {
-			return nil, meta, err
-		}
-		if err := stampWorkScope(ctx, conceptMeta.Name, payload, prior, exists); err != nil {
-			return nil, meta, err
-		}
-		if err := guardRowAuthzWrite(ctx, conceptMeta.Name, id, prior, exists, false); err != nil {
-			return nil, meta, err
-		}
-	}
 	createParams := memorynodes.CreateParams{
 		Actor:   actor,
-		ID:      id,
+		ID:      strings.TrimSpace(mutation.ID),
 		Payload: payload,
 	}
 
