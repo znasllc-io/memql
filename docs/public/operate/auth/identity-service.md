@@ -525,6 +525,18 @@ to other origins. The tests are
 `TestTheJSONAPIKeepsItsEnvelopeWhenTheBrowserRendererIsSet`
 (`component/identity/abuse/form_body_test.go`).
 
+**Which address the budget keys on** (2026-12-06). The stack keys on the
+first `X-Forwarded-For` entry. On identity's own host that is the address the
+front door saw: ingress-nginx, at its default settings, replaces whatever the
+caller sent with the address that connected. MemQL OS's sign-in arrives
+through the edge, which hands identity the address its own limits use, alone
+([Identity hears the visitor's address](../memql-os.md#cross-origin-xhr-only)).
+It used to hand over its own peer, the ingress controller pod, so every sign-in
+from MemQL OS drew on the budget of one of a few pods, which anybody could
+spend. An ingress set to trust forwarded headers (`use-forwarded-headers` in
+ingress-nginx) would let a caller choose the first entry on identity's own
+host; the edge's relay would still hand identity the front door's record.
+
 ### Audit actions the magic-link flow emits
 
 | Action | Outcome | Carries |

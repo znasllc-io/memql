@@ -204,10 +204,26 @@ the page reports no token with nothing in identity's logs to explain it.
 `identityApiBaseUrl` is published EMPTY, which means same-origin: the browser
 resolves `/oauth/token`, `/auth/refresh`, `/auth/logout` and
 `/.well-known/jwks.json` against the site that served the page, and
-`component/edge`'s `serveIdentityXHR` forwards exactly those four paths to the
-identity binary. Sibling hosts that share a wildcard certificate and an IP
-otherwise HTTP/2-coalesce, and a Mac browser's `POST /oauth/token` lands on
-this site's SPA fallback -- 200 HTML, no access token (memql#4154).
+`component/edge`'s `serveIdentityXHR` forwards those four paths to the
+identity binary, along with the GitHub and Shopify completions, the identity
+pages MemQL OS asks for in its own representation (`/login` among them) and
+its passkey ceremonies (`identityXHRPaths`, `identityUIPaths`,
+`isIdentityPasskeyRequest` in `component/edge/identity_proxy.go`). Sibling
+hosts that share a wildcard certificate and an IP otherwise HTTP/2-coalesce,
+and a Mac browser's `POST /oauth/token` lands on this site's SPA fallback --
+200 HTML, no access token (memql#4154).
+
+**Identity hears the visitor's address** (2026-12-06). The relay hands
+identity one `X-Forwarded-For` entry: the address the edge's own limits use,
+the right-most entry the front door wrote, else the edge's peer
+(`visit.ClientAddress`). Identity's per-IP sign-in budget reads that header,
+and its audit and session rows record it. The relay used to send its own peer
+there, the ingress controller pod, so every sign-in from MemQL OS drew on the
+budget of one of a few pods, which anybody could spend, and identity recorded
+that pod as each person's address. Copying the front door's header on instead
+would let a caller choose the address behind an ingress that appends to the
+header. The test is `TestIdentityKeysAnOSSignInOnItsVisitor`
+(`component/edge/identity_proxy_client_address_test.go`).
 
 ### Clusters with authentication disabled
 
