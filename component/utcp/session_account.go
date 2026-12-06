@@ -12,11 +12,13 @@ package utcp
 // two-second per-node memo, because a tool-heavy client makes many requests.
 //
 // WHICH REQUESTS. Manual and Call bind after withActorEnvelope builds the
-// actor. auth.RequirePersonSession requires the verified claims to name that
-// actor, carry no badge, personal access token, machine class or app session,
-// and carry a `sid`. A configured acting user without matching person claims
-// binds nothing. There is no front door on this host: the edge does not proxy
-// it, so the door is always empty.
+// actor. auth.PersonSessionForAccountBinding requires the verified claims to
+// name that actor, carry no badge, personal access token, machine class or app
+// session, and carry a `sid`. A deployable session binds here for the same
+// reason a stream does: recording its account is not administration. A
+// configured acting user without matching person claims binds nothing. There
+// is no front door on this host: the edge does not proxy it, so the door is
+// always empty.
 //
 // A FAILED READ BINDS NOTHING and logs a warning with the subject; the next
 // request reads again (nothing is cached on failure).
@@ -41,7 +43,7 @@ func (s *Server) withSessionAccount(ctx context.Context) context.Context {
 	if !ok || binder == nil {
 		return ctx
 	}
-	userID, err := auth.RequirePersonSession(ctx)
+	userID, err := auth.PersonSessionForAccountBinding(ctx)
 	if err != nil {
 		return ctx
 	}

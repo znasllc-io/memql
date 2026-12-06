@@ -150,3 +150,16 @@ func TestAnHttpRouteBindsNothingForWhatIsNotAPersonsSession(t *testing.T) {
 		}
 	})
 }
+
+func TestADeployableSessionCarriesItsAccountOnHTTP(t *testing.T) {
+	src := &fakeHTTPSessionAccounts{answer: auth.SessionAccount{Account: "client", SetBy: auth.SessionAccountChosen}}
+	claims := map[string]any{"sub": httpAccountUser, "role": "writer", "sid": "sess-deployable", "work_scope": "site:canvas:production"}
+	ctx := driveArtifactRead(t, src, claims, nil)
+	got, ok := auth.SessionAccountFromContext(ctx)
+	if !ok || got.Account != "client" {
+		t.Fatalf("the deployable session carried %+v (bound %v), want client", got, ok)
+	}
+	if len(src.asked) != 1 || src.asked[0] != [3]string{"sess-deployable", httpAccountUser, ""} {
+		t.Fatalf("asked %+v", src.asked)
+	}
+}

@@ -145,3 +145,16 @@ func TestWhoIsAskingIsRefusedBeforeWhereTheyAsk(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonSessionForAccountBindingAdmitsDeployableSessions(t *testing.T) {
+	for _, destination := range sessionDestinations {
+		ctx := ownSessionContext(t, sessionPerson, RoleOwner, map[string]any{"work_scope": destination})
+		id, err := PersonSessionForAccountBinding(ctx)
+		if err != nil || id != sessionPerson {
+			t.Errorf("%s: id=%q err=%v, want the deployable session admitted for binding", destination, id, err)
+		}
+		if _, err := RequirePersonSession(ctx); err == nil {
+			t.Errorf("%s: RequirePersonSession admitted a deployable session for administration", destination)
+		}
+	}
+}

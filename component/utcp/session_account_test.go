@@ -103,3 +103,29 @@ func TestActualUTCPEntryPointsBindTheSessionAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestADeployableSessionBindsItsAccountAtUTCPEntryPoints(t *testing.T) {
+	const user = "v1:identity:user:utcp-deployable"
+	eng := &accountEngine{fakeEngine: newFakeEngine(), answer: auth.SessionAccount{Account: "client", SetBy: auth.SessionAccountChosen}}
+	s := NewServer(nil, "memql-utcp", "0", eng, Config{Tier: TierAuthoring, ActingUser: user, ActingRole: "writer"})
+	ctx := auth.ContextWithClaims(context.Background(), map[string]any{
+		"sub": user, "role": "writer", "sid": "sess-deployable", "work_scope": "site:canvas:production",
+	})
+	if _, err := s.Manual(ctx, "https://utcp.example.test"); err != nil {
+		t.Fatalf("Manual: %v", err)
+	}
+	if _, err := s.Call(ctx, "openTool", map[string]any{}); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if eng.manualSeen.Account != "client" || eng.callSeen.Account != "client" {
+		t.Fatalf("Manual=%+v Call=%+v, want client on both", eng.manualSeen, eng.callSeen)
+	}
+	if len(eng.asked) != 2 {
+		t.Fatalf("BoundSessionAccount calls = %d, want Manual and Call", len(eng.asked))
+	}
+	for i, asked := range eng.asked {
+		if asked != [3]string{"sess-deployable", user, ""} {
+			t.Errorf("call %d asked %v", i, asked)
+		}
+	}
+}

@@ -12,11 +12,13 @@ package server
 // makes, so the answer comes from the node's two-second memo and not from a
 // rebuild of the person's account list on every request.
 //
-// WHICH REQUESTS. auth.RequirePersonSession decides: the request must carry a
-// signed-in person's own credential (a user token, no badge, no personal access
-// token, no machine class, no app session, nothing borrowed) and a `sid`. Any
-// other request binds nothing and is judged as before. The check is made on the
-// actor the route resolved, so the account is bound for that person only
+// WHICH REQUESTS. auth.PersonSessionForAccountBinding decides: the request
+// must carry a signed-in person's own credential (a user token, no badge, no
+// personal access token, no machine class, no app session, nothing borrowed)
+// and a `sid`. A deployable session is admitted here because binding its
+// account is not administration; accountSwitch and other person-only acts
+// still use RequirePersonSession. Any other request binds nothing and is judged
+// as before. The account is bound for that person only
 // (auth.ContextWithSessionAccount records whom).
 //
 // THE DOOR. The edge stamps frontdoor.DoorAccountHeader; anything that reaches
@@ -55,7 +57,7 @@ func bindSessionAccount(r *http.Request, src HTTPSessionAccounts, logger *slog.L
 		return r
 	}
 	ctx := r.Context()
-	userID, err := auth.RequirePersonSession(ctx)
+	userID, err := auth.PersonSessionForAccountBinding(ctx)
 	if err != nil {
 		return r
 	}
