@@ -357,10 +357,14 @@ func (s *Service) checkpointUsage(ctx context.Context, hint roomRow) {
 // (fundingAnswer). A settlement/top-up advances the immutable head; retry when
 // it changed around the room/receipt read instead of mixing old total with a
 // released hold. A reservation (a booking's usageReservedCents) is no wallet mutation,
-// so the wallet moving is not what a booking looks like to this read: bookings are read
-// AFTER the rooms (usageWalletSnapshotExcept), and a room opened between the two reads
-// is counted once, as a room, by the booking-to-room hand-over rule (booking_reserve.go).
-// A decision that must not race a reservation holds the payer's account gate.
+// so the wallet moving is not what a booking looks like to this read. Rooms are read
+// first and bookings after (usageWalletAmounts), and a started booking is judged by a
+// FRESH room read (bookingReserveFor). A read whose rooms part runs before an opening's
+// room is written and whose bookings part runs after it therefore counts that opening's
+// amount ZERO times. A decision holding the payer's account gate never sees this, because
+// openGated and backfillOne hold the same gate; a read with no account gate (the booking
+// page's slot list, a balance display) can over-report the available balance by that
+// amount until its next read.
 func (s *Service) usageWalletSnapshot(ctx context.Context, owner, siteAccount, site, key string) (*simulationWalletEntry, int64, int64, error) {
 	return s.usageWalletSnapshotExcept(ctx, owner, siteAccount, site, key, "")
 }

@@ -29,9 +29,12 @@ import (
 // the room), and the room's own reserve is the same maximum cost. So a started booking
 // counts exactly while its room row does not exist yet (bookedRoom's own reading: a
 // booking marked started whose room was never written stands as booked), and stops the
-// instant the room row does, whose reserve then counts instead. At no read, locked or
-// not, is the amount counted twice or not at all (TestOpeningHandsTheReserveToTheRoomOnce
-// reads between the two writes). A started booking whose room never gets written counts
+// instant the room row does, whose reserve then counts instead. A read made at one point
+// between the two writes counts the amount exactly once (TestOpeningHandsTheReserveToTheRoomOnce
+// reads there). A read SPANNING the room's write (rooms read before it, bookings after,
+// the booking judged by a fresh room read) counts it zero times; that cannot happen under
+// the payer's account gate, which openGated and backfillOne hold, but a read holding none
+// (the slot list, a balance display) can over-report the available balance until its next read. A started booking whose room never gets written counts
 // until its booked end passes and then returns, as an unopened one does.
 //
 // WHICH GATES. Every booking or move decision that asks availableCents holds

@@ -323,7 +323,9 @@ func TestSlotsReadThroughAnotherReplicaSeeTheFullTime(t *testing.T) {
 	for _, svc := range []*Service{replica, w.cw.svc} {
 		got := w.slots(t, svc, w.pageID)
 		require.NotContains(t, got, target)
-		require.Equal(t, without(all, func(s time.Time) bool { return intersectsHold(s, target.Add(-callrules.ScheduledCallOpensEarly), target.Add(30*time.Minute)) }), got)
+		require.Equal(t, without(all, func(s time.Time) bool {
+			return intersectsHold(s, target.Add(-callrules.ScheduledCallOpensEarly), target.Add(30*time.Minute))
+		}), got)
 	}
 }
 
@@ -343,6 +345,6 @@ func TestSlotsForAMovingBookingLeaveOutItsOwnHold(t *testing.T) {
 	moving, err := w.cw.svc.BookingPage(ctx, w.cw.ref, "", callrules.BookingPageRequest{Action: "slots", ManageToken: booked.Booking.ManageToken})
 	require.NoError(t, err)
 	require.Contains(t, parseSlots(t, moving.Slots), target, "a move never collides with its own hold")
-	// The same 15-minutes-later start still overlaps the own hold only, and is offered too.
+	// The start 30 minutes later still overlaps the own hold only, and is offered too.
 	require.Contains(t, parseSlots(t, moving.Slots), target.Add(30*time.Minute))
 }

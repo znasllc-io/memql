@@ -1980,7 +1980,7 @@ moves), and is refused `insufficient_balance` when the available balance does no
 it. A move releases the old amount and holds the new quote's in the same decision. The
 amount counts only while the booking is scheduled and its booked end is ahead: opening
 marks the booking started, which hands the amount to the room's own reserve (it is
-never counted twice), a cancellation returns it, and an unopened booking returns it the
+never counted twice by a decision under the payer's account gate; a read holding no gate that spans the hand-over can count it zero times for an instant, over-reporting the available balance until its next read), a cancellation returns it, and an unopened booking returns it the
 moment its end passes, with no sweep and no second write. Every booking and move
 decides under the payer's account gate and the cluster-wide admission gate, so two
 bookings of one payer on two replicas never read the same balance together. A
