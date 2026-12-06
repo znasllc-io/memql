@@ -21,14 +21,18 @@ its plan `docs/plans/2026-11-30-capacity-and-transcription-server-plan.md`.
 
 ## Global Constraints
 
-- **Base:** on 2026-12-01 the coordinator said to build now from `claude/client-approval-b`
-  (85a26cda7: client approval, Option A, the age check, the transcripts engine at d9f8bb9f9),
-  merging that branch's new commits as they land and `main` once push B is there. Nothing is
-  pushed to `main` before push B. E0 re-checked every name below at 85a26cda7.
+- **Base:** `main`, merged into `claude/capacity` as 88d313b89 on 2026-12-06 (the branch started
+  from `claude/client-approval-b` at 85a26cda7 on 2026-12-01), and merged again right before
+  landing. Nothing is pushed to `main` before the owner says so. Main has since made the commerce
+  configuration per site (`commerceConfig(siteID)`, `component/calls/destinations.go`), so
+  `capacityOn(ctx, siteID)` applies the deciding site's envelope to the installation-wide pool
+  (engine ledger Ruling 20). Re-check every name a task uses against the merged tree.
 - Verify with `make test`, never `go test ./...`. Database tests run against the docker
   container `memql-testdb`:
-  `MEMQL_REQUIRE_DB=1 MEMQL_DATABASE_DSN='postgres://memql:memql_dev@127.0.0.1:55432/memql?sslmode=disable' go test -count=1 -p=1 github.com/znasllc-io/memql/integrations/calls -run '<Test>'`.
-  The whole calls class takes over 20 minutes: run it in the background, iterate with `-run`.
+  `MEMQL_REQUIRE_DB=1 MEMQL_DATABASE_DSN='postgres://memql:memql_dev@127.0.0.1:55432/memql_capacity?sslmode=disable' go test -count=1 -p=1 github.com/znasllc-io/memql/integrations/calls -run '<Test>'`
+  (`memql_capacity_b` is the second database for a run beside another). The whole calls class
+  takes over 20 minutes: run it in the background, iterate with `-run`. The commerce tests cap
+  accounts at 900, so clear stale `v1:calls` rows and `cl-*` users before a broad run.
 - No index on `"MemoryNodes"`. New tables carry their own indexes.
 - No new HTTP route. Refusals travel on the existing calls routes and the UTCP agent route; the
   worker credential on `MemqlService.Stream`.
@@ -265,12 +269,21 @@ cancel), `delegation.go` (delegated schedules), `capacity.go`; `component/server
 **Files:** Modify `booking_page.go` (the `slots` operation), `component/calls/booking_availability.go`
 if slot generation lives there; tests in `integrations/calls/booking_page_db_test.go`.
 
-**Interfaces:** Consumes `holdsOverlapping`, `Shortfall`, `InNearTerm`, and E6's
-`(s *Service) availableCents(ctx, site callrules.SiteRef, keyID string) (int64, error)`.
-**Runs after E6** for that reason (build order E4, E6, E5).
+**Interfaces:** Consumes `holdsOverlapping`, `Shortfall`, `InNearTerm`, `capacityOn(ctx, siteID)`,
+and E6's `(s *Service) availableExcept(ctx, site callrules.SiteRef, keyID, except string) (int64, error)`.
+**Runs after E6** for that reason (build order E4, E6, E5). E6's fix round already made the
+`slots` operation answer `host_not_taking_bookings` (engine ledger Ruling 15; never
+`host_unavailable`) when the host's available balance does not cover the type's reserve, so
+E5's new work is the capacity half; it keeps and tests the funding half. A slot's capacity check
+uses its HOLD window, which opens 10 minutes before the slot (`BookingHoldWindow`, Ruling 10), and
+a slot list for a booking being moved leaves out that booking's own holds, as `reserveBooking`
+does.
 
 - [ ] **Step 1: Failing tests:** `TestSlotsInTheNearTermSkipFullTimes`; `TestSlotsBeyondTheNearTermListEveryOpenHour`;
-  `TestHostWhoCannotCoverAMeetingTypeListsNoSlots` (the page answers `host_unavailable`, never a balance).
+  `TestHostWhoCannotCoverAMeetingTypeListsNoSlots` (the page answers `host_not_taking_bookings`, never a balance);
+  a slot whose hold window's first 10 minutes run into a full time is left out; a full time
+  booked through one `Service` is left out of slots read through a second `Service` on the same
+  database.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement:** one holds read for the slot range; drop near-term slots that do not fit the
   meeting type's load; drop all slots of a type whose maximum cost exceeds the host's available balance.
