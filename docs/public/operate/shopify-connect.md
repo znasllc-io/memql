@@ -150,9 +150,21 @@ an app for live merchants.
 
 `app:settings/connections` controls shared connection reads and management.
 Developer and owner roles have it by default. Records are scoped to the current
-MemQL user. Connecting an existing store refuses to replace another user's grant
-or an app registered with a different client ID. The storefront's separate
-`app:deployables/store` permission and row authorization still govern binding.
+MemQL user. Connecting an existing store refuses an app registered with a
+different client ID. On the same app, these people may connect a store that
+already exists:
+
+- its owner;
+- for a store recorded under a client account, anyone that account added as
+  Admin, Developer or Owner. Other primary staff are refused, whatever their
+  cluster role.
+
+Connecting keeps the store's owner. When the app is uninstalled, every saved
+connection to the store is marked disconnected, the owner's and those of the
+other people who connected it.
+
+The storefront's separate `app:deployables/store` permission and row
+authorization still govern binding.
 
 OAuth state is stored centrally, single-use and bound to the originating user and
 browser session. Before creating OAuth state, the receiving node validates the full signed App URL
