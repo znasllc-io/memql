@@ -678,7 +678,7 @@ type Config struct {
 
 	// TosOverridePath / PrivacyOverridePath let operators replace
 	// the embedded ToS / Privacy markdown with their own files at
-	// runtime (mounted as a Cloud Run secret / config volume).
+	// runtime (mounted from a Kubernetes Secret or ConfigMap volume).
 	// Empty = use the embedded defaults.
 	// Env: MEMQL_IDENTITY_TOS_OVERRIDE_PATH, MEMQL_IDENTITY_PRIVACY_OVERRIDE_PATH
 	TosOverridePath     string

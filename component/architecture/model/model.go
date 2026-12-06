@@ -85,8 +85,8 @@ const (
 	// declarations in arch.yaml. Drives the L2 component diagram.
 	EdgeDependsOn EdgeKind = "depends_on"
 
-	// EdgeRunsOn places a Service onto a deployment target (Cloud Run
-	// service, k8s pod, local container, etc.). Populated by the
+	// EdgeRunsOn places a Service onto a deployment target (a k8s pod,
+	// a local container, etc.). Populated by the
 	// deployment extractor reading deploy/k8s/ manifests + scripts/deploy/.
 	EdgeRunsOn EdgeKind = "runs_on"
 )

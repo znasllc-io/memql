@@ -410,7 +410,7 @@ func (s *Server) requireUserForDevice(w http.ResponseWriter, r *http.Request) (*
 		s.bounceToLoginForDevice(w, r)
 		return nil, false
 	}
-	// THE SESSION APPROVING THE DEVICE MUST STILL STAND (sessionStanding).
+	// THE SESSION APPROVING THE DEVICE MUST STILL STAND (SessionStanding).
 	//
 	// Approving here mints a whole new session, for another device, with
 	// refresh tokens of its own. This gate used to verify the token's
@@ -431,7 +431,7 @@ func (s *Server) requireUserForDevice(w http.ResponseWriter, r *http.Request) (*
 	// When the rows cannot be read the page says so and stops: nobody is sent
 	// to sign in because the database was slow, and nothing is approved on
 	// the strength of a session nobody could check.
-	if serr := s.sessionStanding(r.Context(), claims); serr != nil {
+	if serr := s.SessionStanding(r.Context(), claims); serr != nil {
 		if verifier.StandingRefused(serr) {
 			s.bounceToLoginForDevice(w, r)
 			return nil, false

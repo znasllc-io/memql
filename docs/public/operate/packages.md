@@ -439,12 +439,15 @@ deploy, so it can stand before the publish without ever stopping it. A package
 with no `email/` folder never reaches it, and a run enters it only when an
 email file changed.
 
-**A package with no DSL, or whose DSL is byte-identical to what is already
-staged, skips `stage` and `roll` entirely.** Nothing restarts and the deploy
-lands in seconds. The surface draws those skipped stages with their reason
-rather than omitting them, so a fast deploy is legible as a fast deploy -- and
-a person counting missing steps has no way to tell "nothing had to restart"
-from "it stopped here".
+**A package with no DSL skips `stage` and `roll` entirely, and so does every
+run that publishes candidates or that a source's automatic deployment
+started** (either kind stops before building when its DSL would change
+anything). **A package whose DSL is byte-identical to what the cluster already
+runs skips `roll`**: its `stage` writes the same content to the same address
+again. Nothing restarts and the deploy lands in seconds. The surface draws
+those skipped stages with their reason rather than omitting them, so a fast
+deploy is legible as a fast deploy -- and a person counting missing steps has
+no way to tell "nothing had to restart" from "it stopped here".
 
 To install changed MemQL definitions without publishing the package’s websites,
 choose **Skip** for every website in the wizard. **Install MemQL changes** is
@@ -754,7 +757,51 @@ own run from the version they noted, through the same confirm gate.
   unchanged because the request answered 404.
 
 An upstream that has NOT moved is not written, so the OS cue does not flicker
-and the mesh does not carry an event per package per poll.
+and the mesh does not carry an event per package per poll. Each feed compares
+the new version with the deployed version (below) under the package's lock,
+read fresh from the database, so a feed and a promotion on two replicas never
+write from each other's stale copy.
+
+### Which version a source is deployed at
+
+`deployedVersion` is the version of the newest deploy whose every published
+app is live, and `updateAvailable` is whether the noted upstream version is
+newer than it. A deploy is a succeeded run. An app it published is live while
+its site serves the version the run published there -- the serving version,
+or the candidate once somebody promotes it -- or a version a newer run
+published to that site, because the app moved on rather than being undone. A
+site no longer in the source (its app deactivated, or the site unbound) is
+left out.
+
+- **A promotion moves it forward.** A run that publishes candidates leaves the
+  source at the version before it until its last candidate is promoted. Then
+  the source reads deployed at the run's version and the update cue clears.
+  Promoting one app of a two-app deploy moves nothing.
+- **A rollback moves it back**, of the whole source or of one app from
+  Versions. The deploy it undid no longer qualifies, so the source falls to the
+  deploy whose apps are live again, and reads **Update available** while the
+  newer version waits upstream.
+- **Decided again after every change**: at the end of every run, after a
+  whole-source rollback, and on every write to one of the source's sites (the
+  `notePackageVersionOnSiteChange` automation, which is what sees a promotion
+  or a one-app rollback). Each decision reads the rows as they stand, under
+  the package's lock, so changes may arrive in any order and on any replica.
+  A decision that changes nothing writes nothing.
+- **Held while a run publishes.** A run writes sites before its row records
+  what it published, so nothing is decided until it closes its row and asks
+  again.
+
+Known limits:
+
+- Unbinding a site leaves the site row without the source's id, so no decision
+  runs until the source's next run or site write.
+- A run whose node died while publishing holds every decision until the
+  abandoned-run sweep closes it and the next run or site write asks.
+- A site serving a version no recorded run published -- a CI upload, a Library
+  zip, or a version older than the newest fifty runs -- reads as having undone
+  every deploy that published to it. The source then reads at the newest
+  deploy that did not publish to that site, or keeps the version it recorded
+  when there is none.
 
 ## The lifecycle, the archive, and deactivation
 

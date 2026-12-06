@@ -10,6 +10,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 // feeds.go is D11: two feeds, one effect.
@@ -256,21 +257,50 @@ func noteUpstreamEvent(ctx context.Context, d *Deps, ev upstreamEvent) (int, err
 
 // Detection is independent of deployment policy. Reconcile even an unchanged
 // pending revision: a previous run may have been busy, or Manual was just armed.
+//
+// UNDER THE DEPLOYED-VERSION LOCK, ON A FRESH READ (deployed_version.go).
+// updateAvailable is decided against deployedVersion, which the reconcile moves
+// on another replica when somebody promotes a candidate; a feed comparing against
+// the row it listed, or against this replica's cached copy, would put back an
+// update cue the promotion had just cleared. So the comparison is made on the
+// package as the database holds it, with every other writer of the two fields
+// held off, and the write is stamped after the row it read. The automatic run
+// starts after the lock is released, from that same fresh row: a run takes
+// minutes, and the lock guards one decision.
+//
+// The fresh read keeps the feed's own actor, the one that listed the package, so
+// the feed reads what it read before and no more.
 func notePackageUpstream(ctx context.Context, d *Deps, pkg map[string]any, version string) (int, error) {
 	id := rowString(pkg, "id")
 	if id == "" || rowString(pkg, "status") != "active" {
 		return 0, nil
 	}
-	available := version != "" && version != rowString(pkg, "deployedVersion")
 	changed := 0
-	if rowString(pkg, "latestKnownVersion") != version || rowBool(pkg, "updateAvailable") != available {
-		if err := d.Store.recordUpstreamVersion(ctx, id, version, available); err != nil {
-			return 0, err
+	var current map[string]any
+	err := d.Store.withDeployedVersionGate(ctx, id, func(gated context.Context) error {
+		fresh, err := d.Store.packageById(memql.ContextWithFreshRead(gated), id)
+		if err != nil {
+			return err
+		}
+		if fresh == nil || rowString(fresh, "status") != "active" {
+			return nil
+		}
+		current = fresh
+		available := version != "" && version != rowString(fresh, "deployedVersion")
+		if rowString(fresh, "latestKnownVersion") == version && rowBool(fresh, "updateAvailable") == available {
+			return nil
+		}
+		if err := d.Store.recordUpstreamVersion(gated, id, version, available, rowTime(fresh, "createdAt")); err != nil {
+			return err
 		}
 		changed = 1
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
-	if available {
-		if _, err := d.startAutoRun(ctx, pkg, version); err != nil {
+	if current != nil && version != "" && version != rowString(current, "deployedVersion") {
+		if _, err := d.startAutoRun(ctx, current, version); err != nil {
 			d.log().Warn("packages: an auto-deploy could not be started", "component", "packages.autodeploy", "package", id, "err", err)
 		}
 	}

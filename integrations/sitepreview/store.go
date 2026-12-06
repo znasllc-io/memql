@@ -59,6 +59,7 @@ type Site struct {
 	BundleRef      string
 	CandidateRef   string
 	SystemOwned    bool
+	Calls          bool   // the calls switch; absent reads as off
 	StoreID        string // binding.storeId -- the store shoppers reach
 	PreviewStoreID string // previewBinding.storeId -- the development store
 }
@@ -196,6 +197,7 @@ func (s *GraphStore) SiteByID(ctx context.Context, siteID string) (Site, bool, e
 		BundleRef:      rowString(r, "bundleRef"),
 		CandidateRef:   rowString(r, "candidateRef"),
 		SystemOwned:    rowBool(r, "systemOwned"),
+		Calls:          rowBool(r, "calls"),
 		StoreID:        memql.BareShortId(objectString(r, "binding", "storeId")),
 		PreviewStoreID: memql.BareShortId(objectString(r, "previewBinding", "storeId")),
 	}, true, nil

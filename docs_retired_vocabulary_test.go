@@ -211,6 +211,13 @@ var retiredVocabulary = []struct{ pattern, reason, ref string }{
 	// correction in authoring-rules.md, reworded.
 	{`(?i)\bpartition\s*,\s*id\s*,\s*"?createdAt`, "the memory-nodes primary key is (id, createdAt); partition tenancy is retired", "memql#56"},
 
+	// MemQL no longer runs on Google Cloud (owner, 2026-12-06): every
+	// installation is Kubernetes, AKS in the cloud and k3d locally.
+	// Case-sensitive on the product's name, because lower-case "the cloud
+	// runs nginx" is ordinary English about the cloud overlay. Probe: 3
+	// lines (env-vars.md twice, infrastructure.md), reworded.
+	{`\bCloud Run\b`, "MemQL does not run on Google Cloud Run; every installation is Kubernetes", "owner, 2026-12-06"},
+
 	// extend ONLY with patterns whose full current-tree hit list you have
 	// personally triaged (probe first; see the gate comment above).
 }

@@ -140,6 +140,9 @@ func TestSuccessfulDeploymentDoesNotAdvertiseAnOlderPolledHead(t *testing.T) {
 			pkg := ownerPackage()
 			pkg["latestKnownVersion"], pkg["updateAvailable"] = "older-polled-head", true
 			h := newHarness(t, spaOnlyPackage(), pkg) // fetch returns sha-abc123
+			// The deployed version is decided from the runs as their own writes
+			// left them (deployed_version.go), which the ledger answers.
+			h.engine.ledger = true
 			if changedDuringBuild {
 				h.deps.Builder = policyChangingBuilder{base: h.builder, change: func() { pkg["latestKnownVersion"] = "newer-during-build" }}
 			}
@@ -171,6 +174,7 @@ func TestRetainedSnapshotKeepsTheAlreadyKnownNewerHeadPending(t *testing.T) {
 				pkg := ownerPackage()
 				pkg["latestKnownVersion"] = "older-polled-head"
 				h := newHarness(t, spaOnlyPackage(), pkg)
+				h.engine.ledger = true
 				first, err := Deploy(context.Background(), h.deps, DeployRequest{PackageId: rowString(pkg, "id"), Actor: plainUser()})
 				if err != nil || first.Status != StatusAwaitingConfirm {
 					t.Fatalf("park: %+v %v", first, err)
@@ -178,7 +182,16 @@ func TestRetainedSnapshotKeepsTheAlreadyKnownNewerHeadPending(t *testing.T) {
 				if newerAfterAnalyze {
 					pkg["latestKnownVersion"], pkg["updateAvailable"] = "newer-polled-head", true
 				}
-				h.engine.rows[`query packageDeploymentById(deploymentId: "`+first.DeploymentId+`")`] = []map[string]any{{"id": first.DeploymentId, "packageId": rowString(pkg, "id"), "status": StatusAwaitingConfirm, "sourceVersion": "sha-abc123", "snapshotArtifactId": "blob://packages/snapshots/snap.tar.gz", "report": reportMap(t, first.Report)}}
+				status := StatusAwaitingConfirm
+				if !confirm {
+					// A retry starts a run that ENDED again: one still parked
+					// is live, and the opening gate refuses a second live run.
+					status = StatusFailed
+					if err := h.deps.Store.closeDeployment(context.Background(), deploymentClose{DeploymentId: first.DeploymentId, Status: status, FinishedAt: h.deps.Now()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.engine.rows[`query packageDeploymentById(deploymentId: "`+first.DeploymentId+`")`] = []map[string]any{{"id": first.DeploymentId, "packageId": rowString(pkg, "id"), "status": status, "sourceVersion": "sha-abc123", "snapshotArtifactId": "blob://packages/snapshots/snap.tar.gz", "report": reportMap(t, first.Report)}}
 				req := DeployRequest{PackageId: rowString(pkg, "id"), Actor: plainUser(), Confirmed: true, Placements: firstDeployPlacements()}
 				if confirm {
 					req.DeploymentId = first.DeploymentId

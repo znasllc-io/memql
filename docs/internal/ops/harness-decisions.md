@@ -3748,8 +3748,8 @@ got there.
 **It stays a CronJob, and becomes Go on the workbench image.** The installation's
 copy was Python on a borrowed image, chosen because its cost guard already pulled
 that image. In the engine that would have been the first Python in any deployed
-manifest, a third-party pin with no updater (Dependabot's docker updater reads
-Dockerfiles, and `.github/dependabot.yml` says why a pin without one is only quieter
+manifest, a third-party pin with no updater (the base-image digest refresh reads
+Dockerfiles, and `.github/dependabot.yml` says why a pin nothing moves is only quieter
 about being insecure), tests that run only if a step names them, and the runner's
 label and annotation names restated across a language boundary. A subcommand needs
 none of that: `integrations/pipelinesteps` is already linked into all seven node

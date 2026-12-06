@@ -234,10 +234,15 @@ func (s *Server) handleAuthComplete(w http.ResponseWriter, r *http.Request) {
 
 // handleAuthLanding is the one state change a human's click can cause.
 //
-// CSRF-exempt, and the exemption is reasoned rather than inherited: the
-// emailed token in the form body IS the proof of possession, and an attacker
-// who can supply it does not need a forged cross-site POST to use it. The
-// path is listed in the CSRF middleware's exempt set in server.go.
+// CSRF-exempt, because the person arriving here has no pair yet: the emailed
+// token in the form body is the proof of possession. That is no reason to take
+// the post from any page. Somebody who started a sign-in in another person's
+// browser with their own address (POST /login) holds the token in their own
+// mailbox, and the token posted from that browser, which holds the link's
+// binding cookie, finishes the link there: the person signed in as them. So
+// the exemption in server.go skips only the token: like every route Mount
+// wraps, this one answers only identity's own origin and MemQL OS's
+// (origin.go, foreign_origin_test.go).
 func (s *Server) handleAuthLanding(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		s.renderLandingProblem(w, r, "Sign-in error", "We couldn't read your form submission. Please try again.")

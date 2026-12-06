@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/metrics"
 )
 
@@ -53,9 +54,11 @@ import (
 // open, the HTTP middleware for the bff's HTTP routes and the UTCP endpoint,
 // in-stream rotation, and the periodic re-check of an open stream
 // (component/grpc/stream_standing.go). A verifier with no checker REFUSES
-// every person rather than skipping the check. Identity's own cookie pages
-// and badge grants verify tokens by another route, so they call
-// SessionStanding.Check with the claims they verified themselves.
+// every person rather than skipping the check. The identity node verifies
+// the tokens it is shown itself (its /me/* and device pages, its bearer
+// routes, the badge grant), so it calls SessionStanding.Check with the claims
+// it verified, after refusing every class that is not a person's own session
+// (identity.ErrNotAPersonsSession, below).
 //
 // # What a failed check does, and why
 //
@@ -86,9 +89,17 @@ import (
 //
 // Only a person's own session token: a JWT of class "user". The machine
 // classes (service_account, app_session, node), a badge grant, a role-test
-// token and a PAT have no session row and carry no counter; they pass
-// untouched and stay bounded by their own short lifetimes and their own
-// checks, as before.
+// token and a PAT have no session row and carry no counter. On the nodes this
+// verifier guards they pass untouched, bounded by their own short lifetimes
+// and by the interceptors that pin each class to its surfaces.
+//
+// The identity node has no such pinning in front of its routes, and every
+// route there that asks this question acts for a person. So it refuses the
+// other classes before asking (identity.IsPersonsOwnSession,
+// component/identity/person_session.go) with identity.ErrNotAPersonsSession,
+// which StandingRefused counts as a refusal: a caller that branches on
+// StandingRefused refuses it rather than reading it as a check that could not
+// be made. No seam on the other nodes produces it.
 
 // Refusals: what the rows said. Each is a distinct reason so a log line, a
 // metric and a person reading either can tell them apart.
@@ -118,10 +129,13 @@ func (e *StandingUnavailableError) Error() string {
 func (e *StandingUnavailableError) Unwrap() error { return e.Err }
 
 // StandingRefused reports whether err is a verdict that the credential no
-// longer stands, as opposed to a check that could not be made.
+// longer stands, as opposed to a check that could not be made. A credential
+// that is not a person's own session at all (identity.ErrNotAPersonsSession)
+// is such a verdict too: nothing about it changes on a retry.
 func StandingRefused(err error) bool {
 	return errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrSessionUnknown) ||
-		errors.Is(err, ErrPersonInactive) || errors.Is(err, ErrTokenSuperseded)
+		errors.Is(err, ErrPersonInactive) || errors.Is(err, ErrTokenSuperseded) ||
+		errors.Is(err, identity.ErrNotAPersonsSession)
 }
 
 // StandingSource is the two reads the decision is made from. *identity.Store
@@ -283,7 +297,7 @@ func StandingHTTPStatus(err error) (int, string) {
 // happened to its session tells an attacker nothing a forgery could use and
 // tells the person holding it what to do next.
 func standingWireMessage(err error) string {
-	for _, known := range []error{ErrSessionRevoked, ErrSessionUnknown, ErrPersonInactive, ErrTokenSuperseded} {
+	for _, known := range []error{ErrSessionRevoked, ErrSessionUnknown, ErrPersonInactive, ErrTokenSuperseded, identity.ErrNotAPersonsSession} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -303,6 +317,8 @@ func standingRejectLabels(err error) (reason, code string) {
 		return metrics.ReasonPersonInactive, metrics.CodeUnauthenticated
 	case errors.Is(err, ErrTokenSuperseded):
 		return metrics.ReasonTokenRevoked, metrics.CodeUnauthenticated
+	case errors.Is(err, identity.ErrNotAPersonsSession):
+		return metrics.ReasonWrongClass, metrics.CodeUnauthenticated
 	case errors.Is(err, ErrStandingNotConfigured):
 		return metrics.ReasonRevocationCheckError, metrics.CodeInternal
 	default:

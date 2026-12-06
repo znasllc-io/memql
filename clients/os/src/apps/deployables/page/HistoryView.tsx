@@ -35,6 +35,7 @@ export function HistoryView({
   backLabel,
   app,
   onOpenSourceHistory,
+  sites,
 }: {
   pkg: PackageRow;
   /** The parts this session holds (epic memql#5289). */
@@ -43,6 +44,8 @@ export function HistoryView({
   backLabel?: string;
   app?: SiteRow;
   onOpenSourceHistory?: () => void;
+  /** The source's sites, which say which candidate attempts were promoted. */
+  sites?: readonly SiteRow[];
 }) {
   const { source: timeline, reseed } = usePackageDeployments(pkg.id);
   const deployments = useLiveView(timeline, `history:${pkg.id}:${app?.id ?? "source"}`, (rows) =>
@@ -59,7 +62,7 @@ export function HistoryView({
             {app ? "Attempts that include this app, newest first." : "Every attempt for this source, newest first."}
           </Caption>
           {app && onOpenSourceHistory ? <Button tone="quiet" onClick={onOpenSourceHistory}>All source attempts</Button> : null}
-          <EveryAttempt pkg={pkg} deployments={deployments} can={can} reseed={reseed} scopedApp={app?.packageDeployableName} />
+          <EveryAttempt pkg={pkg} deployments={deployments} can={can} reseed={reseed} scopedApp={app?.packageDeployableName} sites={sites} />
         </Panel>
       </div>
 

@@ -244,7 +244,7 @@ func redirectSettings(w http.ResponseWriter, r *http.Request, message, kind stri
 // client-hydrated for everything else, so bouncing a caller whose token has
 // just expired would replace a page that mostly works with a redirect.
 //
-// A SESSION THAT NO LONGER STANDS IS NO CALLER (sessionStanding). The card
+// A SESSION THAT NO LONGER STANDS IS NO CALLER (SessionStanding). The card
 // this feeds is drawn from the caller's own row -- who can enter the account,
 // what they agreed to -- so it is not drawn for a session that was revoked,
 // whose person was deactivated, or whose token is older than the person's
@@ -266,7 +266,7 @@ func (s *Server) optionalUser(r *http.Request) *identity.AccessTokenClaims {
 	if err != nil {
 		return nil
 	}
-	if err := s.sessionStanding(r.Context(), claims); err != nil {
+	if err := s.SessionStanding(r.Context(), claims); err != nil {
 		return nil
 	}
 	return claims

@@ -263,6 +263,12 @@ run. The token never lives in git and never leaves the cluster.
 | Revoke | session revoke | row + key (#349) | **expiry / key** | row |
 | Use | humans | mesh nodes | **automation / deploy gate** | human CLI |
 
+On the identity node, a `node` or `service_account` token reaches none of the
+routes that act for a person (the `/me/*` pages, `/device`, single sign-on,
+`POST /pair/codes`, passkey registration, the badge grant, the admin gate):
+they admit a `user` session only, as do an app-session token and a badge
+grant ([identity-service.md](identity-service.md#what-ends-a-session-early)).
+
 ## Code map
 
 | Piece | Location |

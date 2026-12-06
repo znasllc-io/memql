@@ -69,12 +69,13 @@ type Integration struct {
 	// payload outside component/memql, so a fake ENGINE cannot return rows.
 	// Nil until an engine is injected; every store method is a no-op then.
 	store *workspaceStore
-	// uploader + bucket are the GCS attachment surface (memql#733). When
-	// present (injected on the agent node where a GCS bucket is
-	// configured), a successful LOCAL fs_write uploads the written bytes
-	// to v1:common:attachment and the generatedOutput row carries the
-	// resulting attachmentId. Nil on builds / nodes without GCS -- the
-	// promotion then falls back to the inline pointer row.
+	// uploader + bucket are the blob-storage attachment surface (memql#733;
+	// bucket is the Azure Blob container name, memql#801). When present
+	// (injected on the agent node where a container is configured), a
+	// successful LOCAL fs_write uploads the written bytes to
+	// v1:common:attachment and the generatedOutput row carries the
+	// resulting attachmentId. Nil on builds / nodes without blob storage --
+	// the promotion then falls back to the inline pointer row.
 	uploader attachmentUploader
 	bucket   string
 
@@ -155,7 +156,7 @@ func (i *Integration) SetEngine(e memql.IntegrationEngineAccess) {
 	i.store = newWorkspaceStore(e)
 }
 
-// SetAttachmentUploader injects the GCS uploader + bucket used by the
+// SetAttachmentUploader injects the blob uploader + container used by the
 // memql#733 byte-upload path. Wired on the agent node
 // (app/transport_agent.go) after the uploader is constructed, and only
 // when a bucket is configured. nil-safe: without it, workbench
@@ -896,7 +897,7 @@ func (i *Integration) recordWorkspace(ctx context.Context, runId, planOwner, sto
 // forwarded cluster path the bytes are NOT on this node's disk, but the
 // `content` we just forwarded to the remote IS exactly what it wrote
 // (handleFSWrite persists []byte(content) verbatim), so we still hold
-// them here and upload them on THIS node (which owns the GCS uploader +
+// them here and upload them on THIS node (which owns the blob uploader +
 // engine) -- no bytes cross the wire and the remote needs no changes
 // (#742). This sidesteps the binary-unsafe forwarded-fs_read route
 // (fs_read coerces bytes to a string that JSON-mangles non-UTF-8).
@@ -1092,10 +1093,10 @@ func (i *Integration) workbenchOutputBytes(runId, relPath string, innerArgs map[
 	return nil
 }
 
-// uploadAttachmentBytes pushes the given bytes to GCS and creates a
+// uploadAttachmentBytes pushes the given bytes to blob storage and creates a
 // v1:common:attachment row, returning the attachmentId + detected
 // mimeType. Returns ("", "") on any failure, so the caller falls back to
-// the inline pointer row. Idempotent: the attachmentId and the GCS object
+// the inline pointer row. Idempotent: the attachmentId and the blob object
 // name are derived deterministically from (runId, path) so a re-promoted
 // fs_write re-versions / overwrites instead of leaking duplicates. Bytes
 // are passed in (never JSON-round-tripped), so binary content stays

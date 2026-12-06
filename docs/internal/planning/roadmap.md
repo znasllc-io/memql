@@ -148,14 +148,14 @@ sees everything for "default". Tighten:
 
 ## Workbench production deployment
 
-### Cut the workbench over to its own Cloud Run node
+### Run the workbench as its own node
 
 The workbench capability (the sandboxed per-Plan Linux environment
 agents drive for headless work) ships in two modes. The MVP path
-runs the workbench in-process on the agent node and is the active
-default; the cluster-mode path runs the dedicated `workbench`
-node-type binary (`make workbench`) and routes via
-`NodeService.Stream` to a Cloud Run service backed by GCS-FUSE.
+runs the workbench in-process on the agent node; the cluster-mode
+path runs the dedicated `workbench` node-type binary
+(`make workbench`) and routes via `NodeService.Stream` to the
+`workbench` Deployment.
 
 Cluster mode is now the deployed default -- `deploy/k8s/base/agent.yaml`
 sets `MEMQL_WORKBENCH_REMOTE=1` unconditionally, and
@@ -175,7 +175,7 @@ again:
   will find.
 - **Per-Plan disk quota.** The current design has global size
   caps but no per-Plan quota; a runaway agent could fill the
-  bucket.
+  workspace volume.
 - **`http_fetch` egress policy.** Today unrestricted; pre-prod
   decision needed on allowlist vs deny-by-default + agent opt-in.
 - **Audit telemetry shape.** No equivalent of

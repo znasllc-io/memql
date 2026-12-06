@@ -258,6 +258,11 @@ use a sandbox, both may use the same store, and an unconnected destination shows
 design preview. Every other kind of deployable has one address, and its page
 links straight to it in a new tab.
 
+On the Visit page, a deployable whose calls are on but whose sandbox has no
+calls runtime (`sitePreviewReadiness` reports `sandboxCalls: false`) gets one
+caption under the destinations: calls are not available on the sandbox. Only
+the engine knows the installation's calls mapping, so the page never guesses.
+
 A deployable's **Statistics** (lucide `ChartLine`, after Logs in its head, and
 absent on a draft, which has never served) opens a page in its place
 (`Deployables > <name> > Statistics`, `apps/deployables/statistics/`), drawn
@@ -779,8 +784,11 @@ of the Packages half this passage replaces and survived it unchanged.
 - **A CUE AND A STANDING MARK ARE DIFFERENT STATEMENTS, and the update needs
   both.** The arrival ring says "this just changed" and decays on the clock;
   the update chip says "there is a newer version than the one you are running"
-  and stays until somebody deploys. A cue alone would make the news visible
-  only to whoever happened to be looking. A chip alone would make it arrive in
+  and stays until the live site runs it. A deployable's page reads that off the
+  runs it holds (`updateWaitingFor`), because promoting a candidate re-points
+  the site and never moves the source's own `deployedVersion`; the list's
+  source word still reads the source's record. A cue alone would make the news
+  visible only to whoever happened to be looking. A chip alone would make it arrive in
   silence. `updateAvailable` is named in the fingerprint DESPITE being written
   by a ten-minute poll, because the engine's feed only writes it when the
   upstream actually moved -- so a flip is news by construction rather than a

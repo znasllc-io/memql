@@ -93,12 +93,12 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `GET /auth/oidc/start` | none | Begin a sign-in through the organization's directory: `303` to the provider. `404` unless a provider is configured ([oidc-federation.md](oidc-federation.md)) |
 | `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
-| `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
+| `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a person's own session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
 | `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
-| `POST /pair/codes` | Bearer JWT of a session that still stands | Mint a worker-pairing code |
+| `POST /pair/codes` | Bearer JWT of a person's own session that still stands | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
-| `POST /auth/badge/grant` | Bearer JWT of a session that still stands | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
+| `POST /auth/badge/grant` | Bearer JWT of a person's own session that still stands | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
 | `POST /node/bootstrap` | `Authorization: Bootstrap <secret>` | Self-mint a `class="node"` JWT. Off unless `MEMQL_NODE_BOOTSTRAP_TOKEN` is set |
 
 Every route above also answers `OPTIONS` for CORS, and every one is wrapped in
@@ -108,24 +108,79 @@ the security-headers middleware.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET`/`POST /login` | none | Email-first sign-in. Carries the "Sign in with a passkey" control when a relying party is in scope |
+| `GET`/`POST /login` | none | Email-first sign-in. Carries the "Sign in with a passkey" control when a relying party is in scope. The `POST` skips the CSRF token, and is taken only from identity's own origin, MemQL OS's or a program ([below](#requests-from-another-site)) |
 | `GET`/`POST /setup` | none, pre-bootstrap only | First-owner wizard. 404s once any user exists |
 | `GET /authorize`, `/check-email`, `/logout-complete`, `/error` | none | Flow pages. `/check-email` polls for its own request's approval (memql#4302) |
 | `GET /auth/complete?ml=<token>` | none (the token) | The magic-link landing page. **Renders only -- a GET never changes state** |
-| `POST /auth/landing` | the token in the form body | Approve (no binding cookie) or finish (cookie matches). CSRF-exempt: the token IS the proof of possession |
+| `POST /auth/landing` | the token in the form body | Approve (no binding cookie) or finish (cookie matches). Skips the CSRF token, which the person arriving has not got: the token is the proof of possession. Taken only from identity's own origin, MemQL OS's or a program ([below](#requests-from-another-site)) |
 | `GET /auth/magic-link/status?request=<id>` | the `memql_ml` binding cookie | The requesting tab's poll. `404` -- indistinguishably -- for an unknown id and for a cookie that does not match |
 | `POST /auth/magic-link/finish` | the `memql_ml` cookie + a recorded approval | Consumes the request exactly once and mints |
 | `GET /legal/tos`, `/legal/privacy` | none | The Terms of Service and the Privacy Notice: the embedded engine defaults, or the installation's own files through `MEMQL_IDENTITY_TOS_OVERRIDE_PATH` / `MEMQL_IDENTITY_PRIVACY_OVERRIDE_PATH`. The OS reads the native representation; a browser on this host is sent to the OS page. See [legal-pages.md](legal-pages.md) |
 | `GET /enroll?code=mql_enr_<...>` | the enrolment token | Redeem an enrolment link and render the passkey registration page. Mounts only when the validator and audit sink are both wired (memql#3408) |
 | `GET /invitation?code=mql_inv_<...>` | the invitation | The invitation page. **Renders only -- writes nothing and sets no cookie**: it offers Continue, offers Accept to the browser that continued, and refuses any other. Mounts only when the invitation flow is wired (memql#4601) |
 | `POST /invitation/accept` | the invitation in the form body, plus the CSRF pair | `intent=continue` binds the invitation to this browser (the `memql_inv` cookie) and returns to the page; no intent accepts, only in that browser, and lands on `/enroll`. See [user-provisioning.md](user-provisioning.md#invitations) |
-| `GET`/`POST /device` | signed-in user, on a session that still stands | RFC 8628 verification page. A signed-out visitor, and one whose session is over, is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
+| `GET`/`POST /device` | a person's own session that still stands | RFC 8628 verification page. A signed-out visitor, and one whose session is over, is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
 | `GET /me/`, `/me/settings`, `/me/devices`, `/me/export`, `/me/deletion-pending` | client-side, plus server-rendered cards | Self-service. `/me/devices` lists **active sessions** (server-rendered from `authSessionsForSelf`, memql#4306) and passkeys; `/me/settings` carries the sign-in-security card and the legal-acceptance card, the versions of the Terms of Service and Privacy Notice the caller accepted by signing in ([legal-pages.md](legal-pages.md)). A handler that needs a signed-in person serves only a session that still stands (below) |
-| `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | Bearer or admin cookie | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
-| `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | Bearer or admin cookie | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
-| `GET`/`POST /me/tokens`, `POST /me/tokens/revoke` | Bearer or admin cookie | PAT issuance and revocation. Mounts only when the PAT adapter is wired |
-| `GET /admin/*` | admin session | The sign-in pages, and an `/admin/` root that answers `410 Gone`; every page moved to the console |
+| `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | a person's own session that still stands (Bearer or admin cookie) | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
+| `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | a person's own session that still stands (Bearer or admin cookie) | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
+| `GET`/`POST /me/tokens`, `POST /me/tokens/revoke` | a person's own session that still stands (Bearer or admin cookie) | PAT issuance and revocation. Mounts only when the PAT adapter is wired |
+| `GET /admin/*` | a person's own session that still stands, with role owner or admin | The sign-in pages, and an `/admin/` root that answers `410 Gone`; every page moved to the console |
+| `POST /admin/establish` | a person's own session that still stands, with role owner or admin, posted from identity's own origin | Sets the token as the `memql_admin` cookie the `/me/*` pages and single sign-on read. CSRF-exempt: a post from any other origin, a deployable under the cluster's domain included, is refused `403` before the token is read |
 | `GET /static/` | none | Cached UI assets |
+
+### Requests from another site
+
+Every unsafe request to a route `component/identity/web` mounts (the Web UI
+table outside `/admin/`, and the first-owner setup's `/auth/setup/resume`) is
+refused `403`, before the CSRF check and before its handler, unless it comes
+from one of three places (`component/identity/web/origin.go`):
+
+- **MemQL OS**, which draws these pages itself and sends each action from its
+  own origin: through the relay on its own host, or to identity directly with
+  an `Origin` equal to the OS origin identity is installed with, the one a
+  native request must already carry;
+- **a page on identity's own origin**: `Sec-Fetch-Site` `same-origin` or
+  `none`, or, from a browser that sends no `Sec-Fetch-Site`, an `Origin` that
+  names identity's host (net/http's `CrossOriginProtection`);
+- **a program**, which sends neither header. A current browser sends at
+  least one of the two with a `POST` from another origin.
+
+`/login` and `/auth/landing` are held to it although they skip the CSRF
+token, and `/admin/establish` makes the same check itself
+([What ends a session early](#what-ends-a-session-early)). A refusal is logged
+as `identity-web: refusing a request from another origin`, with the path, the
+`Origin` and the `Sec-Fetch-Site`.
+
+**Why the CSRF pair was not enough.** The pair is the `memql_csrf` cookie,
+matched against the `_csrf` form field or the `X-CSRF-Token` header. A
+deployable under the cluster's domain is the same site as identity, so the
+person's `memql_admin` cookie (`SameSite=Lax`) goes with its requests, and its
+script can set a `memql_csrf` cookie of its own for the parent domain, which
+the browser sends ahead of identity's. Until 2026-12-06 such a page could,
+from the browser of a person signed in on identity's host, approve its
+author's device code on `/device` (a session in the person's name), mint and
+revoke personal access tokens, end the person's sessions, switch on
+`passkey_only` and the shared-mailbox flag, and rename or revoke a passkey.
+And a page on any site could post its author's own address to `POST /login`,
+and identity issued a link bound to the visitor's browser. `/auth/landing`
+finishes a link for the browser holding its binding cookie, and it took a post
+from any page, so a sibling site could post the token from the author's own
+mailbox and sign the visitor in as the author; once the author had approved
+the link, `/auth/magic-link/finish` also took the sibling's post, with a CSRF
+pair of its own, and signed the visitor in.
+
+**Who was exposed.** The forged sign-in needed no session: any browser a
+sibling site's page ran in, and the author's session it left on identity's
+host is the one single sign-on reads there. The account changes needed the
+person's session cookie on identity's own host. A sign-in through an upstream
+provider leaves it there (the provider returns to identity's own URL), and so
+does `/admin/establish`. A sign-in through MemQL OS leaves it on the OS host,
+where the edge relays these pages only in MemQL OS's own representation,
+which identity already refused from any origin but the OS's. The requests a browser
+sends in each case are in `component/identity/web/foreign_origin_test.go`.
+Nothing here was tried in a real browser, and the forged sign-in was measured
+in its pieces (the link issued and bound, `/auth/landing` taking the post, the
+sibling's finish signing the browser in), not run in one piece.
 
 ## Required environment variables
 
@@ -504,7 +559,7 @@ that need a signed-in person, the single sign-on fast path and
 `POST /auth/badge/grant` each read the session by the token's `sid` and the
 person by its `sub`, and serve only a session that is not revoked, whose
 person is active, and whose token is not behind the person's counter
-(`component/identity/web/me_tokens.go`, `sessionStanding`). They used to look
+(`component/identity/web/me_tokens.go`, `SessionStanding`). They used to look
 the session up by the bearer's hash, which matched the cookie stamped at
 sign-in and no token minted by a refresh. When the rows cannot be read the
 page answers `503` and touches no cookie; the single sign-on probe answers
@@ -525,6 +580,71 @@ with `503 session_check_unavailable` and `Retry-After`. The device page sends
 a refused session to sign in, as it does a signed-out visitor, and that
 bounce does not spend the page's guess budget. An enrolment token and a
 recovery key are not sessions and are not asked about one.
+
+**The admin gate and `/admin/establish` ask too, and establish takes a token
+only from identity's own origin.** `/admin/establish` sets the token it is
+posted as the `memql_admin` cookie, which every `/me/*` page and the single
+sign-on probe read, so it signs a browser in on the identity origin. Until
+2026-12-06 it set a token of a session its person had signed out of, and it
+took the post from any page: a page on another site, or a deployable under
+the cluster's domain, could post its author's own owner or admin token and
+sign the visitor's browser into that account (login CSRF; a browser keeps a
+cookie set by the response to a top-level form post from another site,
+`SameSite=Lax` included). Now, in order:
+
+- a post whose `Sec-Fetch-Site` is `cross-site` or `same-site`, or, from a
+  browser that sends no `Sec-Fetch-Site`, whose `Origin` names another host,
+  is refused `403` before the token is read, recorded as
+  `admin_establish_forbidden` with `cross_origin_request` (net/http's
+  `CrossOriginProtection`). A request carrying neither header is a program
+  presenting a token it holds and is admitted. The double-submit check could
+  not stand in for this: a sibling site can set a `memql_csrf` cookie of its
+  own for the parent domain;
+- the class and role are checked as before;
+- the session must still stand, through the same function the `/me/*` pages
+  ask. A refusal sets no cookie (`admin_establish_forbidden` with the reason),
+  and neither does a check that could not be made (`admin_establish_failed`,
+  `session_check_unavailable`); both return to `/admin/login` with an error.
+
+The gate in front of `/admin/` asks the same question last, after the class
+and the role. A refusal is a `401` (`admin_auth_failed` with the reason), and
+a browser that presented the token as its `memql_admin` cookie has the cookie
+cleared; a check it could not make is a `503` with `Retry-After` that touches
+no cookie.
+
+**Only a person's own session, never another class.** Every route above that
+acts for the person a token names admits a person's own signed-in session
+and nothing else: a token whose `class` claim is absent or `user`. A node
+token, a service-account token, an app-session token, a badge grant, and a
+token of any class nobody has defined yet are refused before a row is read
+(`identity.IsPersonsOwnSession`, `component/identity/person_session.go`).
+The class matters here more than anywhere: identity verifies its own tokens,
+so the interceptors that pin each class to its surfaces on the other nodes
+do not run, and an app session's subject is the person who owns the machine
+and a badge grant's is the operator who tapped. Until 2026-12-06 the session
+check answered "stands" for every other class, and only passkey
+registration, the badge grant and Callkey approvals refused one themselves;
+an app-session token could mint a personal access token on `/me/tokens`,
+approve a device, take a single sign-on code and mint a pairing code. The
+answers:
+
+- a JSON route answers `403 caller_class_rejected`; the badge grant keeps
+  `terminal_class_rejected` and a Callkey approval `session_required`;
+- a `/me/*` page and `/device` send the caller to sign in exactly as they send
+  a visitor with no token, and touch no cookie;
+- the single sign-on fast path and the cards `/me/` draws treat the caller as
+  nobody signed in;
+- the admin gate refuses it (`403` to a JSON caller; a browser is sent back
+  to `/admin/login` with an error) and records `admin_auth_forbidden` with
+  `caller_class_<class>`, and `/admin/establish` sets no cookie. A refusal of
+  a token sent as a Bearer no longer clears the browser's `memql_admin`
+  cookie, which is the person's own session on every `/me/*` page.
+
+An absent class is a person's because every token minted for a person omits
+the claim and every other mint writes its own. It is not trusted on its own:
+the session its `sid` names must still stand, as above, and a token with no
+`sid` is refused. One place does not read the rows yet: the JWT path of the
+PAT verifier, which no caller uses.
 
 `/me/` and `/me/settings` render whether or not there is a caller, and draw
 one or two cards from the caller's own row when there is: the sign-in

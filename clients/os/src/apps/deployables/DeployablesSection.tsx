@@ -428,6 +428,7 @@ export function DeployablesSection({
       if (pkg === null) return renderList();
       if (view.kind === "history") {
         return <HistoryView pkg={pkg} can={partsForOrganization(pkg.accountId, can)} app={siteRows.find(s => s.id === view.siteId)}
+          sites={siteRows.filter((s) => s.packageId === pkg.id)}
           backLabel={view.returnTo?.kind === "history" ? "App history" : undefined}
           onOpenSourceHistory={() => setView({ kind: "history", packageId: pkg.id, returnTo: view })}
           onBack={() => setView(view.returnTo ?? (view.siteId ? { kind: "deployable", siteId: view.siteId } : { kind: "source", packageId: pkg.id }))} />;

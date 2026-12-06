@@ -141,7 +141,7 @@ concept node {
 concept nodeType {
   name          string! @description("Node type identifier: one of the roles in component/node/roles.go (e.g. agent).")
   description   string  @description("Human-readable description of this node type's purpose.")
-  image         string  @description("Container image reference for this node type (e.g. gcr.io/project/memql-agent:latest).")
+  image         string  @description("Container image reference for this node type (e.g. registry.example.com/memql-agent:v1.2.3).")
   capabilities  []string  @description("Expected capability FQNs that nodes of this type should expose.")
   defaultLabels object  @description("Default labels applied to spawned instances of this type.")
   codeReference string  @description("Optional architecture-model node id (model.Node.ID) linking this node type to its code-side identity: the role's service, 'service:<type>' (e.g. 'service:agent'), which both the generated source topology and the committed platform graph carry. The join from a live node type to the static graphs.")

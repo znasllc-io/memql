@@ -39,6 +39,9 @@ rejects every other shape:
 - `NodeId == ""` or `NodeType == ""` → rejected (a class=node token with no binding is malformed).
 - After admission, `NodeHello.NodeId` / `NodeType` must match the token's claims; mismatch returns `NodeShutdown` and disconnects.
 
+The identity node's routes that act for a person refuse a class=`node` token
+outright ([identity-service.md](identity-service.md#what-ends-a-session-early)).
+
 When the per-node verifier isn't configured (single-node dev /
 binaries with no identity service) the interceptor is a no-op
 pass-through; the mesh runs unauthenticated and the BFF-only run

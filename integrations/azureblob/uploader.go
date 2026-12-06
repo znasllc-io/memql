@@ -1,7 +1,6 @@
-// Package azureblob provides Azure Blob Storage upload functionality.
-// It replaces the retired GCS storage backend (memql#801): MemQL is on
-// Azure, so attachment + workbench/computer-use deliverable bytes live in
-// an Azure Blob container.
+// Package azureblob provides Azure Blob Storage upload functionality
+// (memql#801): attachment + workbench/computer-use deliverable bytes live
+// in an Azure Blob container.
 package azureblob
 
 import (
@@ -28,8 +27,8 @@ import (
 const maxDownloadBytes = 100 << 20 // 100 MiB
 
 // Uploader uploads files to blob storage. The signature is backend-agnostic
-// (the same contract the GCS backend exposed) so the attachment handler,
-// workbench, and worker integrations inject it without knowing the provider.
+// so the attachment handler, workbench, and worker integrations inject it
+// without knowing the provider.
 // `container` is the Azure Blob container name (the old "bucket" arg).
 type Uploader interface {
 	Upload(ctx context.Context, container, objectName string, data []byte, contentType string) (url string, err error)

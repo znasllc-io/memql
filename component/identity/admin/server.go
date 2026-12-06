@@ -102,11 +102,19 @@ func (s *AdminServer) Mount(mux *http.ServeMux) {
 
 	// CSRF middleware (memql#111). See the matching block in
 	// component/identity/web/server.go for the design notes; the
-	// admin chain shares the cookie name + same exemptions plus
-	// /admin/establish, which is the unauthenticated POST that
-	// completes the magic-link admin-session bootstrap (no prior
-	// session, no opportunity to embed the form token until AFTER
-	// the cookie lands).
+	// admin chain shares the cookie name.
+	//
+	// /admin/establish is exempt, and is defended instead by the
+	// same-origin check at the top of handleEstablish, which is the
+	// stronger of the two for it: it refuses a post a browser makes from
+	// any other origin, a sibling site under the cluster's domain included
+	// (one can set a memql_csrf cookie of its own for the parent domain,
+	// which defeats a double-submit pair), and it admits a program
+	// presenting a token it already holds, which has no pair to send and
+	// cannot be made to post by somebody else. Until 2026-12-06 nothing
+	// stood in for the skipped check: the route took a token from any
+	// page's post and set it as this browser's sign-in (login CSRF,
+	// establish_origin_test.go).
 	secure := strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.Cfg.BaseURL)), "https://")
 	csrf := identityweb.CSRFMiddlewareFunc(identityweb.CSRFOptions{
 		Secure: &secure,

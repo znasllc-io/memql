@@ -156,7 +156,7 @@ The conformance test `dsl.TestPerRowAuthzClassification` hard-fails on any new u
 |---|---|---|
 | **F8** | `WorkerService.Stream` | Reject tokens whose `ExpiresAt` is set and elapsed. Tests in `worker_stream_interceptor_test.go`. (#97) |
 | **F9** | Guest interceptor | Stow `tokenHash` (sha-256 hex) on claims instead of the plain token; handler re-reads hash, not plain. (#98) |
-| **F10** | `/spaces/{id}/attachments` | Explicit caller-owns-space check via `queryOwnedSpaceById` before any GCS upload. DSL mutation re-enforces; this is defense in depth. (Wave 3 closeout) |
+| **F10** | `/spaces/{id}/attachments` | Explicit caller-owns-space check via `queryOwnedSpaceById` before any blob upload. DSL mutation re-enforces; this is defense in depth. (Wave 3 closeout) |
 | **F3** | `/memql/ws` WebSocket bridge | Configurable origin allow-list via `MEMQL_WS_ORIGIN_PATTERNS`; legacy `*` fallback emits a WARN log once per process so misconfigurations surface. (Wave 3 closeout) |
 | **F5** | `/pair/codes`, `/pair/redeem` | `requireSecureRequest`: reject HTTP-only requests; dev escape hatch via `MEMQL_IDENTITY_ALLOW_INSECURE_PAIR=1` (logs WARN every use). (Wave 3 closeout) |
 
@@ -255,7 +255,7 @@ Shipped via #106 (PR #148).
 
 ### 5.8 gRPC transport posture
 
-The gRPC server defaults to **insecure transport** when no TLS env vars are set. This is the legacy posture suitable for deployments behind a TLS-terminating proxy (Cloud Run, Cloudflare, an mTLS load balancer); the proxy presents the cert to the world and forwards plaintext gRPC inside the trust boundary.
+The gRPC server defaults to **insecure transport** when no TLS env vars are set. This is the legacy posture suitable for deployments behind a TLS-terminating proxy (an ingress controller, Cloudflare, an mTLS load balancer); the proxy presents the cert to the world and forwards plaintext gRPC inside the trust boundary.
 
 **Trust assumption (default):** the cluster runs behind a TLS-terminating proxy and the gRPC port is not exposed to untrusted networks.
 
@@ -277,7 +277,7 @@ The gRPC server defaults to **insecure transport** when no TLS env vars are set.
 Each defense in §4 lands with negative tests:
 
 - **F8** — `component/grpc/worker_stream_interceptor_test.go` (8 cases: active+unexpired admitted, revoked rejected, expired rejected, non-expiring admitted, surface pinning both ways, fallthrough, unknown-token).
-- **F10** — Wave 3 closeout PR adds an integration-style test asserting cross-tenant attachment upload is rejected with 404 before any GCS write.
+- **F10** — Wave 3 closeout PR adds an integration-style test asserting cross-tenant attachment upload is rejected with 404 before any blob write.
 - **F3** — env loading test asserts CSV parsing; handler test asserts disallowed origins return 403 from `websocket.Accept`.
 - **F5** — `pair_https_test.go` asserts plaintext requests are rejected with `errorCode: insecure_transport` and that `MEMQL_IDENTITY_ALLOW_INSECURE_PAIR=1` admits with a WARN.
 

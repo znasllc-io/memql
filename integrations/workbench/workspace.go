@@ -33,9 +33,10 @@ import (
 // Docker volumes (point at a mounted /var/lib/...), and tests.
 const rootEnvVar = "MEMQL_WORKBENCH_ROOT"
 
-// defaultRoot is the production default. Cloud Run instance-local;
-// not durable across revision deploys for MVP. The distributed
-// version swaps this for a durable substrate (GCS-FUSE / Filestore).
+// defaultRoot is the production default. The workbench Deployment mounts
+// an emptyDir there (deploy/k8s/base/workbench.yaml), so a workspace lives
+// and dies with its pod: one whose replica is lost is provisioned fresh,
+// and its files are not migrated (memql#4354).
 const defaultRoot = "/var/lib/memql/workbenches"
 
 // workspace is the in-memory handle for a single run's workspace.

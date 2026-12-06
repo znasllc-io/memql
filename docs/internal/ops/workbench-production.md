@@ -34,7 +34,7 @@ runtime path, exercised by tests:
 | Stream wiring | Inbound dispatch + outbound response routing on NodeServer, ParentConnector, WorkerDialer | `component/node/{server,stream_handler,parent_connector,worker_dialer}.go` |
 | Agent-side router | `workbench.ForwardRouter` -- prefers the replica holding this plan's workspace (memql#4354), else any healthy peer; sends, awaits response, and refuses on `ErrNoWorkbenchPeer` (memql#3506) | `integrations/workbench/forward_router.go` |
 | Workbench-side handler | `workbench.ForwardHandler` -- unmarshals envelope, calls the local integration's dispatch, sends the response | `integrations/workbench/forward_handler.go` |
-| AKS manifest stub | `workbench` Deployment placeholder (AKS-native; Cloud Run manifest removed) | `deploy/k8s/` |
+| AKS manifest stub | `workbench` Deployment placeholder (AKS-native) | `deploy/k8s/` |
 | Local cluster | `workbench` Deployment + agent flipped to remote mode | `deploy/k8s/overlays/local` |
 
 The toggle is one env var: `MEMQL_WORKBENCH_REMOTE=1` on the agent

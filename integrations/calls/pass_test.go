@@ -129,11 +129,24 @@ func TestMintPassSetsEveryGrantExplicitly(t *testing.T) {
 				video.IngressAdmin || video.Recorder || video.DestinationRoom != "" {
 				t.Errorf("the pass carries a power no seat may hold: %+v", video)
 			}
+			// LiveKit's protocol 1.56 moved agent-database access out of the agent
+			// grant into agentDatabase and added agentEndpoint, agentThread and
+			// video.canReceiveSensitiveData. Unlike the video permissions, each
+			// of those denies when absent (the library's checks open with
+			// `s != nil &&`), so the pass leaves them out; this asserts it holds
+			// none of their powers either way.
+			thread, database := grants.AgentThread, grants.AgentDatabase
 			for name, grant := range map[string]bool{
 				"sip":           grants.SIP != nil && (grants.SIP.Admin || grants.SIP.Call),
-				"agent":         grants.Agent != nil && (grants.Agent.Admin || grants.Agent.DispatchAdmin || grants.Agent.DatabaseAdmin || grants.Agent.SimulationAdmin),
+				"agent":         grants.Agent != nil && (grants.Agent.Admin || grants.Agent.DispatchAdmin || grants.Agent.SimulationAdmin),
 				"inference":     grants.Inference != nil && grants.Inference.Perform,
-				"observability": grants.Observability != nil && grants.Observability.Write,
+				"observability": grants.Observability != nil && (grants.Observability.Write || grants.Observability.ClientWrite),
+				"agentEndpoint": grants.AgentEndpoint != nil && grants.AgentEndpoint.Call,
+				"agentThread": thread != nil && (thread.All || thread.List || thread.Create || thread.Write ||
+					thread.Read || thread.Delete || thread.SQL || thread.Scope != "" || len(thread.ThreadIDs) > 0),
+				"agentDatabase": database != nil && (database.Read || database.Write || database.Delete ||
+					database.Create || database.List || len(database.DatabaseIDs) > 0),
+				"sensitive data": len(video.CanReceiveSensitiveData) > 0,
 			} {
 				if grant {
 					t.Errorf("the pass grants %s rights", name)

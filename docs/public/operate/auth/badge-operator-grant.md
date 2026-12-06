@@ -82,9 +82,11 @@ Additional containment:
   the whole grant window -- rejected with `badge_grant_restricted`. Anything
   durable a walked-away kiosk could mint would outlive the TTL containment,
   so none of it is reachable under a grant.
-- Grants require a **user-class** terminal bearer -- a grant cannot mint from
-  another grant (no chaining), and machine classes (service_account, node)
-  are refused.
+- Grants require a **person's own** terminal session as the bearer -- a grant
+  cannot mint from another grant (no chaining), and every other class (a
+  service account, an app session, a node, and any class not yet defined) is
+  refused with `terminal_class_rejected`. A grant is refused in turn by every
+  identity route that acts for a person ([identity-service.md](identity-service.md#what-ends-a-session-early)).
 - Grants require the terminal's session to **still stand**, on any token of
   it: not revoked (`terminal_session_revoked`), its account active
   (`terminal_account_inactive`), and its token not older than the account's
