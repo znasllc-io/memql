@@ -1142,3 +1142,38 @@ func TestACallWithNoConfiguredLengthIsOfferedNoTimes(t *testing.T) {
 		require.Equal(t, 5*time.Minute, polled.RetryAfter)
 	})
 }
+
+// TestAWaitingOpenersLeaveEndsTheEmptyCallAndReturnsWhatWasSetAside (carried from E8,
+// Callkey's "Schedule for" relies on it): the opener of a configured call waiting for
+// capacity leaves the line, and that ends the call (nobody is in it), leaves no hold,
+// and returns the amount the start set aside, so the account's reserve is zero again.
+func TestAWaitingOpenersLeaveEndsTheEmptyCallAndReturnsWhatWasSetAside(t *testing.T) {
+	cw, k, _ := ledgerCommerceFixture(t, "capleavewait", 120)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	commerceVerified(t, cw, k)
+	t0 := cw.clock.Now()
+	cw.holdAs("running-"+cw.suffix, t0.Add(-time.Minute), 60, callrules.Load{Seats: 100, Calls: 1})
+	before, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, nil)
+	require.NoError(t, err)
+	start, err := configuredStart(t, cw, k, 30, 60, "cap-leave-wait-start1")
+	require.NoError(t, err)
+	requireCapacityWait(t, start.Join, "seats", 1)
+	require.True(t, rowBool(cw.row(roomConcept, start.Call.ID), "capacityWaiting"))
+	waiting, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, nil)
+	require.NoError(t, err)
+	require.Greater(t, *waiting.Account.ReservedCents, *before.Account.ReservedCents, "the start set nothing aside")
+
+	sess, err := cw.svc.Session(ctx, cw.ref, k.result.Session.Token)
+	require.NoError(t, err)
+	require.NoError(t, cw.svc.Leave(ctx, sess))
+
+	require.Equal(t, "ended", cw.row(roomConcept, start.Call.ID)["status"], "the opener left and the empty call stayed open")
+	require.Nil(t, cw.holdOf(roomHoldID(start.Call.ID)), "the call's hold remains")
+	after, err := cw.svc.Account(ctx, cw.ref, k.result.Session.Token, nil)
+	require.NoError(t, err)
+	require.Equal(t, *before.Account.ReservedCents, *after.Account.ReservedCents, "the amount set aside was not returned")
+	require.Equal(t, *before.Account.BalanceCents, *after.Account.BalanceCents)
+}
