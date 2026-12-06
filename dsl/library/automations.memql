@@ -102,9 +102,24 @@ automation indexTodoOnCreate {
   )
 }
 
-/// On calendar-event creation, promote it into the Library Records lens (lens=record,
+// THE @filter KEEPS A DEPLOYABLE'S EVENTS OUT OF THE LIBRARY.
+//
+// A calendar event is Work, and Work is kept apart by destination: MemQL OS,
+// and each installed deployable (component/memql/work_scope.go). The Library
+// is not. It is the person's, read from every destination. This promotion
+// copies the event's title into a Library row, so without the filter a title
+// written in one destination was readable from all of them.
+//
+// `workScope` is the destination the engine stamped on the event; a MemQL OS
+// event carries none. The engine refuses a Library record of a deployable's
+// Work whoever asks for one (validateWorkRecord), which is the rule. The
+// filter is what stops every event a deployable makes from starting a run
+// that can only be refused. Regression:
+// TestTheLibraryIndexesAMemQLOSCalendarEventOnly.
+/// On calendar-event creation in MemQL OS, promote it into the Library Records lens (lens=record,
 /// kind=calendar_event, source=agent_generated). #2235.
 @trigger(event="node.created", concept="v1:calendar:calendarEvent")
+@filter(row => row.workScope == nil)
 automation indexCalendarEventOnCreate {
   args {
     id any

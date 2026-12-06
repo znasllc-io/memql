@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/database/dbtest"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
@@ -69,6 +71,7 @@ func TestWorkRunReadsDoNotScanTheOwnersHistory(t *testing.T) {
 				requireCollapsedAgrees(t, eng, hook, pageCtx, query, result)
 				requireBuffersBelow(t, db, scans[0], 6000, fmt.Sprintf("page %d must cost the page, not the owner's history", page))
 				requireNoSort(t, db, scans[0])
+				requireWalkKeepsItsPlan(t, db, scans[0])
 			}
 			next := result.GetMeta().Cursor
 			if next == "" {
@@ -87,6 +90,51 @@ func TestWorkRunReadsDoNotScanTheOwnersHistory(t *testing.T) {
 		require.NotEmpty(t, scans)
 		require.Contains(t, scans[0], "AS later")
 		requireCollapsedAgrees(t, eng, hook, reader, query, result)
+	})
+
+	// Work is kept apart by destination, and the walk is where the feed's
+	// page is cut, so the destination is decided inside it. The owner has 130
+	// runs in one deployable, spread through the same ten days as the MemQL OS
+	// history: the feed above did not count them, and a session for the
+	// deployable reads them and nothing else, a full page at a time.
+	t.Run("a deployable's feed holds its own runs, newest first", func(t *testing.T) {
+		const query = `query workRunSummariesForOwner()`
+		access, ok := auth.AccessFromContext(reader)
+		require.True(t, ok)
+		scoped := *access
+		scoped.WorkScope = runHistoryDeployable
+		deployable := auth.ContextWithAccessAsGiven(reader, &scoped)
+		var feed []string
+		cursor := ""
+		for page := 1; ; page++ {
+			pageCtx := ContextWithCursor(deployable, cursor)
+			result, scans := capturedScans(t, eng, hook, pageCtx, query)
+			require.NotEmpty(t, scans)
+			require.Contains(t, scans[0], "AS later", "a deployable's feed must walk newest first too")
+			ids := pageIDs(t, result)
+			feed = append(feed, ids...)
+			requireCollapsedAgrees(t, eng, hook, pageCtx, query, result)
+			requireNoSort(t, db, scans[0])
+			requireWalkKeepsItsPlan(t, db, scans[0])
+			if page == 1 {
+				// What a page costs a person whose history is mostly in another
+				// destination: the walk passes those versions to reach its own
+				// (nine MemQL OS runs for each of the deployable's, here).
+				requireBuffersBelow(t, db, scans[0], 27000, "a deployable's page must not cost the owner's whole history")
+			}
+			next := result.GetMeta().Cursor
+			if next == "" {
+				break
+			}
+			require.Len(t, ids, 50, "page %d came back short with rows still to come", page)
+			require.NotEqual(t, cursor, next, "a nonterminal page must advance")
+			cursor = next
+		}
+		want := make([]string, 0, runHistoryDeployableRuns)
+		for n := runHistoryDeployableRuns; n >= 1; n-- {
+			want = append(want, fmt.Sprintf("v1:work:run:canvas-%d", n))
+		}
+		require.Equal(t, want, feed, "the deployable's runs, each once, newest first, and none of MemQL OS's")
 	})
 
 	t.Run("the corpus reads one signature's succeeded runs", func(t *testing.T) {
@@ -148,6 +196,13 @@ func TestWorkRunReadsDoNotScanTheOwnersHistory(t *testing.T) {
 }
 
 const runHistoryOwner = "v1:identity:user:history-owner"
+
+// The owner's runs in one deployable. Work there is kept apart from MemQL OS
+// (work_scope.go), so no read above may count one of them.
+const (
+	runHistoryDeployable     = "site:canvas:production"
+	runHistoryDeployableRuns = 130
+)
 
 // runHistoryFixture builds the production shape in an isolated schema: 1,200
 // runs of one owner, eight versions each (seven running, then succeeded), each
@@ -246,6 +301,18 @@ func runHistoryFixture(t *testing.T) (*bun.DB, *MemQLEngine, *latestPlanCapture)
 	// The owner gives one run of the history away: it leaves the owner's feed.
 	add("history-7", 5*time.Minute, map[string]any{"ownerUserId": stranger, "goalId": "v1:work:goal:history-7",
 		"goalSignature": "sig-history-7", "status": "succeeded"})
+	// The owner's runs in a deployable: one between every nine runs of the
+	// history, three versions each, every version stamped with the destination
+	// as the engine stamps it.
+	history := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Sub(start)
+	for n := 1; n <= runHistoryDeployableRuns; n++ {
+		at := history + time.Duration(n*108+6)*time.Minute
+		for v, status := range []string{"running", "running", "succeeded"} {
+			fields := run(runHistoryOwner, fmt.Sprintf("v1:work:goal:canvas-%d", n), "sig-canvas", status)
+			fields["workScope"] = runHistoryDeployable
+			add(fmt.Sprintf("canvas-%d", n), at+time.Duration(v*10)*time.Second, fields)
+		}
+	}
 	_, err = db.NewInsert().Model(&nodes).Exec(ctx)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `VACUUM ANALYZE "MemoryNodes"`)
@@ -289,6 +356,85 @@ func requireNoSort(t *testing.T, db *bun.DB, scan string) {
 		}
 	}
 	inspect(plans[0]["Plan"].(map[string]any))
+}
+
+// requireWalkKeepsItsPlan holds the two things about the walk's plan that a
+// condition added to the walk can undo without a small fixture noticing. Each
+// has cost production the owner's whole history once (latest_scan_walk.go):
+//
+//   - A payload is read only for a version the walk keeps. A condition on the
+//     payload beside the probe is cheaper than the probe, so it is evaluated
+//     first, on every version the walk passes, and each is a read out of line.
+//   - The condition does not change what the planner expects of the walk. An
+//     equality on a payload expression is estimated at half a percent, and an
+//     estimate that low is what made production read the owner's range and
+//     sort it rather than walk to a page.
+//
+// The walk's Work destination condition is the one that exists: it reads the
+// payload, so it is asked through a CASE, after the probe has said the version
+// is the latest, and a CASE is estimated as the probe alone is.
+func requireWalkKeepsItsPlan(t *testing.T, db *bun.DB, scan string) {
+	t.Helper()
+	bare := walkDestinationCondition.ReplaceAllString(scan, "$1")
+	require.NotEqual(t, scan, bare, "the walk must ask the Work destination through a CASE over its probe: %s", scan)
+	require.Equal(t, walkEstimate(t, db, bare, false), walkEstimate(t, db, scan, true),
+		"asking the destination changed how many rows the planner expects from the walk")
+}
+
+// walkDestinationCondition is the walk's destination condition as the captured
+// statement spells it, with the probe it wraps as its first group.
+var walkDestinationCondition = regexp.MustCompile(
+	`(?s)CASE WHEN (NOT EXISTS \(.*?OFFSET 0\)) THEN COALESCE\(w\.payload->>'workScope',''\) = '[^']*' ELSE false END`)
+
+// walkEstimate is the rows the planner expects from the owner's range under
+// the walk's own LIMIT. With payloads set it also holds every scan of that
+// range to reading a payload only in the branch a kept version takes.
+func walkEstimate(t *testing.T, db *bun.DB, scan string, payloads bool) float64 {
+	t.Helper()
+	var raw []byte
+	require.NoError(t, db.QueryRowContext(context.Background(), `EXPLAIN (FORMAT JSON) `+scan).Scan(&raw))
+	var plans []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &plans))
+	ranges := 0
+	var walk map[string]any // the deepest Limit above the owner's range
+	var inspect func(map[string]any) bool
+	inspect = func(node map[string]any) bool {
+		holds := false
+		if condition, _ := node["Index Cond"].(string); strings.Contains(condition, "ownerUserId") {
+			ranges++
+			holds = true
+			filter, _ := node["Filter"].(string)
+			if payload := strings.Index(filter, "payload"); payloads && payload >= 0 {
+				// The first mention of the payload comes after the THEN of a
+				// CASE: nothing reads it before the probe has answered. (A later
+				// page's keyset stands in front of the CASE and reads none.)
+				kept := -1
+				if asked := strings.Index(filter, "CASE WHEN "); asked >= 0 {
+					if then := strings.Index(filter[asked:], " THEN "); then >= 0 {
+						kept = asked + then
+					}
+				}
+				require.True(t, kept >= 0 && payload > kept,
+					"the walk reads a payload before it knows the version is the latest, so of every version it passes: %s", filter)
+			}
+		}
+		children, _ := node["Plans"].([]any)
+		for _, child := range children {
+			if inspect(child.(map[string]any)) {
+				holds = true
+			}
+		}
+		if holds && walk == nil && node["Node Type"] == "Limit" {
+			walk = node
+		}
+		return holds
+	}
+	inspect(plans[0]["Plan"].(map[string]any))
+	require.Positive(t, ranges, "the read must walk the owner's range: %s", raw)
+	require.NotNil(t, walk, "the walk must stop at a LIMIT of its own: %s", raw)
+	expected, _ := walk["Plans"].([]any)[0].(map[string]any)["Plan Rows"].(float64)
+	require.Positive(t, expected, "no estimate for the walk: %s", raw)
+	return expected
 }
 
 func requireBuffersBelow(t *testing.T, db *bun.DB, scan string, bound float64, why string) {

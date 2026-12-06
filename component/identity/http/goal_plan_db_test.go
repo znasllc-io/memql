@@ -36,7 +36,13 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 	a.signCount = 1
 	first, e := newPasskeyLoginServer(t, loginPasskeyRow(a, userID, 0, true))
 	second, f := newPasskeyLoginServer(t, loginPasskeyRow(a, userID, 0, true))
-	const canonical, sandbox = "https://canvas.test", "https://sandbox.test"
+	// The two parents are a product's own page and its sandbox, as a product
+	// that fronts its deployable registers them: one client that declares
+	// the deployable, a callback on each page, and the catalog knowing the
+	// deployable itself. Each page is signed in to its own Work destination,
+	// and a plan is approved on the session of the page that asks.
+	const canonical, sandbox = "https://canvas.test", "https://test--canvas-app.test"
+	sessions := map[string]string{canonical: "site:installed-canvas:production", sandbox: "site:installed-canvas:sandbox"}
 	servers := map[*Server]*httptest.Server{}
 	for _, pair := range []struct {
 		s *Server
@@ -44,6 +50,10 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 	}{{first, e}, {second, f}} {
 		pair.s.Cfg.PlanFrameOrigin = canonical
 		pair.s.Cfg.PlanFrameOrigins = []string{sandbox}
+		pair.s.Cfg.RegisteredClients = append(pair.s.Cfg.RegisteredClients, identity.RegisteredClient{
+			ClientId: "canvas", Site: "canvas-app", RedirectURIs: []string{canonical + "/auth/callback", sandbox + "/auth/callback"},
+		})
+		pair.s.WorkSites = planFrameSites{}
 		pair.e.user["id"] = userID
 		pair.e.user["active"] = true
 		pair.s.Store.Engine = callkeyBrowserEngine{pair.e}
@@ -65,9 +75,9 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 		_, _ = db.ExecContext(ctx, "DELETE FROM memql_goal_plan_reviews WHERE run_id=$1", run)
 		_, _ = db.ExecContext(ctx, "DELETE FROM memql_goal_passkey_proofs WHERE approval_id=$1", approval)
 	})
-	post := func(s *Server, endpoint string, body any, origin, cookie string) *httptest.ResponseRecorder {
+	postAs := func(s *Server, endpoint string, body any, origin, cookie, destination string) *httptest.ResponseRecorder {
 		t.Helper()
-		token, _, err := s.Issuer.IssueAccessToken(identity.IssueInput{UserId: userID, SessionId: "fixture-session"}, time.Now().UTC())
+		token, _, err := s.Issuer.IssueAccessToken(identity.IssueInput{UserId: userID, SessionId: "fixture-session", WorkScope: destination}, time.Now().UTC())
 		require.NoError(t, err)
 		raw, err := json.Marshal(body)
 		require.NoError(t, err)
@@ -90,6 +100,13 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 		_, err = io.Copy(rec.Body, resp.Body)
 		require.NoError(t, err)
 		return rec
+	}
+	// post asks as the page at `origin` does: on the session for that page's
+	// own destination, which for MemQL OS and for an origin nobody registered
+	// is a MemQL OS session.
+	post := func(s *Server, endpoint string, body any, origin, cookie string) *httptest.ResponseRecorder {
+		t.Helper()
+		return postAs(s, endpoint, body, origin, cookie, sessions[origin])
 	}
 	const origin, cookie = "https://os.test", "local-fixture-cookie"
 	beginBody := map[string]any{"approvalId": approval, "artifactHash": digest, "acknowledged": false}
@@ -211,6 +228,23 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 			require.NotEqual(t, http.StatusOK, finished.Code)
 		}
 	}
+	// The session is the page's own, on both replicas and at every step. A
+	// MemQL OS session presented by the product's page is refused, and so is
+	// the product's session presented by MemQL OS or by its own sandbox.
+	for _, wrong := range []struct{ page, session string }{
+		{canonical, ""},
+		{sandbox, ""},
+		{origin, sessions[canonical]},
+		{sandbox, sessions[canonical]},
+		{canonical, sessions[sandbox]},
+	} {
+		for _, endpoint := range []string{"review", "begin", "finish"} {
+			for _, replica := range []*Server{first, second} {
+				refused := postAs(replica, endpoint, beginBody, wrong.page, cookie, wrong.session)
+				require.Equal(t, http.StatusUnauthorized, refused.Code, "%s from %s on a session for %q: %s", endpoint, wrong.page, wrong.session, refused.Body.String())
+			}
+		}
+	}
 	a.origin = origin
 	// Another open first-use plan was approved while this one waited.
 	_, err = db.ExecContext(ctx, "INSERT INTO memql_goal_plan_acks(owner_user_id) VALUES($1)", owner)
@@ -224,4 +258,19 @@ func TestGoalPlanApprovalRequiresCurrentReviewedArtifactAndUserVerification(t *t
 	require.Contains(t, review.Body.String(), `"firstUseAcknowledgementRequired":true`, review.Body.String())
 	require.Contains(t, review.Body.String(), `"needsAcknowledgement":false`)
 	require.Equal(t, http.StatusOK, post(first, "begin", beginBody, origin, cookie).Code)
+}
+
+// planFrameSites is a site catalog that knows one deployable, the one the
+// product in this file fronts.
+type planFrameSites struct{}
+
+func (planFrameSites) SiteByHostname(_ context.Context, hostname string) (*identity.WorkSite, error) {
+	if hostname == "canvas-app.test" {
+		return &identity.WorkSite{ID: "installed-canvas", Hostname: hostname, Kind: "spa", Status: "live"}, nil
+	}
+	return nil, nil
+}
+
+func (planFrameSites) SiteForCustomDomain(context.Context, string) (*identity.WorkSite, error) {
+	return nil, nil
 }

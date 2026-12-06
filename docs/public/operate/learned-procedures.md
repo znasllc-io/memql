@@ -198,3 +198,8 @@ See the [proving scorecard](../overview/proving-scorecard.md).
   reply does not climb.
 - **An owner with several machines** may see one replay's steps routed to
   different machines.
+- **Nothing is learned from work done in an installed deployable.** A learned
+  procedure has no destination and is offered to your goals wherever they are
+  made, so it is learned from MemQL OS runs only. A goal in a deployable can
+  be served by one, and then reads and writes Work in its own destination
+  ([Work in a deployable](deployables.md#work-in-a-deployable)).

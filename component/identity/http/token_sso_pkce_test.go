@@ -128,6 +128,11 @@ func newSSOTokenServer(t *testing.T, codeChallenge string) *Server {
 		Cfg:    cfg,
 		Store:  store,
 		Issuer: iss,
+		// An identity node always has the site catalog. The connector's
+		// callback is a web address outside the installation, and only the
+		// catalog can say no deployable answers there: with none to ask the
+		// exchange answers "try again" (identity.WorkScopeForCallback).
+		WorkSites: destinations{},
 	}
 }
 

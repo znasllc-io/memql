@@ -94,7 +94,7 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
 | `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a person's own session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
-| `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
+| `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407). It answers the page that ran it: a page that is neither identity's nor MemQL OS gets a code for a callback on its own origin and nothing else ([sign-in-paths.md](sign-in-paths.md#passkey)) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
 | `POST /pair/codes` | Bearer JWT of a person's own session that still stands | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
@@ -195,7 +195,8 @@ Identity-tagged binary:
 | `MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY`     | dev / single-node only    | Opt into per-pod ephemeral file keys (no shared seed). Default `false`. Only safe for one replica or a shared key volume. |
 | `MEMQL_IDENTITY_KEY_DIR`                 | recommended               | Where the on-disk Ed25519 key files live (file-key mode). Default `var/identity/keys`. |
 | `MEMQL_IDENTITY_KEY_ENCRYPTION_KEY`      | yes in non-localhost prod | Master secret (>=16 bytes) wrapping the on-disk private key (file-key mode).            |
-| `MEMQL_IDENTITY_REGISTERED_CLIENTS`      | yes for production        | JSON array of `{clientId, redirectURIs[]}` -- explicit, no wildcards.                  |
+| `MEMQL_IDENTITY_REGISTERED_CLIENTS`      | yes for production        | JSON array of `{clientId, redirectURIs[]}` -- explicit, no wildcards. A product's client may add `"site": "<label>"`, the one deployable it signs in to ([sign-in-paths.md](sign-in-paths.md#which-work-destination-a-sign-in-gets)); two different values for one client refuse boot. |
+| `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` | no (`false`)              | Lets identity issue and renew a session for an installed deployable, whose Work is kept apart from MemQL OS. Turn it on only after every node runs a version that knows about destinations ([Work in a deployable](../deployables.md#work-in-a-deployable)). |
 | `MEMQL_IDENTITY_REGISTRATION_MODE`       | recommended               | `open` / `domain_restricted` / `invite_only` / `waitlist`. Default `open`.             |
 | `MEMQL_IDENTITY_INTERNAL_DOMAINS`        | recommended               | Comma-separated. Matches assign `internal=true` + `INTERNAL_DEFAULT_ROLE`.             |
 | `MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE`   | recommended               | `owner` / `admin` / `developer` / `writer` / `reader`. Default `writer`.                |
@@ -477,7 +478,8 @@ replicas, and a challenge can be redeemed once.
 
 - The cluster passkey RP ID comes from the hostname of
   `MEMQL_IDENTITY_BASE_URL`. OS can prompt via a configured related origin
-  or open the prompt on the identity host. A verified account front door
+  or open the prompt on the identity host; that window answers MemQL OS and
+  no other passkey client. A verified account front door
   has its own reserved RP scope. Existing credentials retain the RP ID at
   which they were registered.
 - Enrolment tokens are 15 minutes by default with a 24-hour ceiling; a longer

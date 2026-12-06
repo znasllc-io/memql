@@ -20,8 +20,12 @@ func conversationSourceHash(turn AskTurn) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func conversationMemoryDomain(owner string) string {
-	return fmt.Sprintf("ask-%x", sha256.Sum256([]byte(BareShortId(owner))))
+func conversationMemoryDomain(ctx context.Context, owner string) string {
+	key := BareShortId(owner)
+	if scope := currentWorkScope(ctx); scope != "" {
+		key = scope + "\x00" + key
+	}
+	return fmt.Sprintf("ask-%x", sha256.Sum256([]byte(key)))
 }
 
 func (e *MemQLEngine) memoryCall(ctx context.Context, kind, name string, args map[string]any) ([]map[string]any, error) {
@@ -50,12 +54,41 @@ func (e *MemQLEngine) indexConversationMemoryBuiltin(ctx context.Context, args m
 		if !auth.OriginFromContext(ctx).IsInternal() || !trusted || owner == "" {
 			return nil, fmt.Errorf("only the source-update trigger may supply a memory owner")
 		}
+		// WHERE THE SOURCE IS KEPT. Work is kept apart by destination (MemQL
+		// OS, and each installed deployable); a conversation, a run and the
+		// evidence indexed from them are all Work. The trigger carries no
+		// destination, which is MemQL OS, and a source kept in a deployable
+		// reads as nothing from there: this failed on every update of one,
+		// and a deployable's session remembered only what recall's own
+		// bounded backfill had indexed. So the trigger asks where its source
+		// is kept and indexes there, which stamps the evidence with that
+		// destination and files it in that destination's memory domain
+		// (conversationMemoryDomain). A source that cannot be placed is
+		// refused: "" would be an answer.
+		// Tests: work_memory_index_destination_db_test.go.
+		concept, source := conceptAskConversation, stringArg(args, "conversationId")
+		if runID := stringArg(args, "runId"); runID != "" {
+			concept, source = conceptWorkRun, runID
+		}
+		destination, err := e.WorkRowDestination(ctx, concept, source, owner)
+		if err != nil {
+			return nil, fmt.Errorf("memory indexing could not tell where its source is kept: %w", err)
+		}
 		// The trigger may execute on a planner while the owner's model is
 		// held by an agent replica. Borrowed attribution alone cannot cross
 		// that hop; bind the same writer-limited owner assertion as durable
-		// background work, never the maintenance parent's authority.
-		var err error
-		ctx, err = auth.ContextWithPersistedOwner(ctx, owner, nil, nil)
+		// background work, never the maintenance parent's authority. The
+		// assertion is made for the owner standing in the source's
+		// destination, so the destination crosses the hop inside it.
+		borrowed := auth.ContextWithUserActor(ctx, owner)
+		if standing, ok := auth.AccessFromContext(borrowed); ok && standing != nil && standing.WorkScope != destination {
+			there := *standing
+			there.WorkScope = destination
+			// As given: the destination was read from the stored source, and
+			// "" is MemQL OS on purpose.
+			borrowed = auth.ContextWithAccessAsGiven(borrowed, &there)
+		}
+		ctx, err = auth.ContextWithPersistedOwner(borrowed, owner, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -175,7 +208,7 @@ func (e *MemQLEngine) indexConversationEvidence(ctx context.Context, row map[str
 			recordedAt = time.Now().UTC()
 		}
 		_, err = e.memoryCall(auth.ContextWithInternalOrigin(ctx), "mutation", "memory.createConversationEvidence", map[string]any{
-			"evidenceId": shortID, "domainId": conversationMemoryDomain(access.UserId), "conversationId": conversation,
+			"evidenceId": shortID, "domainId": conversationMemoryDomain(ctx, access.UserId), "conversationId": conversation,
 			"turnId": turn.ID, "sourceHash": hash, "content": content, "recordedAt": recordedAt.UTC().Format(time.RFC3339Nano),
 		})
 		if err != nil {
@@ -228,7 +261,7 @@ func (e *MemQLEngine) workRecallMemoryBuiltin(ctx context.Context, args map[stri
 	semanticCtx, cancelSemantic := context.WithTimeout(ctx, semanticBudget)
 	defer cancelSemantic()
 	searchIndex := func() ([]map[string]any, error) {
-		return e.memoryCall(semanticCtx, "builtin", "common.similarTo", map[string]any{"text": search, "concept": conversationEvidenceConcept, "domains": []string{conversationMemoryDomain(subject.UserId)}, "limit": 6})
+		return e.memoryCall(semanticCtx, "builtin", "common.similarTo", map[string]any{"text": search, "concept": conversationEvidenceConcept, "domains": []string{conversationMemoryDomain(ctx, subject.UserId)}, "limit": 6})
 	}
 	candidates, searchErr := searchIndex()
 	// Repair missing historical coverage lazily. The regular source-update

@@ -1607,7 +1607,11 @@ func (e *MemQLEngine) authoredTriggerOwnerMemo(owner string) *accountScopeMemo {
 // anyway (contentIdentityKey, clientRolesEntry).
 func authoredTriggerContext(borrowed context.Context, actor *auth.AccessContext, window *accountScopeMemo) context.Context {
 	if held, loaded := window.access.LoadOrStore(authoredTriggerActorKey{}, actor); loaded {
-		borrowed = auth.ContextWithAccess(borrowed, held.(*auth.AccessContext))
+		// As given: the point is that it is the SAME actor. ContextWithAccess
+		// installs a copy when it keeps a Work destination for an actor that
+		// names none, which would be a new actor per event again
+		// (TestTheTriggerGateInstallsTheWindowsOwnActor).
+		borrowed = auth.ContextWithAccessAsGiven(borrowed, held.(*auth.AccessContext))
 	}
 	return context.WithValue(borrowed, accountScopeMemoKey{}, window)
 }

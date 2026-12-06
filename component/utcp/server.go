@@ -69,8 +69,9 @@ func (s *Server) withActorEnvelope(ctx context.Context) context.Context {
 		return ctx
 	}
 	return auth.ContextWithAccess(ctx, &auth.AccessContext{
-		UserId: user,
-		Role:   auth.Role(strings.TrimSpace(s.cfg.ActingRole)),
+		UserId:    user,
+		Role:      auth.Role(strings.TrimSpace(s.cfg.ActingRole)),
+		WorkScope: s.cfg.ActingWorkScope,
 	})
 }
 

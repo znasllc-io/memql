@@ -379,7 +379,7 @@ func (j *Journal) Begin(ctx context.Context, w Work) (*Run, error) {
 	if runKey == "" {
 		runKey = fmt.Sprintf("%d", started.UnixNano())
 	}
-	goalID, runID := workIDs(template, w.GoalKey, runKey)
+	goalID, runID := workIDs(ctx, template, w.GoalKey, runKey)
 
 	ctx = auth.ContextWithUserActor(ctx, owner)
 
@@ -519,18 +519,27 @@ func (r *Run) stopHeartbeat() {
 // close -- asks here, and Begin then opens exactly these. An empty RunKey is
 // refused: Begin derives one from the clock, which no caller can predict.
 func IDs(w Work) (goalID, runID string, err error) {
+	return IDsFor(context.Background(), w)
+}
+
+// IDsFor names a journal before it opens under the caller's destination.
+// A replay in that destination keeps its IDs even after a bundle promotion.
+func IDsFor(ctx context.Context, w Work) (goalID, runID string, err error) {
 	template := strings.TrimSpace(w.Template)
 	runKey := strings.TrimSpace(w.RunKey)
 	if template == "" || runKey == "" {
 		return "", "", fmt.Errorf("workjournal: a template and a run key are what the ids are derived from")
 	}
-	goalID, runID = workIDs(template, w.GoalKey, runKey)
+	goalID, runID = workIDs(ctx, template, w.GoalKey, runKey)
 	return goalID, runID, nil
 }
 
 // workIDs is the one derivation of a goal's and a run's ids, shared by Begin
 // and IDs so the two cannot drift.
-func workIDs(template, goalKey, runKey string) (goalID, runID string) {
+func workIDs(ctx context.Context, template, goalKey, runKey string) (goalID, runID string) {
+	if actor, ok := auth.AccessFromContext(ctx); ok && actor.WorkScope != "" {
+		template = actor.WorkScope + "\x00" + template
+	}
 	return deriveID("goal", template, goalKey), deriveID("run", template, goalKey+"|"+runKey)
 }
 

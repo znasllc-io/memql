@@ -2216,7 +2216,7 @@ variables:
     component: identity
     scope: node
     optional: true
-    description: "Exact HTTPS origin of the installed client trusted for WebAuthn plan approvals. Unset disables the embedded approval button."
+    description: "Exact HTTPS origin of the installed client trusted for WebAuthn plan approvals. Unset disables the embedded approval button. The page there may also prompt for a passkey on its own page, and a sign-in asserted there produces a code for a callback on that same origin and nothing else: it is not one of identity's own pages."
 
   - name: MEMQL_IDENTITY_PLAN_FRAME_ORIGINS
     component: identity
@@ -2325,6 +2325,13 @@ variables:
     default: "true"
     optional: true
     description: "Toggles the per-domain MX-record DNS check on registration emails."
+
+  - name: MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED
+    component: identity
+    scope: node
+    default: "false"
+    optional: true
+    description: "Permit identity to issue and refresh deployable-scoped Work sessions after the entire fleet supports their isolation."
 
   - name: MEMQL_IDENTITY_OAUTH_DCR_ENABLED
     component: identity

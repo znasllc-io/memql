@@ -926,7 +926,7 @@ shape folder folderCard {
 ### Actor Shapes
 
 Project the engine envelope; no signature concept. Closed field set:
-`actor.userId` / `actor.role` / `actor.identityId` /
+`actor.userId` / `actor.role` / `actor.workScope` / `actor.identityId` /
 `actor.isClusterOwner` / `actor.primaryEmail` / `actor.now` (the
 `isOwner` spelling is a legacy alias of `isClusterOwner`;
 `actor.config.<key>` is retired -- read config through the bare

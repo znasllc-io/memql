@@ -6,6 +6,7 @@ use identity.concepts.{ user }
 @displayCard(primary="content", secondary="conversationId", tertiary="turnId")
 @belongsTo(account)
 concept conversationEvidence {
+  workScope string @serverSet @description("Product environment authenticated at admission. Absent on legacy OS records.")
   ownerUserId string! @serverSet
   domainId string!
   conversationId string!

@@ -37,7 +37,7 @@ func (e *MemQLEngine) personalWorkCurrent(ctx context.Context, actor, concept st
 		return nil, err
 	}
 	owner := BareShortId(actor)
-	return q.Where(filter.sql, filter.args...).
+	return workScopeScan(ctx, q, concept).Where(filter.sql, filter.args...).
 		Where(`mn.payload->>'ownerUserId' IN (?,?)`, owner, "v1:identity:user:"+owner), nil
 }
 

@@ -55,6 +55,7 @@ const modelDeclinedCode = "model_declined"
 // engine's typed refusals and the ledger's error categories.
 var failureWords = map[string]string{
 	"app_no_owner":                    memql.AppNoOwnerReason,
+	"app_deployable_work":             memql.AppDeployableWorkReason,
 	"kill_switch_engaged":             "computer use is switched off for the person the call acts for",
 	"kill_switch_unreadable":          "the computer-use switch of the person the call acts for could not be read",
 	"app_not_named_by_owner":          "the app was pinned by someone other than the person the call acts for",
@@ -140,7 +141,9 @@ func recordedError(d airoute.Decision, err error) string {
 //
 // A no-owner refusal is asked first: AppUnavailable's own Code() is the
 // generic no_app_available, and "nobody to act for" is the fact a reader
-// needs. Then any typed refusal's Code(), found under whatever a door wrapped
+// needs. A refusal for a deployable's work is asked beside it, for the same
+// reason: no machine is at fault, where the work is kept is.
+// Then any typed refusal's Code(), found under whatever a door wrapped
 // in front of it. Then the app door's sentinel, which every app failure
 // without a code of its own carries (a session that started and failed).
 // Last, the ledger's category of an untyped error.
@@ -152,6 +155,9 @@ func failureCode(err error) string {
 	var unavailable *memql.AppUnavailable
 	if errors.As(err, &unavailable) && unavailable.NoOwner {
 		return "app_no_owner"
+	}
+	if unavailable != nil && unavailable.DeployableWork {
+		return "app_deployable_work"
 	}
 	var coded interface{ Code() string }
 	if errors.As(err, &coded) {

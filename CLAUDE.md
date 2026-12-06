@@ -1214,7 +1214,7 @@ and `@default` are both rejected at load (memql#3336, #991).
 | Name pattern | Source | Available in |
 |---|---|---|
 | `args.X` | Caller-passed arg declared in `args { ... }` | every body |
-| `actor.X` | Resolved auth context (`userId`, `role`, `identityId`, `isClusterOwner`, `primaryEmail`, `now`) | every body |
+| `actor.X` | Resolved auth context (`userId`, `role`, `workScope`, `identityId`, `isClusterOwner`, `primaryEmail`, `now`) | every body |
 | `now` | RFC3339 timestamp captured at eval start | every body |
 | `partition` | Active partition for this call | every body |
 | `config.X` | Allow-listed config (`component/config/policy_exposable.go`) | every body |
@@ -1636,6 +1636,40 @@ per request and never cached. Written only through `grantSet` / `grantRevoke`,
 audited as `targetType: grant`
 ([grants](docs/public/operate/auth/access-model.md#grants-to-people-and-groups)).
 
+**WORK IS KEPT APART BY DESTINATION** (decision record
+[Work history across installed deployables](docs/internal/ops/harness-decisions.md#work-history-across-installed-deployables),
+operator page [deployables.md](docs/public/operate/deployables.md#work-in-a-deployable)).
+MemQL OS is one destination and each installed web deployable is two more
+(`site:<siteId>:production`, `site:<siteId>:sandbox`). The empty string is
+MemQL OS and is never "any". It is `auth.AccessContext.WorkScope`, read in the
+DSL as `actor.workScope`: set from the verified sign-in (identity places a
+sign-in by the address its code is sent to, `identity.WorkScopeForCallback`,
+and a product's client declares `"site"`), carried on a token whose audience
+is the installation's with `:work`, and issued only when
+`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` is true. The engine stamps it on the
+first version of the eleven Work kinds (`workScopedConcepts`,
+`component/memql/work_scope.go`), no later write moves a row, and every read
+is cut in SQL and at the row gate with NO actor exempt. What reaches outside
+that file:
+
+- **Rebuilding an actor keeps the destination** (`auth.ContextWithAccess`).
+  Code that has DECIDED where to act, the empty destination included, says so
+  with `auth.ContextWithAccessAsGiven` and its reason beside it.
+- **The cluster's own work on a stored row asks where the row is kept**
+  (`MemQLEngine.WorkRowDestination`): a trigger's context names no
+  destination, which is MemQL OS.
+- **A call acting in a deployable reaches an app only as a tool-free turn**
+  (`memql.AppDoorForDeployableWork`: no step, no picture, no file, and only
+  on a machine that declares it runs the app without tools), **does no
+  person-only act** (`auth.RequirePersonSession`), **calls no Accounts tool,
+  and sets up, changes or stops no stored job** (`memql.StoredJobRefusal`). A
+  new kind that fires later as its owner, a new tool that reads rows by a part
+  alone, and a new way to hand an app something to act on need the same
+  question asked.
+- **A new Work kind goes on the list**, and a kind with no destination that
+  copies Work into itself (as the Library's records did) shows it to every
+  destination.
+
 The partition dimension is retired (#56): the `partition` wire field is
 `reserved` in `component/grpc/memql.proto`, and `partition="*"` on a trigger is
 refused at parse (`trigger_partition_retired`, epic memql#5370).
@@ -1973,8 +2007,9 @@ shape folder folderCard {
 
 **Actor shapes** project the engine envelope and carry no signature concept.
 Closed field set, enforced at load: `actor.userId` / `actor.role` /
-`actor.identityId` / `actor.isClusterOwner` / `actor.primaryEmail` /
-`actor.now`. Bare `config.<key>` is the config read; shapes do not project it.
+`actor.workScope` / `actor.identityId` / `actor.isClusterOwner` /
+`actor.primaryEmail` / `actor.now`. Bare `config.<key>` is the config read;
+shapes do not project it.
 
 ```memql
 @description("Actor identity envelope")

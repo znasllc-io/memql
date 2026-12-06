@@ -33,10 +33,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/identity/githubconnect"
 	"github.com/znasllc-io/memql/component/identity/oidc"
 )
@@ -241,6 +243,28 @@ type RegisteredClient struct {
 	// client; empty for static config clients (the consent page falls back
 	// to the clientId).
 	Name string `json:"name,omitempty"`
+	// Site binds this client to ONE installed deployable: the label of that
+	// deployable's own address, <site>.<domain>. Empty for every client that
+	// is not a product's.
+	//
+	// WHAT IT DECIDES (work_scope.go). A bound client's sign-in is always for
+	// that deployable: the catalog places a callback it knows, which must be
+	// the same deployable, and a registered callback on a name under the
+	// installation's domain that the catalog gives to nobody is the product's
+	// own front address, serving what the deployable serves. Every other
+	// outcome is refused. A bound client is never handed a session for
+	// MemQL OS, by a callback, a refresh or a grant that has no callback.
+	//
+	// WHY IT IS DECLARED AND NOT INFERRED. A product may put a server of its
+	// own in front of its deployable, at a name the site catalog has no row
+	// for. Nothing but the operator can say which deployable that name is
+	// for, and the engine names no product: the alternative was a client id
+	// and a hostname compiled into this package.
+	//
+	// Checked at load (checkClientSites): one address label, never a sandbox
+	// name. A client in both lists may declare it in either; two different
+	// values refuse boot (mergeRegisteredClients).
+	Site string `json:"site,omitempty"`
 }
 
 // Config is the runtime configuration for the identity service.
@@ -343,6 +367,8 @@ func (b BootstrapConfig) HasAllRequired() bool {
 }
 
 type Config struct {
+	// DeployableWorkEnabled allows signed destination sessions after every Work reader and writer has been upgraded.
+	DeployableWorkEnabled bool
 	// DeployProvider is the operator-configured installation target.
 	DeployProvider string
 
@@ -748,16 +774,17 @@ type LiveTokenSettings struct {
 // payload). Missing-but-required values are caught later by Validate.
 func LoadConfigFromEnv() (Config, error) {
 	cfg := Config{
-		PlanFrameOrigin:   strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN")),
-		PlanFrameOrigins:  envStringList("MEMQL_IDENTITY_PLAN_FRAME_ORIGINS"),
-		DeployProvider:    strings.TrimSpace(os.Getenv("MEMQL_DEPLOY_PROVIDER")),
-		Enabled:           envBool("MEMQL_IDENTITY_ENABLED", false),
-		BaseURL:           strings.TrimRight(os.Getenv("MEMQL_IDENTITY_BASE_URL"), "/"),
-		JWTAudience:       envString("MEMQL_IDENTITY_JWT_AUDIENCE", "memql"),
-		KeyDir:            envString("MEMQL_IDENTITY_KEY_DIR", DefaultKeyDir),
-		KeyEncryptionKey:  os.Getenv("MEMQL_IDENTITY_KEY_ENCRYPTION_KEY"),
-		SigningKeyB64:     strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_SIGNING_KEY_B64")),
-		AllowEphemeralKey: envBool("MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY", false),
+		PlanFrameOrigin:       strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN")),
+		PlanFrameOrigins:      envStringList("MEMQL_IDENTITY_PLAN_FRAME_ORIGINS"),
+		DeployProvider:        strings.TrimSpace(os.Getenv("MEMQL_DEPLOY_PROVIDER")),
+		Enabled:               envBool("MEMQL_IDENTITY_ENABLED", false),
+		DeployableWorkEnabled: envBool("MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED", false),
+		BaseURL:               strings.TrimRight(os.Getenv("MEMQL_IDENTITY_BASE_URL"), "/"),
+		JWTAudience:           envString("MEMQL_IDENTITY_JWT_AUDIENCE", "memql"),
+		KeyDir:                envString("MEMQL_IDENTITY_KEY_DIR", DefaultKeyDir),
+		KeyEncryptionKey:      os.Getenv("MEMQL_IDENTITY_KEY_ENCRYPTION_KEY"),
+		SigningKeyB64:         strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_SIGNING_KEY_B64")),
+		AllowEphemeralKey:     envBool("MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY", false),
 
 		SigningKeyCreatedAt: envRFC3339("MEMQL_IDENTITY_SIGNING_KEY_CREATED_AT"),
 		Bootstrap: BootstrapConfig{
@@ -848,20 +875,12 @@ func LoadConfigFromEnv() (Config, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS: %w", err)
 	}
-	for _, extra := range extraClients {
-		merged := false
-		for i := range cfg.RegisteredClients {
-			if cfg.RegisteredClients[i].ClientId != extra.ClientId {
-				continue
-			}
-			cfg.RegisteredClients[i].RedirectURIs = append(
-				cfg.RegisteredClients[i].RedirectURIs, extra.RedirectURIs...)
-			merged = true
-			break
-		}
-		if !merged {
-			cfg.RegisteredClients = append(cfg.RegisteredClients, extra)
-		}
+	cfg.RegisteredClients, err = mergeRegisteredClients(cfg.RegisteredClients, extraClients)
+	if err != nil {
+		return cfg, fmt.Errorf("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS: %w", err)
+	}
+	if err := checkClientSites(cfg.RegisteredClients); err != nil {
+		return cfg, fmt.Errorf("MEMQL_IDENTITY_REGISTERED_CLIENTS and MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS: %w", err)
 	}
 
 	if cfg.JWKSURL == "" && cfg.BaseURL != "" {
@@ -1299,6 +1318,65 @@ func envStringList(key string) []string {
 		}
 	}
 	return out
+}
+
+// mergeRegisteredClients folds the extras into the list BY clientId: a client
+// in both is one client with more redirect URIs (see the call site for why).
+//
+// THE DEPLOYABLE A CLIENT DECLARES IS CARRIED, FROM EITHER LIST. The merge
+// used to copy the redirect URIs and nothing else, so a `site` written in the
+// extras, which is where an installation adds a product's client, was
+// dropped: the client became an ordinary one, and its sign-in at the
+// product's front address was refused with nothing naming the cause. Two
+// different values are refused here, because picking either would sign people
+// in to the wrong deployable.
+// Test: TestAClientInBothListsKeepsItsDeployable.
+func mergeRegisteredClients(clients, extras []RegisteredClient) ([]RegisteredClient, error) {
+	for _, extra := range extras {
+		merged := false
+		for i := range clients {
+			if clients[i].ClientId != extra.ClientId {
+				continue
+			}
+			clients[i].RedirectURIs = append(clients[i].RedirectURIs, extra.RedirectURIs...)
+			switch {
+			case extra.Site == "" || extra.Site == clients[i].Site:
+			case clients[i].Site == "":
+				clients[i].Site = extra.Site
+			default:
+				return nil, fmt.Errorf("client %q declares two deployables, site %q and site %q; a client signs in to one",
+					extra.ClientId, clients[i].Site, extra.Site)
+			}
+			merged = true
+			break
+		}
+		if !merged {
+			clients = append(clients, extra)
+		}
+	}
+	return clients, nil
+}
+
+// clientSitePattern is one DNS label: what stands before the installation's
+// domain in a deployable's own address.
+var clientSitePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// checkClientSites refuses a `site` that could never name a deployable. The
+// catalog is still what says whether the deployable exists; this catches the
+// value that is a whole address, a sandbox's name or a typo, at boot, where
+// the alternative is a sign-in that fails for every person.
+// Test: TestAClientsDeployableIsOneAddressLabel.
+func checkClientSites(clients []RegisteredClient) error {
+	for _, client := range clients {
+		if client.Site == "" {
+			continue
+		}
+		if !clientSitePattern.MatchString(client.Site) || strings.HasPrefix(client.Site, frontdoor.StorefrontTestingPrefix) {
+			return fmt.Errorf("client %q: site %q must be the label of a deployable's own address (<label>.<domain>): "+
+				"lowercase letters, digits and hyphens, and never a sandbox name", client.ClientId, client.Site)
+		}
+	}
+	return nil
 }
 
 // envRegisteredClients parses the JSON array env-var format.

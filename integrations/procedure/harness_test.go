@@ -31,6 +31,9 @@ type recordedCall struct {
 	Internal  bool
 	Actor     string
 	Synthetic bool
+	// Destination is the Work destination the call's actor acts in: "" is
+	// MemQL OS, anything else names an installed deployable.
+	Destination string
 }
 
 // Name is the construct the call names: `mutation recordProcedure(...)` ->
@@ -116,7 +119,7 @@ func (e *fakeEngine) ownedRead(name, owner string) {
 func (e *fakeEngine) Execute(ctx context.Context, query string) (*memql.ExecuteResult, error) {
 	c := recordedCall{Query: query, Internal: auth.OriginFromContext(ctx).IsInternal()}
 	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
-		c.Actor, c.Synthetic = ac.UserId, ac.Synthetic
+		c.Actor, c.Synthetic, c.Destination = ac.UserId, ac.Synthetic, ac.WorkScope
 	}
 	e.mu.Lock()
 	e.calls = append(e.calls, c)

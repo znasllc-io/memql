@@ -2,6 +2,7 @@ package memqlws
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -480,4 +481,77 @@ func TestHandlerNegotiatesBearerSubprotocol(t *testing.T) {
 	testSvc.mu.Unlock()
 	require.NotNil(t, md)
 	require.Equal(t, []string{"Bearer test-jwt-123"}, md.Get("authorization"))
+}
+
+// The bridge decides nothing about Work destinations itself. It owes the
+// decision three things: the Host the upgrade arrived at, the destination on
+// the VERIFIED bearer (none is a MemQL OS session), and obedience. A refusal
+// is 403, a catalog that could not be read is 503, and neither upgrades.
+func TestASignedInUpgradeIsHeldToTheWorkDestinationDecision(t *testing.T) {
+	const dest = "site:registered:sandbox"
+	type asked struct{ host, scope string }
+	var seen []asked
+	unreadable := false
+	handler, err := New(Options{Endpoint: "127.0.0.1:9", AdmitsWork: func(_ context.Context, host, scope string) (bool, error) {
+		seen = append(seen, asked{host, scope})
+		if unreadable {
+			return false, errors.New("catalog unavailable")
+		}
+		return scope == dest, nil
+	}})
+	require.NoError(t, err)
+
+	upgrade := func(claims map[string]any) int {
+		req := httptest.NewRequest(http.MethodGet, "https://test--office.example/memql/ws", nil)
+		req = req.WithContext(auth.ContextWithClaims(req.Context(), claims))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+	person := func(scope any) map[string]any {
+		claims := map[string]any{"sub": "v1:identity:user:user", "role": "writer"}
+		if scope != nil {
+			claims["work_scope"] = scope
+		}
+		return claims
+	}
+
+	for _, scope := range []string{"", "site:registered:production", "site:another:sandbox"} {
+		require.Equal(t, http.StatusForbidden, upgrade(person(scope)), "scope %q", scope)
+	}
+	// A bearer from before destinations existed carries no claim at all. It
+	// is asked about as the OS session it is, not waved through.
+	require.Equal(t, http.StatusForbidden, upgrade(person(nil)))
+	require.NotEqual(t, http.StatusForbidden, upgrade(person(dest)))
+	require.Equal(t, []asked{
+		{"test--office.example", ""},
+		{"test--office.example", "site:registered:production"},
+		{"test--office.example", "site:another:sandbox"},
+		{"test--office.example", ""},
+		{"test--office.example", dest},
+	}, seen)
+
+	unreadable = true
+	require.Equal(t, http.StatusServiceUnavailable, upgrade(person(dest)))
+
+	// A connection with no identity has no session to place. It is refused
+	// or admitted as a stranger by the rule above this one, and the decision
+	// is never asked.
+	unreadable = false
+	before := len(seen)
+	stranger := func() int {
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "https://test--office.example/memql/ws", nil))
+		return rr.Code
+	}
+	require.Equal(t, http.StatusUnauthorized, stranger())
+	// With public reads on, the stranger gets as far as the upgrade itself
+	// (this request is not one, so it fails there) and is still not asked: a
+	// stranger asked about as an OS session would be refused at every
+	// deployable, which is exactly where public reads are for.
+	t.Setenv(auth.PublicReadsEnabledEnv, "true")
+	code := stranger()
+	require.NotEqual(t, http.StatusUnauthorized, code)
+	require.NotEqual(t, http.StatusForbidden, code)
+	require.Len(t, seen, before)
 }

@@ -22,7 +22,7 @@ func (s *Server) handleGoalPlanBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) goalPlanReview(w http.ResponseWriter, r *http.Request, begin bool) {
-	actor := s.browserPasskeyActor(w, r, append(s.passkeyUIOrigins(), s.Cfg.PlanFrameOrigins...))
+	actor := s.pagePasskeyActor(w, r, append(s.passkeyUIOrigins(), s.Cfg.PlanFrameOrigins...))
 	if actor == nil {
 		return
 	}
@@ -77,7 +77,7 @@ func (s *Server) currentGoalPlan(w http.ResponseWriter, r *http.Request, intent 
 }
 
 func (s *Server) handleGoalPlanFinish(w http.ResponseWriter, r *http.Request) {
-	actor := s.browserPasskeyActor(w, r, append(s.passkeyUIOrigins(), s.Cfg.PlanFrameOrigins...))
+	actor := s.pagePasskeyActor(w, r, append(s.passkeyUIOrigins(), s.Cfg.PlanFrameOrigins...))
 	if actor == nil {
 		return
 	}

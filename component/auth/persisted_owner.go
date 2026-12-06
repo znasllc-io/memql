@@ -45,7 +45,7 @@ func CaptureExecutionAuthority(ctx context.Context) (map[string]any, error) {
 	}
 	if present {
 		verified, err := VerifyForwardedAuthority(forwarded, time.Now())
-		if err != nil || verified.UserId != access.UserId || verified.Role != access.Role {
+		if err != nil || verified.UserId != access.UserId || verified.Role != access.Role || verified.WorkScope != access.WorkScope {
 			return nil, fmt.Errorf("work caller authority does not match its forwarding assertion")
 		}
 		class, expiry = forwarded.CredentialClass, forwarded.ExpiresAt
@@ -54,6 +54,9 @@ func CaptureExecutionAuthority(ctx context.Context) (map[string]any, error) {
 		return nil, fmt.Errorf("work requires a user, personal token, badge or role-test authority")
 	}
 	result := map[string]any{"roleCeiling": string(access.Role), "credentialClass": class}
+	if access.WorkScope != "" {
+		result["workScope"] = access.WorkScope
+	}
 	if class == RoleTestClass {
 		result["roleTestSessionId"] = forwarded.RoleTestSessionID
 	}
@@ -76,6 +79,22 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 	// responsibilities) has only a writer-scoped assertion. It must never
 	// acquire owner authority just because its owner holds that role.
 	access := &AccessContext{UserId: owner, Role: RoleWriter}
+	parent, _ := AccessFromContext(ctx)
+	// The same person in either spelling of their id: a sign-in says the
+	// canonical one, a stored row may say the bare one. Compared as strings
+	// the two were different people, the destination check below was
+	// skipped, and a deployable's session was handed a context for work
+	// recorded in MemQL OS
+	// (TestARestoredOwnerIsHeldToTheCallersDestinationInEitherSpelling).
+	if parent != nil && bareUserId(parent.UserId) == bareUserId(owner) && !parent.Synthetic {
+		access.WorkScope = parent.WorkScope
+		if len(grant) != 0 {
+			scope, _ := grant["workScope"].(string)
+			if scope != parent.WorkScope {
+				return nil, fmt.Errorf("auth: persisted work destination differs from caller")
+			}
+		}
+	}
 	class, ceiling, expires := ForwardedClassUser, Role(""), time.Time{}
 	if len(grant) != 0 {
 		storedCeiling, _ := grant["roleCeiling"].(string)
@@ -103,6 +122,7 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 			return nil, fmt.Errorf("auth: work owner has no valid role")
 		}
 		access.Role = RoleAtMost(access.Role, Role(storedCeiling))
+		access.WorkScope, _ = grant["workScope"].(string)
 		if class == RoleTestClass {
 			access.RoleTestSessionID, _ = grant["roleTestSessionId"].(string)
 		}

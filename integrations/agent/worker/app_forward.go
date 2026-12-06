@@ -67,6 +67,10 @@ const (
 	// AppForwardHolderUnreachable: the agent the registration names is not a
 	// peer this node can send to. Nothing started.
 	AppForwardHolderUnreachable = "app_holder_unreachable"
+	// AppForwardWorkDestinationMismatch: the call's actor stands in one Work
+	// destination and the authority bound to cross with it names another, or
+	// none. Refused on the sending node; nothing was sent.
+	AppForwardWorkDestinationMismatch = "work_destination_mismatch"
 	// AppForwardHolderGone: the stream the call went out on ended before an
 	// answer came back. The session may have run.
 	AppForwardHolderGone = "app_holder_gone"
@@ -151,6 +155,29 @@ func (r *ForwardRouter) ForwardAppCall(
 		return AppForwardOutcome{
 			ErrorCode:          "no_forwarded_authority",
 			ErrorMessage:       "forwarding an app call requires the assertion this node accepted; none is bound to the call context",
+			RefusedBeforeStart: true,
+		}, nil
+	}
+	// WHERE THE CALL ACTS MUST BE WHAT THE HOLDER WILL READ. This node asked
+	// the deployable rule of the actor on the context
+	// (memqlengine.AppDoorForDeployableWork). The holder builds its actor from
+	// the assertion sent below, asks the rule again and files the session's
+	// recording where that actor stands. No known caller separates the two.
+	// One that did would have a turn admitted under one destination's rule
+	// run and recorded under another's, so it is refused here, before
+	// anything leaves this node, and the walk moves on. Regression:
+	// TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination.
+	standing := ""
+	if actor, ok := auth.AccessFromContext(ctx); ok && actor != nil {
+		standing = actor.WorkScope
+	}
+	if standing != authority.WorkScope {
+		r.logger.Warn("app call forward: the actor and the bound authority name different Work destinations; refusing to forward",
+			"registration_id", registrationId, "target_node_id", nodeId,
+			"actor_work_scope", standing, "authority_work_scope", authority.WorkScope)
+		return AppForwardOutcome{
+			ErrorCode:          AppForwardWorkDestinationMismatch,
+			ErrorMessage:       "the call acts in one Work destination and the authority forwarded with it does not name that destination",
 			RefusedBeforeStart: true,
 		}, nil
 	}
@@ -659,9 +686,11 @@ func projectAppDoors(machines []Candidate, now time.Time, place func(Candidate) 
 			// structured answers away from every machine that has not
 			// upgraded.
 			structured, followUps := true, true
-			harness := ""
+			// Not so for running without tools: a machine that says nothing has
+			// not said it can (AppMachine.InferenceOnly).
+			harness, inferenceOnly := "", false
 			if d, ok := descriptorFor(m.AppDescriptors, app.Id); ok {
-				structured, followUps, harness = d.StructuredResult, d.FollowUps, d.Harness
+				structured, followUps, harness, inferenceOnly = d.StructuredResult, d.FollowUps, d.Harness, d.InferenceOnly
 			} else if app.Id == workerservice.AppIdKimiCode {
 				// Kimi support postdates descriptors: there is no legacy Kimi
 				// client for which tools or structured output can be assumed.
@@ -675,6 +704,7 @@ func projectAppDoors(machines []Candidate, now time.Time, place func(Candidate) 
 				Harness:          harness,
 				StructuredResult: structured,
 				FollowUps:        followUps,
+				InferenceOnly:    inferenceOnly,
 				Subscription:     app.Subscription,
 				LocalStream:      local,
 				Forwardable:      forwardable,
@@ -712,9 +742,10 @@ func appRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
 // machine this node has no live handle on; the holder asks the live
 // registration again before anything opens.
 //
-// toolFreeOnly is the gate's condition on a tool-free turn in an Auto goal
-// (admitAppSession): the row must declare the app runs without tools. The
-// holder asks its live descriptor again before anything opens.
+// toolFreeOnly is the gate's condition on a tool-free turn it admitted where
+// anything else is refused, in an Auto goal or for a call acting in a
+// deployable (admitAppSession): the row must declare the app runs without
+// tools. The holder asks its live descriptor again before anything opens.
 func appCandidateRefusal(c Candidate, owner string, req memqlengine.AppCallRequest, now time.Time, toolFreeOnly bool) string {
 	if strings.TrimSpace(c.OwnerUserId) != "" && !sameSubject(c.OwnerUserId, owner) {
 		return "it is not " + strings.TrimSpace(owner) + "'s machine; an app session runs only on its owner's machines"
@@ -841,14 +872,47 @@ func forwardAppCall(
 	}
 }
 
-// appForwardReason renders one failed forward in an operator's terms, naming
-// the holding agent: the repair for an unreachable holder is on that node.
+// appForwardReason renders one failed forward in an operator's terms. What
+// this node decided or saw for itself is given under its code, with nobody
+// named as having answered; an unreachable holder is named in it, because the
+// repair is on that node. A refusal the holder made names the holder as
+// having answered.
+//
+// Regression: TestAForwardReasonNamesTheHolderOnlyWhenTheHolderAnswered, for
+// every outcome ForwardAppCall makes here. Three also run on their real paths:
+// the destination mismatch
+// (TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination), the
+// holder that went away (TestAHolderThatGoesAwayMidCallFailsFast) and the
+// holder this node cannot reach
+// (TestAPlannerCallWhoseHolderIsGoneFallsBackToTheNextSource, which requires
+// the whole reason, the transport's words included). The others are exercised
+// here only. The timeout ends a wait only when the caller has no deadline or
+// more than ten and a half minutes left (the session ceiling plus the grace; a
+// nearer deadline ends the caller's context first), and the walk returns
+// before it renders a reason once its caller has given up, so the caller's own
+// caller_cancelled does not reach this function today.
 func appForwardReason(out AppForwardOutcome, err error, holder string) string {
 	switch {
 	case out.ErrorCode == AppForwardHolderUnreachable || errors.Is(err, ErrNoPeerForNode):
-		return "the agent holding its stream (" + holder + ") is not reachable from this node"
-	case out.ErrorCode == "no_forwarded_authority":
-		// Refused HERE, before anything was sent: nobody answered.
+		// NOT SENT. The transport's words, when it gave any, say which of its
+		// causes it was: this node has no peer manager, the holder is not a
+		// known peer, no connection to it is held, or the send failed.
+		reason := AppForwardHolderUnreachable + ": the agent holding its stream (" + holder + ") is not reachable from this node"
+		if out.ErrorMessage != "" {
+			reason += ": " + out.ErrorMessage
+		}
+		return reason
+	case out.ErrorCode == "no_forwarded_authority" || out.ErrorCode == AppForwardWorkDestinationMismatch ||
+		out.ErrorCode == AppForwardHolderGone || out.ErrorCode == AppForwardTimeout ||
+		(out.ErrorCode == ForwardCallerCancelled && err != nil):
+		// MADE HERE, AND NOBODY ANSWERED. Three refuse before anything is sent;
+		// the other two say that no answer came back, and their own messages
+		// name the holder they waited for. None may read as the holder's
+		// answer. caller_cancelled is this node's own only with the caller's
+		// error beside it, which is how ForwardAppCall returns it. The holder
+		// answers under the same code when the caller's deadline passed before
+		// its session opened, and an answer arrives with no error, so that one
+		// keeps the holder's name below.
 		return out.ErrorCode + ": " + out.ErrorMessage
 	case out.ErrorMessage != "" && out.ErrorCode != "" && !strings.HasPrefix(out.ErrorMessage, out.ErrorCode):
 		return out.ErrorCode + ": " + out.ErrorMessage + " (answered by " + holder + ")"
@@ -988,8 +1052,10 @@ func (a *RemoteAppInference) Call(ctx context.Context, req memqlengine.AppCallRe
 		if req.RegistrationId != "" && c.RegistrationId != req.RegistrationId {
 			continue
 		}
-		// No gate runs on this node, so the destination is unknown here and
-		// the holder decides whether the turn needs a tool-free machine.
+		// No gate runs on this node, so the holder decides whether the turn
+		// needs a tool-free machine: for a run's execution destination, which
+		// is unknown here, and for a call acting in a deployable, whose
+		// destination crosses with the caller's authority.
 		if why := appCandidateRefusal(c, owner, req, now, false); why != "" {
 			considered[c.RegistrationId] = why
 			continue

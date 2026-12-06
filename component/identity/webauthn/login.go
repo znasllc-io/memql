@@ -146,6 +146,18 @@ type AssertedLogin struct {
 
 	// OAuth is the relying-party context the challenge was minted with.
 	OAuth OAuthContext
+
+	// Origin is the page the assertion was made on: the origin the browser
+	// wrote into the client data and the authenticator signed over, in the
+	// spelling this relying party was configured with. It is one of the
+	// ceremony's accepted origins by the time it is set, and it is the one
+	// statement about the asking page that a caller cannot write for itself;
+	// the request's Origin header is whatever the sender typed.
+	//
+	// Empty only if the verified origin matched no configured one, which the
+	// verification above it makes unreachable. A caller treats empty as no
+	// page at all.
+	Origin string
 }
 
 // CredentialResolver resolves a base64url credential id to its stored
@@ -302,5 +314,23 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 		SignCount:   verified.Authenticator.SignCount,
 		BackupState: verified.Flags.BackupState,
 		OAuth:       entry.OAuth,
+		Origin:      configuredOrigin(verifier.Config.RPOrigins, parsed.Response.CollectedClientData.Origin),
 	}, nil
+}
+
+// configuredOrigin is the entry of configured that signed names, or "" when
+// none does. The library that verified the assertion compares origins without
+// regard to case; returning the configured spelling means nothing after this
+// has to.
+func configuredOrigin(configured []string, signed string) string {
+	fq, err := protocol.FullyQualifiedOrigin(signed)
+	if err != nil {
+		return ""
+	}
+	for _, origin := range configured {
+		if strings.EqualFold(fq, origin) {
+			return origin
+		}
+	}
+	return ""
 }

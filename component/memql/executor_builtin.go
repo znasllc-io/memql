@@ -1132,6 +1132,9 @@ func (e *MemQLEngine) evaluateContentIdExpression(ctx context.Context, args map[
 
 	// Normalize payload same as insert(): clone and strip reserved fields
 	normalizedPayload := normalizePayloadForId(payload)
+	if err := stampWorkScope(ctx, concept.Name, normalizedPayload, nil, false); err != nil {
+		return nil, err
+	}
 	id := concept.DeriveContentId(normalizedPayload)
 
 	return preflightResultNode(actor, map[string]any{
@@ -1203,6 +1206,9 @@ func (e *MemQLEngine) evaluatePreviewInsertExpression(ctx context.Context, args 
 	// Normalize payload BEFORE validation (same as insert behavior)
 	// This strips reserved fields so validation doesn't fail on them
 	normalizedPayload := normalizePayloadForId(payload)
+	if err := stampWorkScope(ctx, concept.Name, normalizedPayload, nil, false); err != nil {
+		return nil, err
+	}
 
 	// Redacted for the same reason as the validate builtin above
 	// (memql#3184 / #3182): these messages reach the caller.
