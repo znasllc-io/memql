@@ -36,7 +36,7 @@ import (
 //     templateId and goalId stamped on every tool and the filed files as the
 //     session's inputs. On the Apps route that call is ONE Claude Code session
 //     on the owner's machine, which takes the step whole and reaches exactly
-//     those tools over MCP;
+//     those tools over UTCP;
 //  4. when the call returns, archives the files it filed -- those only: the
 //     person's own attachments are theirs -- and, when the composition is
 //     still writing for this goal (nothing was submitted), fails it with the

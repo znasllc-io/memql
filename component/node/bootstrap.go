@@ -73,8 +73,8 @@ func BootstrapFor(nodeType NodeType) NodeBootstrap {
 		return &BFFBootstrap{}
 	case NodeTypeWorkbench:
 		return &WorkbenchBootstrap{}
-	case NodeTypeMCP:
-		return &MCPBootstrap{}
+	case NodeTypeUTCP:
+		return &UTCPBootstrap{}
 	default:
 		// Default to BFF.
 		return &BFFBootstrap{}
@@ -188,7 +188,7 @@ func discoverParentAddress(ctx context.Context, engine topologyReader, identity 
 			continue
 		}
 		// NEVER A NODE THAT RELAYS NOTHING (memql#5338, D8). A parent is often
-		// a node's only stream to the mesh -- mcp's, in the cloud -- and
+		// a node's only stream to the mesh -- utcp's, in the cloud -- and
 		// identity takes no mesh events, so it relays none: a node parented on
 		// it would hear identity's own events and nothing else, an island by
 		// construction. Every other node type relays.

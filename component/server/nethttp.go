@@ -918,7 +918,7 @@ func AIHTTPPaths() []string {
 //     skip lives only in the prefix loop below it, and guards only
 //     PREFIX-blessing, not this exact-match branch. So an unconditional "/"
 //     in PublicPaths() would make a request to exactly "/" bypass
-//     authentication on the bff, identity, mcp, cognition -- every
+//     authentication on the bff, identity, utcp, cognition -- every
 //     verifier-consuming node -- not just the edge.
 //
 // Today that second effect would be latent rather than live: nothing

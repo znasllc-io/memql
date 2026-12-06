@@ -66,8 +66,9 @@ inference last; the embeddings chain names only the bound embedder:
 The order inside a chain is three kinds of cost, increasing:
 
 - **`fleet:`** -- a model on hardware you already own. Costs electricity.
-- **`app:`** -- a signed-in Claude Code or Codex on one of your machines. Costs a
-  subscription you already pay for; MemQL is not billed for it.
+- **`app:`** -- an app signed in on one of your machines. Claude Code and Codex can
+  take delegated steps. Kimi Code serves tool-free text and structured requests.
+  Calls use the app subscription on the machine.
 - **`federation:`** -- a metered vendor. Costs money, and is therefore the hop the
   cost ceiling gates. Whose money is a second question, answered after the
   model is chosen: [which account pays](#which-account-pays-for-a-vendor-call).
@@ -85,7 +86,7 @@ fleet:fastest               the quickest local model that can serve this call
 fleet:qwen3.8:27b           one local model by id
 app:*                       any signed-in app on one of the caller's machines
 app:claude-code             one app by id
-app:claude-code:claude-opus-5   one app by id, with its model pinned
+app:kimi-code:k3.1-pro       Kimi Code with its standard-speed K3.1 Pro model pinned
 federation:cheapest         the cheapest vendor model that serves the call's level
 federation:strongest        the strongest vendor model that serves the call's level
 federation:claudeSonnet55   one vendor record by name
@@ -623,7 +624,7 @@ compile as much as the agent's reply.
 | Source | Means |
 |---|---|
 | empty | Auto: the rules decide, exactly as without a choice |
-| `app:claude-code`, `app:codex`, `app:*` | pin that app on the owner's machine |
+| `app:claude-code`, `app:codex`, `app:kimi-code`, `app:*` | pin that app on the owner's machine |
 | `fleet:strongest`, `fleet:fastest`, `fleet:<modelId>` | pin a local model |
 | `federation:cheapest`, `federation:strongest` | pin a vendor |
 | `policy:<name>` | a **route**: that policy's chain is walked instead of the rule's |

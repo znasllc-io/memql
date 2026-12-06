@@ -68,8 +68,11 @@ func (e *FunctionExecutor) Execute(ctx context.Context, step *automations.Step, 
 	// A person's inputs for this version (epic memql#5414) replace the
 	// evaluated arguments they name; the rest keep their values.
 	args = withOverrideInputs(ctx, args)
+	if err := stepCtx.Engine.PreflightGoalFunction(ctx, funcName, "function:"+funcName, args); err != nil {
+		return result, fmt.Errorf("function %q review: %w", funcName, err)
+	}
 	query := funcName + "(" + renderV1CallArgs(args) + ")"
-	execResult, err := stepCtx.Engine.Execute(ctx, query)
+	execResult, err := stepCtx.Engine.Execute(memql.AuthoredGoalFunctionContext(ctx), query)
 	if err != nil {
 		result.Status = "failed"
 		result.Error = fmt.Sprintf("function %q execution failed: %v", funcName, err)

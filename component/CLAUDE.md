@@ -15,7 +15,7 @@ intake "plugin" means pack. See
 `component/` currently has 37 subdirectories (`ls component/`), including
 several not detailed below (actions, architecture, automations, backup,
 campaigns, deploycontrol, edge, envregistry, frontdoor, harness, healing,
-inbound, mcp, metadata, metrics, observe, outbound, planner, provenance,
+inbound, utcp, metadata, metrics, observe, outbound, planner, provenance,
 router, safety, secret, worker -- see their own CLAUDE.md files or source
 where present). The core ones:
 
@@ -79,7 +79,7 @@ Component wiring and lifecycle now lives in `core/component/component.go`
 - `executor.go` - Query execution logic
 - `parser.go` - MemQL query parsing
 - `function_loader.go` - Function loading and registration
-- `ai_tool_loop.go` - AI tool calling loop (MCP integration)
+- `ai_tool_loop.go` - AI tool calling loop (UTCP integration)
 - `ai_providers.go` - AI provider registry (OpenAI, Anthropic) with ChatAIProvider, VisionAIProvider, TTSAIProvider, ChatStreamProvider interfaces
 - `integration_provider.go` - IntegrationProvider interface and IntegrationCapability struct
 - `integration_registry.go` - Thread-safe registry for integration providers and capabilities
@@ -94,7 +94,7 @@ Component wiring and lifecycle now lives in `core/component/component.go`
 - Manages automation lifecycle
 - Registers and executes functions (Query, Mutation, Automation, Prompt, Provider, Shape)
 - Loads prompts, providers, and shapes from `.memql` files
-- Handles AI tool calling (MCP integration)
+- Handles AI tool calling (UTCP integration)
 
 ### database/memory-nodes/ - **Database Layer**
 **Purpose:** PostgreSQL + TimescaleDB connection and migrations
@@ -255,7 +255,7 @@ The heart of the system - executes all MemQL queries.
    - Cache compiled functions
 
 4. **AI Tool Integration**
-   - Expose functions as MCP tools
+   - Expose functions as UTCP tools
    - Handle tool calling from AI
    - Bounded iteration loop
    - Error handling

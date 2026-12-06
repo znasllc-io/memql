@@ -225,7 +225,7 @@ automation workerStaleConnectionSweep {
 /// orphans, judged against two separate cutoffs; the `for` loop closes each one.
 ///
 /// NO `result` IS WRITTEN, deliberately: endAppSession is a read-merge that writes `result` only
-/// when named, so an answer the app submitted over MCP before its replica went away survives the
+/// when named, so an answer the app submitted over UTCP before its replica went away survives the
 /// close -- it is the one part of the session that was finished. exitCode -1 because no process
 /// reported one: 0 is a clean exit, and a session nobody saw end did not have one.
 @trigger(schedule="0 */2 * * * *")

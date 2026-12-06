@@ -109,7 +109,8 @@ func (e *MemQLEngine) validateSiteSettings(
 		return nil
 	}
 	raw, present := payload["settings"]
-	if !present {
+	sandbox, hasSandbox := payload["sandboxSettings"]
+	if !present && !hasSandbox {
 		return nil
 	}
 
@@ -122,10 +123,15 @@ func (e *MemQLEngine) validateSiteSettings(
 		)
 	}
 
-	if raw == nil {
-		return nil
+	if raw != nil {
+		if err := validateSiteSettingsObject(raw, "settings"); err != nil {
+			return err
+		}
 	}
-	return validateSiteSettingsObject(raw, "settings")
+	if sandbox != nil {
+		return validateSiteSettingsObject(sandbox, "sandboxSettings")
+	}
+	return nil
 }
 
 // validateSiteSettingsObject holds one flat settings object to the rules every

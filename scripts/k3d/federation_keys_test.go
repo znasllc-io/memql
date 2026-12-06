@@ -150,7 +150,7 @@ func TestFederationKeysPrintsWhatAVendorNeeds(t *testing.T) {
 		if named["identity"] {
 			t.Errorf("the identity Deployment's service account was read: %q", line)
 		}
-		for _, want := range []string{"bff", "agent", "planner", "workbench", "mcp", "edge"} {
+		for _, want := range []string{"bff", "agent", "planner", "workbench", "utcp", "edge"} {
 			if !named[want] {
 				t.Errorf("the %s Deployment's service account was not read: %q", want, line)
 			}

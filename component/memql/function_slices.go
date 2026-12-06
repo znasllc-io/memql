@@ -224,7 +224,7 @@ func extractFunctionSlices(source string) []FunctionSlice {
 // automationDeclHeader matches a top-level `automation NAME {` header at
 // column 0. Automations are NOT function-registry constructs, so they are
 // deliberately excluded from ExtractFunctionSlices (see the doc comment on
-// functionDeclHeader). But the MCP run_automation dry-run path still needs an
+// functionDeclHeader). But the UTCP run_automation dry-run path still needs an
 // automation's raw source to feed the Gate-2 behavioral sandbox, so this
 // dedicated header lets ExtractAutomationSlices recover that source text
 // without routing it through the function-parse pipeline.

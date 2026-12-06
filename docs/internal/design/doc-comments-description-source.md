@@ -30,7 +30,7 @@ stated once, un-escaped, is the token win.
 ## Why
 
 Descriptions are load-bearing: they feed agent discovery (`functions()` /
-`tools`), MCP tool descriptors, promote-time catalog embedding, the SDK's
+`tools`), UTCP tool descriptors, promote-time catalog embedding, the SDK's
 generated JSDoc/Go docs, sense hover, and the gRPC concept surface. Today the
 canonical channel is a quoted, escaped annotation string, and the human
 channel is a comment the loader throws away — so authors write both. Making
@@ -59,7 +59,7 @@ arg descriptions: the grammar epoch retired args-field `@description`
 resurrect that spelling.
 
 Annotations between a `///` block and its declaration do not break
-attachment: `///` above `@mcp` above `query x` documents `query x`.
+attachment: `///` above `@utcp` above `query x` documents `query x`.
 Precisely: the block attaches when it sits immediately above the
 DEFINITION'S FIRST TOKEN (its first annotation when annotations are
 present), walking transparently over comment-ONLY lines; a blank line or a
@@ -90,7 +90,7 @@ main at the time of writing:
 | Surface | Site | Mechanism |
 |---|---|---|
 | Promote-time catalog rows | `component/memql/authoring_catalog_match.go:25-27` | `catalogDescRe` regex over **raw source** |
-| MCP tool descriptors | `component/memql/mcp_promote.go:27` | `fn.Description` (synthesized fallback when empty) |
+| UTCP tool descriptors | `component/memql/utcp_promote.go:27` | `fn.Description` (synthesized fallback when empty) |
 | `functions()` / `tools` discovery | `component/memql/executor_builtin.go:382,439,497,586` | `fn.Description` / `tool.Description` |
 | SDK generator | `sdk/gen/gen.go:84` (`descRe`), `:453-456` (`descriptionFor`, used at `:390`) → `sdk/gen/emit_ts.go`, `sdk/gen/emit_go.go` | its own regex over **raw source** |
 | `shapes()` / shape-help builtins | `component/memql/executor_builtin.go:745,797` | `shape.Description` |

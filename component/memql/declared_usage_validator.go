@@ -132,7 +132,7 @@ var argsFieldReference = regexp.MustCompile(`\b(?:args|ctx)\.([A-Za-z_][A-Za-z0-
 //     while bypassing every check the declared schema exists to run --
 //     @required, type, @enum, @pattern -- because validateFunctionArgs
 //     iterates DECLARED fields, and rejectUnknownArgs (the check that would
-//     have caught it) is gated behind strictUnknownArgs, i.e. the MCP
+//     have caught it) is gated behind strictUnknownArgs, i.e. the UTCP
 //     boundary only. An internal caller walked straight past a documented
 //     validation surface.
 //

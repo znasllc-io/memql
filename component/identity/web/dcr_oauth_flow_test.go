@@ -69,8 +69,8 @@ func (f *dcrFakeEngine) Execute(_ context.Context, q string) (*memqlengine.Execu
 }
 
 const (
-	dcrClientID      = "mcp_968c8934-abcd-4321-efgh-0123456789ab"
-	dcrRedirectURI   = "https://claude.ai/api/mcp/auth_callback"
+	dcrClientID      = "utcp_968c8934-abcd-4321-efgh-0123456789ab"
+	dcrRedirectURI   = "https://claude.ai/api/utcp/auth_callback"
 	dcrCodeChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 	dcrOAuthState    = "test-state-xyz"
 )

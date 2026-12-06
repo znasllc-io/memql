@@ -7,7 +7,7 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// The engine's tool surface is MCP-compatible. The local model already gets a
+// The engine's tool surface is UTCP-compatible. The local model already gets a
 // tool message, so nesting the text inside another escaped content envelope
 // wastes context and obscures receipts. Keep non-text/multiple-block results
 // intact; unwrap exactly the engine's single text block, never arbitrary data.

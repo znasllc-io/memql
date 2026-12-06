@@ -90,9 +90,9 @@ func (s *session) fingerprint(ctx context.Context, spec apps.Spec, workspace str
 		// The environment the APP gets: the worker's, with the session's
 		// own additions last, the way startChildStdin builds it.
 		Variables: fingerprintVariables(harness.FingerprintVariables(spec.Harness),
-			append(os.Environ(), s.mcpEnv()...)),
+			append(os.Environ(), s.providerEnv()...)),
 	}
-	config, backup := s.mcpPaths()
+	config, backup := s.providerPaths()
 	var listing workspaceListing
 	var listErr error
 	var wg sync.WaitGroup
@@ -123,13 +123,11 @@ func (s *session) fingerprint(ctx context.Context, spec apps.Spec, workspace str
 	return fp
 }
 
-// mcpPaths is where the session's MCP configuration sits and, when a
-// person's own was moved aside for it, where theirs went.
-func (s *session) mcpPaths() (config, backup string) {
+func (s *session) providerPaths() (config, backup string) {
 	s.mu.Lock()
-	mcp := s.mcp
+	provider := s.provider
 	s.mu.Unlock()
-	return mcp.paths()
+	return provider.paths()
 }
 
 // fingerprintVariables records each named variable as set-or-not plus a

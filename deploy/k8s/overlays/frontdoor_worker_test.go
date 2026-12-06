@@ -171,8 +171,7 @@ func TestTheWorkerStreamReachesTheAgentInEveryGeneratedOverlay(t *testing.T) {
 // TestTheWorkerStreamIngressIdleTimeoutsAndSticky gates the annotations that
 // stop Jose's 408@60.000s on api-front-door-grpc and keep reconnects on one
 // of the two agent pods. Read/send must be hours (well above the ~30s gRPC
-// keepalive); upstream-hash-by pins by client address (MCP cookie affinity is
-// the HTTP prior art; gRPC-go has no cookie jar).
+// keepalive), and upstream-hash-by pins the gRPC worker stream by client address.
 func TestTheWorkerStreamIngressIdleTimeoutsAndSticky(t *testing.T) {
 	const grpcIngress = "api-front-door-grpc"
 	want := map[string]string{

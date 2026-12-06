@@ -96,7 +96,7 @@ func (p *Parser) parseToolDecl(attrs []*ast.Attribute) (*ast.ToolDecl, error) {
 		// @allowedRoles is DEPRECATED (memql#5438) and still enforced while
 		// its window runs: it compared one role string that was the acting
 		// agent's role in an agent loop and the person's cluster role over
-		// MCP, so one list mixed two axes. Its two halves are the two
+		// UTCP, so one list mixed two axes. Its two halves are the two
 		// annotations below. D17 had proposed @requiresRank + @requiresCapability
 		// alone, which cannot name an agent kind: substituting rank for agent
 		// role would let every specialist call the assistant-only tools. The
@@ -116,8 +116,8 @@ func (p *Parser) parseToolDecl(attrs []*ast.Attribute) (*ast.ToolDecl, error) {
 		// against the role ladder at load.
 		case "requiresRank":
 			decl.RequiresRank = strings.TrimSpace(attrStringValue(attr))
-		case "mcp":
-			decl.MCPExposed = true
+		case "utcp":
+			decl.UTCPExposed = true
 		}
 	}
 
@@ -323,7 +323,7 @@ func attrEnumValues(attr *ast.Attribute) []string {
 	}
 	// parseAttribute stores multiple comma-separated strings as
 	// []string -- the missing case here silently dropped every
-	// multi-value tool @enum from MCP inputSchemas until the #2618
+	// multi-value tool @enum from UTCP inputSchemas until the #2618
 	// equivalence probe caught the constraint reappearing when the
 	// codemod switched those fields to the enum TYPE.
 	if vs, ok := attr.Value.([]string); ok {

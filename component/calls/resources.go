@@ -43,6 +43,7 @@ type ResourceInfo struct {
 	Status     string     `json:"status"`
 	RoomID     string     `json:"roomId,omitempty"`
 	LeaseID    string     `json:"leaseId,omitempty"`
+	Identity   string     `json:"identity,omitempty"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 	HumanHold  bool       `json:"humanHold"`
 	LastReason string     `json:"lastReason,omitempty"`
@@ -58,6 +59,15 @@ type ResourcePublication struct {
 	StreamKey  string    `json:"streamKey"`
 	ExpiresAt  time.Time `json:"expiresAt"`
 }
+
+// PrivateLease is the connector's deliberately narrow view of one live publisher lease.
+// It carries no call, seat, participant or camera-library data.
+type PrivateLease struct {
+	URL       string    `json:"url"`
+	StreamKey string    `json:"streamKey"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
 type ResourceCapabilities struct {
 	Protocols        []string `json:"protocols"`
 	MaxSources       int      `json:"maxSources"`
@@ -105,7 +115,7 @@ func ResourceScope(action string) string {
 		return "resources_read"
 	case "register", "update", "unregister", "start":
 		return "resources_publish"
-	case "stop", "switch":
+	case "stop", "switch", "renew":
 		return "resources_control"
 	default:
 		return ""

@@ -121,6 +121,10 @@ func (a *httpSoftwareAuthenticator) counterBytes() []byte {
 // authenticatorData || sha256(clientDataJSON), with the user handle the
 // authenticator stored at registration.
 func (a *httpSoftwareAuthenticator) assert(challenge, userHandle string) json.RawMessage {
+	return a.assertFromFrame(challenge, userHandle, "")
+}
+
+func (a *httpSoftwareAuthenticator) assertFromFrame(challenge, userHandle, topOrigin string) json.RawMessage {
 	a.t.Helper()
 	rpIDHash := sha256.Sum256([]byte(passkeyTestRPID))
 	authData := append([]byte{}, rpIDHash[:]...)
@@ -128,12 +132,11 @@ func (a *httpSoftwareAuthenticator) assert(challenge, userHandle string) json.Ra
 	authData = append(authData, a.flags & ^byte(0x40))
 	authData = append(authData, a.counterBytes()...)
 
-	clientData, err := json.Marshal(map[string]any{
-		"type":        "webauthn.get",
-		"challenge":   challenge,
-		"origin":      a.origin,
-		"crossOrigin": false,
-	})
+	fields := map[string]any{"type": "webauthn.get", "challenge": challenge, "origin": a.origin, "crossOrigin": topOrigin != ""}
+	if topOrigin != "" {
+		fields["topOrigin"] = topOrigin
+	}
+	clientData, err := json.Marshal(fields)
 	require.NoError(a.t, err)
 
 	clientDataHash := sha256.Sum256(clientData)

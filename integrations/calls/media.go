@@ -17,12 +17,12 @@ import (
 
 // media.go -- the media server's control API (design section 7.2).
 //
-// MEDIA NEVER PASSES THROUGH MEMQL. Participants connect to the media server directly
-// with a pass (pass.go); what the engine does is create and end rooms, ask who is in
-// one, and act on a participant for the host. MediaBackend is that surface, and
-// LiveKit's room service is the one implementation. It is an interface so the call
-// logic can be tested against a fake, and so a room's server is a value the logic is
-// handed rather than a global it reaches for.
+// Participants connect to the media server directly with a pass (pass.go). The
+// engine otherwise creates and ends rooms, reads presence and acts for the host.
+// The one media exception is camera_capture.go: an exact approved viewing may make
+// one in-memory VP8 still through a short hidden receive-only connection, with no
+// retained image. MediaBackend remains the room-control surface, with a fake for
+// tests and no process-global server selection.
 
 // MediaBackend is one media server's control API.
 type MediaBackend interface {

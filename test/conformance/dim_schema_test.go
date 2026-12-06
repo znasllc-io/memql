@@ -2,7 +2,7 @@ package conformance
 
 // dim_schema_test.go -- the single-schema-source dimension (#1713).
 //
-// For EVERY @mcp-promoted function the three consumer surfaces must agree:
+// For EVERY @utcp-promoted function the three consumer surfaces must agree:
 //   1. the typed-wrapper inputSchema advertised by tools/list (what a connector
 //      discovers),
 //   2. the inputSchema describeFunction reports (what an agent introspects),
@@ -29,13 +29,13 @@ func schemaSourceCheck() check {
 }
 
 func runSchemaSource(t *testing.T, e *Env) {
-	wrappers := e.Eng.MCPPromotedFunctionTools()
+	wrappers := e.Eng.UTCPPromotedFunctionTools()
 	if len(wrappers) == 0 {
-		t.Fatal("no @mcp-promoted functions found; expected libraryArtifactById et al.")
+		t.Fatal("no @utcp-promoted functions found; expected libraryArtifactById et al.")
 	}
 
 	// The connector-facing surface (tools/list) must carry every promoted
-	// function with an identical schema -- this is the genuine MCP enumeration.
+	// function with an identical schema -- this is the genuine UTCP enumeration.
 	surface := e.listTools(t)
 
 	checked := 0
@@ -90,7 +90,7 @@ func runSchemaSource(t *testing.T, e *Env) {
 	if checked == 0 {
 		t.Fatal("no promoted functions could be schema-checked")
 	}
-	t.Logf("#1713: verified single-schema-source over %d @mcp-promoted functions", checked)
+	t.Logf("#1713: verified single-schema-source over %d @utcp-promoted functions", checked)
 }
 
 // assertDescribeReachable proves the describeFunction introspection surface
@@ -103,7 +103,7 @@ func assertDescribeReachable(t *testing.T, e *Env, fnName string) {
 	t.Helper()
 	out, isErr := e.toolCall(t, "describeFunction", map[string]any{"name": fnName})
 	if isErr {
-		t.Errorf("describeFunction(%q) returned an MCP error result: %v", fnName, out)
+		t.Errorf("describeFunction(%q) returned an UTCP error result: %v", fnName, out)
 		return
 	}
 	if !strings.Contains(stringify(out), fnName) {
@@ -111,7 +111,7 @@ func assertDescribeReachable(t *testing.T, e *Env, fnName string) {
 	}
 }
 
-// stringify renders an arbitrary decoded MCP payload to a string for substring
+// stringify renders an arbitrary decoded UTCP payload to a string for substring
 // checks (string passthrough; everything else JSON-encoded).
 func stringify(v any) string {
 	if s, ok := v.(string); ok {
@@ -138,7 +138,7 @@ func assertNoDroppedArgs(t *testing.T, name string, fn *memql.Function, schema m
 			continue
 		}
 		if _, ok := props[f.Name]; !ok {
-			t.Errorf("%q drops declared arg %q from its MCP schema (#1713)", name, f.Name)
+			t.Errorf("%q drops declared arg %q from its UTCP schema (#1713)", name, f.Name)
 		}
 	}
 }

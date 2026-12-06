@@ -238,70 +238,15 @@ flow ([front-door.md](front-door.md)).
 
 ### Publishing the candidate version instead
 
-A placement may also carry **`target`** (memql#5601): `"serving"`, the default
-and what every run did before the field existed, or `"candidate"`:
+In Deployables, a package build for a website, SPA or Shopify storefront publishes to its sandbox. The sandbox has a stable generated hostname. Open **Visit → Sandbox** or visit its HTTPS address directly. Sign in with MemQL OS as an owner or developer of the deployable’s account. Each browser gets its own short-lived session, and the edge checks current account membership on each request. Sharing the address lets another account member sign in.
 
-```
-placements: {
-  "web": { "target": "candidate" }
-}
-```
+**Manual** lets the operator choose when a new revision reaches the sandbox. **Automatic** sends pushes on the tracked branch to the sandbox when the plan matches its last successful deployment. A changed plan waits for review. A sandbox build cannot apply new cluster-wide DSL or replace production email configuration. Install changed DSL independently before preparing its web build.
 
-A candidate run builds and uploads exactly as any other, then writes the
-version as the site's **`candidateRef`** through `setSiteCandidate` and leaves
-`bundleRef` -- and so every visitor -- where it was. A preview grant is served
-the candidate, on a draft deployable and on a live one, while the public goes on
-getting the serving version; promoting it is `promoteSiteCandidate`, as for a
-candidate set any other way. It is a placement rather than a manifest field for
-`skip`'s reason: whether this run's build goes in front of the public is a
-decision about the run, not about the software.
+Production serves the immutable bundle that its owner or publisher chose. Review the build identifier, then choose **Promote the candidate → Publish this build**. Promotion checks the named reference against the stored candidate. A new push between review and publication requires a new review. Promotion on a draft prepares the serving bundle. Choose **Go live** when the site is ready to accept visitors.
 
-- **The part is `preview`, not `publish`.** The run needs `deploy` as ever, and
-  writing the candidate needs `execute app:deployables/preview` on the
-  deployable's organization -- the part whose definition is "publish a candidate
-  version".
-- **The outcome says which.** A candidate publish records `candidateRef` on the
-  run's outcome, never `bundleRef`, so rolling back to that run re-points
-  nothing for that app: the run left the serving version where it found it. A
-  run that published only candidates does not record the source's
-  `deployedVersion` either, so the source still reads as having an update to
-  ship.
-- **A candidate is a `spa` and `static` feature.** A `shopify_storefront`
-  serves ONE build on both of its destinations, Testing and Production, each
-  against its own store ([storefront-preview.md](storefront-preview.md)), so
-  a storefront candidate would be served by nothing. A run asking for one is
-  refused after the analysis and before anything is built, uploaded or bound,
-  and the engine refuses, from any route, a storefront candidate that is not
-  the version it already serves (`storefront_has_no_candidate`).
-- **A candidate run carries no DSL change.** Staging a changed MemQL domain
-  rolls every node onto it for every visitor, while a candidate leaves the
-  public on the serving build -- so a run with any candidate whose DSL
-  differs from what the cluster runs is refused before the build. Publish it
-  to the serving version, or deploy the DSL first in a run with every app
-  skipped and then publish the candidate. The run's report says in advance
-  whether that applies: `report.dslChanges` is `true`, `false`, or absent
-  when unknown ([packages.md](packages.md#the-order-and-why-it-never-changes)),
-  and the confirm checks again.
-- **A candidate run leaves the package's access gates as they were.** The list of
-  DSL domains a package ships (`dslDomains` on the package) is what a
-  deployable's access gates are checked against, and it is recorded by a run
-  that serves visitors: one that publishes a serving version, or one with every
-  app skipped that carries DSL. A run that published only candidates records
-  nothing, so a candidate of a tree that dropped a domain, or that ships no DSL
-  at all, cannot close the gates of the build the public is being served
-  ([Access codes](site-access-codes.md#which-package-opens-a-gate)).
-- **The target survives the confirm gate.** A run records its candidates when
-  it opens (`candidates` on the run row). At the gate, a target the
-  confirming call names wins -- choosing there, with the plan on screen, is
-  the ordinary flow -- and a target it leaves out keeps the recorded one, so
-  a run opened as a candidate never falls back to the serving version. A
-  retry of a lost run keeps that run's candidates the same way.
-- **The candidate is not the auto-deploy baseline.** An automatic run
-  publishes to the serving version and confirms itself only against the last
-  run that published to the public; a run that published only candidates is
-  skipped, so a plan approved only as a candidate parks the next push.
-- **Any other value is refused** before a run opens, and so is a `target`
-  that is not a string (`null` reads as unset).
+A service-account upload to `POST /sites/{id}/bundles` also targets the sandbox. It accepts `?target=candidate`. The response names the immutable `candidateRef`. A sandbox initially serves the current production build when there is no candidate. The platform's own system sites ship with the engine image. Set each destination's public runtime settings separately. Sandbox shopper forms require a store explicitly connected to the sandbox.
+
+Choose **Domains** and assign a custom hostname to the sandbox or production. Each hostname uses the existing DNS verification and TLS provisioning flow. Existing bindings belong to production. The sandbox overlay provides collapsible review tools, element selection and notes in the site owner's Notes app. The note records the page and the bundle under review. A sandbox with an integration simulator can open the corresponding controls from the application's normal workflow.
 
 ---
 
@@ -367,7 +312,7 @@ become available after a store is connected through the Store, the first of the
 connections on the deployable's page.
 The Store slot says what Shopify setup remains in words ("Not connected",
 "Setup needed"), independently of Live status.
-A bound development store or unreadable store still refuses publication.
+Both destinations can use the same development store during client review. A connected store must be readable by the person publishing the site.
 GitHub accounts and organization access are managed in Settings; the repository
 wizard selects that saved access, with an accent text action back to Settings.
 
@@ -639,7 +584,7 @@ derivation the OS host uses).
 - It must not be reserved.
 
 **The reserved set is derived, not listed.** It is `frontdoor.Roles()` (`api`,
-`identity`, `mcp`) plus `frontdoor.PlatformSites()` (`os`, `vscode`), plus the
+`identity`, `utcp`) plus `frontdoor.PlatformSites()` (`os`, `vscode`), plus the
 six held labels in `squatReservedSiteLabels`
 (`component/memql/platform_site_hostname_policy.go`). Deriving it means a new
 role or platform site can never become claimable by forgetting to add it here.
@@ -681,7 +626,7 @@ resolves would be the wrong kind of additive.
 ## Deploying a zip from the Library
 
 `sitePublishFromArtifact(siteId, artifactId)` publishes a zip artifact from the
-person's Library as the site's new bundle -- the hand-made path's Deploy, and
+person's Library as the site's new sandbox candidate -- the hand-made path's Deploy, and
 the Redeploy behind it afterwards. It runs entirely under the caller's actor:
 the site, the artifact and the backing file are each read through owner-scoped
 queries, so a cross-user call returns zero rows and is refused by name rather
@@ -693,8 +638,8 @@ held to the same per-file (25 MB), total (500 MB) and file-count (20000) limits
 the CI bundle route enforces. Path traversal is refused, not sanitised.
 
 Atomicity is the publisher's: a new content-addressed version is written first,
-and only then does the row's `bundleRef` flip. `artifactId` is stamped on the
-row so a site can say which bundle it came from.
+and then the site records its `candidateRef` and `candidateArtifactId`. Manual
+promotion moves the reviewed bundle and its Library provenance into production.
 
 Every refusal carries a **stable machine-readable reason** rather than prose,
 so the surface can explain it and an audit row can be searched on:
@@ -709,9 +654,7 @@ Success and refusal are both audited to `v1:identity:auditEvent`
 (`action: site_publish_from_artifact`), best-effort -- an audit write that
 fails must never report a completed deploy as failed.
 
-> **INFO: `POST /sites/{id}/bundles` is unchanged.** It remains the CI door,
-> for service accounts only. No user-facing bundle upload route was added; a
-> browser deploys from bytes the system already holds.
+The CI route `POST /sites/{id}/bundles` stages a candidate using a service account.
 
 **A new deployable starts with a placeholder bundle.** `createSite` requires
 `bundleRef` and the schema has no empty state, so a draft is created holding

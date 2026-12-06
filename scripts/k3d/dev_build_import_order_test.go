@@ -85,7 +85,7 @@ func runBuildAndImport(t *testing.T, failOn string, nodes ...string) ([]string, 
 // version, `identity` and `bff` are already in the import log by the time the
 // third node fails.
 func TestAFailedBuildImportsNothing(t *testing.T) {
-	imported, ok, out := runBuildAndImport(t, "mcp", "identity", "bff", "mcp", "agent")
+	imported, ok, out := runBuildAndImport(t, "utcp", "identity", "bff", "utcp", "agent")
 
 	if ok {
 		t.Fatalf("build_and_import_nodes succeeded despite a failing build:\n%s", out)
@@ -118,7 +118,7 @@ func TestABuildFailureOnTheFirstNodeImportsNothing(t *testing.T) {
 // TestEveryNodeIsImportedWhenEveryBuildSucceeds is the other half: the split
 // must not have cost the normal path anything.
 func TestEveryNodeIsImportedWhenEveryBuildSucceeds(t *testing.T) {
-	want := []string{"identity", "bff", "mcp", "agent"}
+	want := []string{"identity", "bff", "utcp", "agent"}
 	imported, ok, out := runBuildAndImport(t, "", want...)
 
 	if !ok {

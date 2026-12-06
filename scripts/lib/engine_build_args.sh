@@ -99,7 +99,7 @@ function engine_build_commit() {
 # image still built, still imported, and still carried the retired name; the
 # only reason anyone found out was an unrelated Dockerfile stage that had gone
 # in the same commit. Validating here is what turns that into a refusal.
-ENGINE_NODE_TYPES=(identity bff mcp agent planner workbench edge)
+ENGINE_NODE_TYPES=(identity bff utcp agent planner workbench edge)
 
 # engine_is_node_type <name> -- 0 when the name is one of ENGINE_NODE_TYPES.
 function engine_is_node_type() {

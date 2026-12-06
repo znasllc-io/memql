@@ -42,7 +42,7 @@ func (s *Service) workflowEntitlement(ctx context.Context, site callrules.SiteRe
 	if !room.open() || !s.now().Before(room.FundingDeadline) {
 		return accountRefusal("workflow_call_deadline")
 	}
-	if err = s.commerceConfig().admission(s.now()); err != nil {
+	if err = s.commerceConfig(site.SiteID).admission(s.now()); err != nil {
 		return err
 	}
 	if d != nil && callrules.WorkflowNeedsAdultVerification(*d) {

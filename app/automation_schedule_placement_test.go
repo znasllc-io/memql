@@ -35,7 +35,7 @@ func placementsForTest(t *testing.T) []placedSchedule {
 
 // placementNodeTypes is every node type the placement can see, the empty one
 // included: an untagged build with no MEMQL_NODE_TYPE.
-var placementNodeTypes = []string{"identity", "bff", "agent", "planner", "mcp", "edge", "workbench", ""}
+var placementNodeTypes = []string{"identity", "bff", "agent", "planner", "utcp", "edge", "workbench", ""}
 
 // assertPlacedOnlyOn holds one placed automation to its node type: it fires
 // exactly there while that replica holds its own lease, general leadership

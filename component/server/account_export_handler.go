@@ -81,6 +81,33 @@ func (h *AccountExportHandler) notFound(w http.ResponseWriter) {
 }
 
 func (h *AccountExportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// WHO IS ASKING is resolved here, at the route's entry, because nothing
+	// before this handler does it. The bff's HTTP middleware attaches the
+	// verified CLAIMS and TokenInfo and no AccessContext
+	// (verifier.AttachToContext), so without this line RequirePersonSession finds
+	// no signed-in person on every real request and the route answers its one 404
+	// to everybody, an owner who holds the part included. That is how it shipped:
+	// its first tests stamped an AccessContext onto the request by hand, which no
+	// request carries (TestAccountExportServesAPersonBehindVerifiedClaims drives
+	// the context production builds).
+	//
+	// It is the Library's resolution (http_access.go, memql#4843) with its
+	// limits: the actor is built from the claims with no read
+	// (auth.FallbackFromClaims), only the credential classes an HTTP actor may be
+	// resolved from get one, and a request with no claims gets none. It admits
+	// nobody new: a personal access token, a badge and every machine class that
+	// does resolve an actor are still refused by RequirePersonSession below
+	// (TestAccountExportBehindVerifiedClaimsStillRefusesWhatItRefused).
+	//
+	// WHICH ROLE DECIDES WHAT. The part below is asked of that actor's role, the
+	// claim of a token the verifier has just checked still stands (a change of
+	// role retires older tokens). The client boundary does not take that role as
+	// the person's own, because this is not the actor their sign-in resolved
+	// (auth.RoleIsOwnSession is false for it): when a client account's bulk access
+	// is decided it reads their stored role, on the request memo the route
+	// installs (app/transport_account_export.go).
+	r = requestWithResolvedAccess(r)
+
 	// "GET <pattern>" on ServeMux also admits HEAD. HEAD is not offered: it
 	// would answer a size without an audit event for a byte sent.
 	if r.Method != http.MethodGet {

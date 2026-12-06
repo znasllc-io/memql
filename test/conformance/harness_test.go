@@ -1,9 +1,9 @@
 package conformance
 
-// harness_test.go -- the shared rig for the MCP conformance suite (memql#1715).
+// harness_test.go -- the shared rig for the UTCP conformance suite (memql#1715).
 //
 // One *Env carries a real, fully-loaded engine (the same New + LoadUnifiedConcepts
-// + Init bootstrap the cluster runs) plus a real MCP Server head over it, so the
+// + Init bootstrap the cluster runs) plus a real UTCP Server head over it, so the
 // suite exercises the genuine connector surface (tools/list + tools/call,
 // including the run_query / run_mutation meta-tools) rather than poking engine
 // internals.
@@ -35,8 +35,8 @@ import (
 	automationSteps "github.com/znasllc-io/memql/component/automations/steps"
 	memoryNodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/events"
-	"github.com/znasllc-io/memql/component/mcp"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/component/utcp"
 )
 
 // defaultDSN matches the readmerge / pii sibling DB tests so a developer with
@@ -52,7 +52,7 @@ import (
 // file declares no Test functions, and the db-gated scan is per-file). It is
 // that an import of component/database/dbtest from a _test.go file IS
 // scripts/cidb's definition of "db-gated, belongs in the db-tests lane". This
-// suite runs in the separate mcp-conformance lane with its own Postgres service
+// suite runs in the separate utcp-conformance lane with its own Postgres service
 // and its own HasDB gating; it never calls dbtest.Unreachable. Importing dbtest
 // would make that heuristic wrong here and eventually demand a second
 // hardcoded, selfPkg-shaped exemption -- a worse trade than one string.
@@ -62,11 +62,11 @@ const defaultDSN = "postgres://memql:memql_dev@localhost:5432/memql?sslmode=disa
 // authz for the owned/admin constructs the lifecycle dimensions exercise.
 const ownerUID = "user-conformance-owner"
 
-// Env is the per-run conformance rig: a loaded engine, an MCP head over it, an
+// Env is the per-run conformance rig: a loaded engine, an UTCP head over it, an
 // owner-scoped context, and (when reachable) a migrated Postgres handle.
 type Env struct {
 	Eng      *memql.MemQLEngine
-	Srv      *mcp.Server
+	Srv      *utcp.Server
 	Ctx      context.Context
 	DB       *bun.DB
 	Registry memoryNodes.Registry
@@ -111,10 +111,10 @@ func newEnv(t *testing.T) *Env {
 	eng.SetEventBus(events.NewBus())
 	eng.SetLogicRunner(automations.NewLogicRunner(eng, automationSteps.NewRegistry(), eng.Logger))
 
-	srv := mcp.NewServer(
+	srv := utcp.NewServer(
 		slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})),
 		"memql-conformance", "test", eng,
-		mcp.Config{ActingRole: string(auth.RoleOwner), ActingUser: ownerUID, Tier: mcp.DefaultTier},
+		utcp.Config{ActingRole: string(auth.RoleOwner), ActingUser: ownerUID, Tier: utcp.DefaultTier},
 	)
 
 	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: ownerUID, Role: auth.RoleOwner})
@@ -184,99 +184,42 @@ func safeDSN(dsn string) string {
 }
 
 // ---------------------------------------------------------------------------
-// MCP JSON-RPC helpers -- drive the real Server.Dispatch surface.
-// ---------------------------------------------------------------------------
-
-// rpc dispatches one JSON-RPC request through the real MCP head and returns the
-// decoded `result` object. A protocol-level error fails the test.
-func (e *Env) rpc(t *testing.T, method string, params map[string]any) map[string]any {
-	t.Helper()
-	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": method}
-	if params != nil {
-		req["params"] = params
-	}
-	raw, err := json.Marshal(req)
-	if err != nil {
-		t.Fatalf("rpc marshal: %v", err)
-	}
-	out, ok := e.Srv.Dispatch(e.Ctx, raw)
-	if !ok {
-		t.Fatalf("rpc %s: Dispatch returned no response", method)
-	}
-	var resp struct {
-		Result map[string]any `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(out, &resp); err != nil {
-		t.Fatalf("rpc %s: decode response: %v\nraw=%s", method, err, out)
-	}
-	if resp.Error != nil {
-		t.Fatalf("rpc %s: protocol error %d: %s", method, resp.Error.Code, resp.Error.Message)
-	}
-	return resp.Result
-}
-
-// listTools enumerates the connector tool surface (name -> inputSchema) via
-// tools/list -- the same surface an MCP client discovers.
+// listTools reads the same manual the HTTP transport serializes.
 func (e *Env) listTools(t *testing.T) map[string]map[string]any {
 	t.Helper()
-	res := e.rpc(t, "tools/list", nil)
-	raw, _ := res["tools"].([]any)
-	out := make(map[string]map[string]any, len(raw))
-	for _, item := range raw {
-		m, _ := item.(map[string]any)
-		if m == nil {
-			continue
-		}
-		name, _ := m["name"].(string)
-		if name == "" {
-			continue
-		}
-		schema, _ := m["inputSchema"].(map[string]any)
-		out[name] = schema
+	manual, err := e.Srv.Manual(e.Ctx, "https://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, ok := manual["tools"].([]map[string]any)
+	if !ok {
+		t.Fatal("manual has no tools")
+	}
+	out := make(map[string]map[string]any, len(tools))
+	for _, tool := range tools {
+		name := tool["name"].(string)
+		inputs := tool["inputs"].(map[string]any)
+		out[name] = inputs["properties"].(map[string]any)["request"].(map[string]any)
 	}
 	return out
 }
 
-// toolCall invokes a tool via tools/call and returns (decodedContent, isError).
-// The MCP result wraps the construct output as a single text content block; the
-// text is JSON, so it is decoded back into a Go value for assertions.
 func (e *Env) toolCall(t *testing.T, name string, args map[string]any) (any, bool) {
 	t.Helper()
-	res := e.rpc(t, "tools/call", map[string]any{"name": name, "arguments": args})
-	isErr, _ := res["isError"].(bool)
-	text := firstText(res)
-	if text == "" {
-		return nil, isErr
+	value, err := e.Srv.Call(e.Ctx, name, args)
+	if err != nil {
+		return err.Error(), true
 	}
-	var decoded any
-	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
-		// Not JSON (e.g. a plain error string) -- return the raw text.
-		return text, isErr
+	if raw, ok := value.(json.RawMessage); ok {
+		var decoded any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		return decoded, false
 	}
-	return decoded, isErr
+	return value, false
 }
 
-// firstText pulls the first text content block out of an MCP tools/call result.
-func firstText(res map[string]any) string {
-	content, _ := res["content"].([]any)
-	for _, c := range content {
-		m, _ := c.(map[string]any)
-		if m == nil {
-			continue
-		}
-		if txt, ok := m["text"].(string); ok {
-			return txt
-		}
-	}
-	return ""
-}
-
-// runMutation invokes a named mutation through the MCP run_mutation meta-tool
-// (the connector dispatch path). Fails on an MCP-level error result.
 func (e *Env) runMutation(t *testing.T, name string, args map[string]any) any {
 	t.Helper()
 	out, isErr := e.toolCall(t, "run_mutation", map[string]any{"name": name, "args": args})
@@ -286,7 +229,7 @@ func (e *Env) runMutation(t *testing.T, name string, args map[string]any) any {
 	return out
 }
 
-// runQuery invokes a named query through the MCP run_query meta-tool and returns
+// runQuery invokes a named query through the UTCP run_query meta-tool and returns
 // the decoded result (canonical array per #1710).
 func (e *Env) runQuery(t *testing.T, name string, args map[string]any) any {
 	t.Helper()
@@ -298,10 +241,10 @@ func (e *Env) runQuery(t *testing.T, name string, args map[string]any) any {
 }
 
 // runQueryServerSide executes a named query straight against the engine with
-// INTERNAL origin, bypassing the MCP meta-tool.
+// INTERNAL origin, bypassing the UTCP meta-tool.
 //
 // It exists for @serverOnly constructs (memql#2800 / #2883), which run_query
-// correctly refuses because MCP is a client surface. A conformance assertion
+// correctly refuses because UTCP is a client surface. A conformance assertion
 // that needs such a query's ROWS -- rather than its reachability -- has to
 // reach it the way its real callers do.
 //
@@ -347,7 +290,7 @@ func uniqueSuffix(name string) string {
 	return fmt.Sprintf("%s-%d", name, os.Getpid())
 }
 
-// asArray coerces a decoded MCP result to a slice, enforcing the canonical
+// asArray coerces a decoded UTCP result to a slice, enforcing the canonical
 // array envelope (#1710): a query result is ALWAYS a JSON array.
 func asArray(t *testing.T, v any) []any {
 	t.Helper()
@@ -390,7 +333,7 @@ func emitPassRate(t *testing.T, pass, fail, skip int, rows []string) {
 		return
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "## MCP Conformance Suite (memql#1715)\n\n")
+	fmt.Fprintf(&b, "## UTCP Conformance Suite (memql#1715)\n\n")
 	fmt.Fprintf(&b, "**Pass-rate: %d/%d ran passed (%.1f%%)** -- %d skipped (no DB)\n\n", pass, ran, rate, skip)
 	fmt.Fprintf(&b, "| Issue | Dimension | Result |\n|---|---|---|\n")
 	for _, r := range rows {

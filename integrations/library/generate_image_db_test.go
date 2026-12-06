@@ -46,7 +46,8 @@ func TestGenerateImageOwnedRunRecoveryAcrossReplicas(t *testing.T) {
 	f := newRevisionDB(t)
 	goal, run := id.NewShortId(), id.NewShortId()
 	internal := auth.ContextWithInternalOrigin(f.ctx)
-	f.query(f.engine, internal, "mutation", "createWorkGoal", map[string]any{"goalId": goal, "statement": "Generate the requested bird image", "origin": "user"})
+	// The standing request exercises provider recovery across execution replicas.
+	f.query(f.engine, internal, "mutation", "createWorkGoal", map[string]any{"goalId": goal, "statement": "Generate the requested bird image", "origin": "responsibility"})
 	f.query(f.engine, internal, "mutation", "createWorkRun", map[string]any{"runId": run, "goalId": goal, "automationName": "imageFixture", "templateFingerprint": "imageFixture", "status": "running", "mode": "live", "startedAt": time.Now().UTC().Format(time.RFC3339Nano)})
 	// Native journals advance accepted goals to active before executing work.
 	f.query(f.engine, internal, "mutation", "updateWorkGoal", map[string]any{"goalId": goal, "status": "active"})

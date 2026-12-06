@@ -11,7 +11,7 @@ import (
 // Test #1630: for several mutations the reflected tool argsSchema declared
 // a field as one JSON type while the bound concept required another, so NO
 // input satisfied both -- the typed-create / typed-update path was
-// unsatisfiable via the MCP connector and the agent tool loop.
+// unsatisfiable via the UTCP connector and the agent tool loop.
 //
 // Affected (all array concept fields mis-declared as `object` in the
 // mutation args block, plus the delegation payload/field mismatches):

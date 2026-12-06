@@ -188,7 +188,7 @@ func workflowUTCPTools(endpoint string) []any {
 		actions []string
 	}{
 		{"workflow", dtoSchema(reflect.TypeOf(WorkflowRequest{})), []string{"catalog", "list", "validate", "simulate", "save", "publish", "snapshot", "facilitator_options", "assign_facilitator", "reclaim_facilitator", "start", "pause", "resume", "next", "previous", "seek", "extend", "end_turn", "end_turn_mute", "arm_turn_timer", "disarm_turn_timer", "evaluate_condition", "change", "cancel", "ack", "handoff", "bind_booking", "snapshot_binding", "fallback"}},
-		{"resource", dtoSchema(reflect.TypeOf(ResourceRequest{})), []string{"list", "register", "update", "unregister", "start", "stop", "switch", "status"}},
+		{"resource", dtoSchema(reflect.TypeOf(ResourceRequest{})), []string{"list", "register", "update", "unregister", "start", "stop", "switch", "renew", "status"}},
 	} {
 		for _, action := range family.actions {
 			nested := map[string]any{}
@@ -274,6 +274,9 @@ func workflowUTCPTools(endpoint string) []any {
 			}
 			if action == "end_turn_mute" {
 				description += " Agents acting as facilitator require BOTH skills_control and control. Explicitly review the assigned participant on the current turn or closed effect node before invocation. One durable intent pins that exact visit, participant and microphone publications. Retry the identical request and idempotency key: pending or uncertain retries only reconcile, never mute again. A completed effect confirms advancement; cancelled means no advancement, but already dispatched microphones may have been muted. Entry, resume and revisit never authorize automatic execution. Parallel branch effects are unavailable. Never unmute automatically."
+			}
+			if family.name == "resource" && action == "renew" {
+				description = "Renew only a currently publishing approved camera/source lease in place. Requires the same current host or delegated resources_control authority as stopping it and the exact resource ID and room. Keeps the ingress, participant identity and stream key; returns no stream key again. Extends at most fifteen minutes from the current decision and never beyond the call's funded end. A non-publishing, expired or revoked source cannot be renewed."
 			}
 			result = append(result, map[string]any{"name": "callkey_" + family.name + "_" + action, "description": description, "inputs": map[string]any{"type": "object", "properties": map[string]any{"request": request}, "required": []string{"request"}, "additionalProperties": false}, "outputs": map[string]any{"type": "object"}, "tool_call_template": map[string]any{"call_template_type": "http", "url": endpoint, "http_method": "POST", "content_type": "application/json", "body_field": "request", "auth": map[string]any{"auth_type": "api_key", "api_key": "Bearer ${CALLKEY_AGENT_TOKEN}", "var_name": "Authorization", "location": "header"}}})
 		}

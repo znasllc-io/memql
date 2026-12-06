@@ -325,6 +325,9 @@ func servesModality(client any, mod providerModality) (bool, string) {
 		_, ok = client.(common.ChatStructuredProvider)
 	case modalityVision:
 		_, ok = client.(common.VisionAIProvider)
+		if capabilities, measured := client.(interface{ SupportsVisionInput() bool }); measured {
+			ok = ok && capabilities.SupportsVisionInput()
+		}
 	case modalityEmbedding:
 		_, ok = client.(memql.EmbeddingAIProvider)
 	case modalitySpeech:
@@ -918,7 +921,7 @@ func (r *Router) walkChain(
 			// driving and an app is an agent that drives itself, so the app
 			// cannot serve the TURN -- it takes the whole STEP instead, which
 			// is the `session` door. It still reaches MemQL's tools through
-			// MCP, in the other direction.
+			// UTCP, in the other direction.
 			//
 			// The decision lives in session_door.go because providerLookup has
 			// to reach the same answer when the fallback wrapper re-resolves
@@ -1077,7 +1080,7 @@ func (r *Router) resolvedFrom(
 	}
 	return Resolved{
 		ProviderName: winner.entry.Config.Name,
-		Vendor:       vendorFromType(winner.entry.Config.Type),
+		Vendor:       providerVendor(winner.entry.Config),
 		Model:        winner.entry.Config.Model,
 		Pricing:      winner.entry.Config.Pricing(),
 		Streaming:    mod == modalityStreamTools || mod == modalityStreamChat,
@@ -1178,7 +1181,7 @@ func (r *Router) providerLookup(ctx context.Context, req ResolveRequest, name st
 	}
 	resolved := Resolved{
 		ProviderName: entry.Config.Name,
-		Vendor:       vendorFromType(entry.Config.Type),
+		Vendor:       providerVendor(entry.Config),
 		Model:        entry.Config.Model,
 		Pricing:      entry.Config.Pricing(),
 		Streaming:    mod == modalityStreamTools || mod == modalityStreamChat,
@@ -1559,6 +1562,17 @@ func (r *Router) stampRequestId(req ResolveRequest) ResolveRequest {
 		req.RequestId = id.NewShortId()
 	}
 	return req
+}
+
+// providerVendor can name a subscription vendor at resolution when a concrete
+// app was selected. A wildcard will only reveal the vendor after the call.
+func providerVendor(config memql.ProviderConfig) string {
+	if config.Type == memql.AppProviderType {
+		if appID, ok := memql.IsAppReference(config.Name); ok && airoute.IsRunnableApp(appID) {
+			return airoute.AppVendor(appID)
+		}
+	}
+	return vendorFromType(config.Type)
 }
 
 // vendorFromType maps a provider .memql @type to a vendor family name.

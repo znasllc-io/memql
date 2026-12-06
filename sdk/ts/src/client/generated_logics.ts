@@ -374,7 +374,7 @@ QueryClient.prototype.emailInstallationChoices = function (this: QueryClient, ar
   return this.executeNamed("emailInstallationChoices", buildEmailInstallationChoices(args), opts);
 };
 
-/** Canonical ENGINE node-type list the deploy bundle builds + places: identity, bff, agent, planner, workbench, mcp, edge. No product-carrier nodes (carrier/product layer, shipped by their own repos). */
+/** Canonical ENGINE node-type list the deploy bundle builds + places: identity, bff, agent, planner, workbench, utcp, edge. No product-carrier nodes (carrier/product layer, shipped by their own repos). */
 export interface EngineNodeTypesArgs {
 }
 

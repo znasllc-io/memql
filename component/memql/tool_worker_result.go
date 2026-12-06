@@ -70,7 +70,7 @@ func declaredWorkerTool(tool *Tool) bool {
 
 // WorkerToolResultFailure decodes the declared worker result after the normal
 // engine result codec. Callers must already have established a worker handler
-// or an error-marked MCP result; this is not a generic JSON success detector.
+// or an error-marked UTCP result; this is not a generic JSON success detector.
 // Preserve evidence in Details, including output after a possibly partial
 // operation. A reported failure never licenses an automatic identical retry.
 func WorkerToolResultFailure(text string) *StructuredToolError {

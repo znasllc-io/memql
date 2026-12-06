@@ -66,10 +66,28 @@ func (e *MemQLEngine) askConversationSnapshotBuiltin(ctx context.Context, args m
 	if err := json.Unmarshal(raw, &transcript); err != nil {
 		return nil, err
 	}
+	conversationID := stringArg(args, "conversationId")
+	for n := range transcript.Turns {
+		turn := &transcript.Turns[n]
+		key := turn.failureKey(conversationID)
+		for idx, event := range turn.Activity {
+			turn.Activity[idx] = askPublicActivity(event, key)
+		}
+		// A turn can fail before it receives a run. Older turns stored the
+		// diagnostic as display text; keep it in the logs before projecting it.
+		if turn.RunID == "" && turn.Error != "" && turn.State == "error" {
+			failure := askPublicFailure(key, "", errors.New(turn.Error))
+			if turn.ErrorID == "" {
+				e.logAskFailure(ctx, failure, conversationID, turn.ID, "")
+			}
+			turn.Error, turn.ErrorID = failure.Error(), failure.ErrorID
+		}
+	}
 	if err := e.refreshAskRuns(ctx, &transcript); err != nil {
 		return nil, err
 	}
 	row["transcript"] = transcript
+	row["title"] = askConversationTitle(stringArg(row, "title"), transcript)
 	raw, err = json.Marshal(row)
 	if err != nil {
 		return nil, err
@@ -170,6 +188,13 @@ func (e *MemQLEngine) refreshAskTranscript(ctx context.Context, transcript *askT
 		if run == nil {
 			return fmt.Errorf("conversation work is unavailable")
 		}
+		turn.CanRetryPlanning = false
+		if run["errorCode"] == "compile_failed" && run["status"] == "failed" {
+			run, err = e.projectAskPlanningRetry(ctx, turn, run, readRun)
+			if err != nil {
+				return err
+			}
+		}
 		turn.WorkStatus, _ = run["status"].(string)
 		waiting, _ := run["waitingOn"].(map[string]any)
 		questions, err := e.workRows(ctx, "workApprovalsForOwnedRun", turn.RunID)
@@ -208,9 +233,7 @@ func (e *MemQLEngine) refreshAskTranscript(ctx context.Context, transcript *askT
 				turn.AcknowledgedAt = &at
 			}
 		}
-		if title := runTitle(run); title != "" {
-			turn.WorkTitle = title
-		}
+		turn.WorkTitle = askTurnWorkTitle(run, *turn)
 		if workload, _ := outcome["workload"].(string); workload != "" {
 			turn.Workload = workload
 		}
@@ -228,7 +251,7 @@ func (e *MemQLEngine) refreshAskTranscript(ctx context.Context, transcript *askT
 		switch {
 		case errors.As(err, &pending):
 			turn.Answer = turn.Acknowledgement
-			turn.State, turn.Error, turn.EndedAt = "queued", "", nil
+			turn.State, turn.Error, turn.ErrorID, turn.EndedAt = "queued", "", "", nil
 			if pending.Waiting {
 				turn.State, turn.Background = "waiting", true
 			}
@@ -236,9 +259,13 @@ func (e *MemQLEngine) refreshAskTranscript(ctx context.Context, transcript *askT
 			if run["status"] != "failed" && run["status"] != "cancelled" && run["status"] != "abandoned" {
 				return err
 			}
-			turn.State, turn.Error = "error", err.Error()
+			failure := askPublicFailure(turn.RunID, turn.WorkStatus, err)
+			if turn.ErrorID == "" {
+				e.logAskFailure(ctx, failure, "", turn.ID, turn.RunID)
+			}
+			turn.State, turn.Error, turn.ErrorID = "error", failure.Error(), failure.ErrorID
 		default:
-			turn.State, turn.Error = "done", ""
+			turn.State, turn.Error, turn.ErrorID = "done", "", ""
 		}
 		// A timed optional wait leaves its question answerable while this
 		// same run continues. Only a terminal outcome clears that control.

@@ -19,6 +19,10 @@ import (
 
 const calendarOccurrencePageSize = 50
 
+// ErrCalendarOccurrenceCursor identifies an invalid or stale calendar page cursor.
+var ErrCalendarOccurrenceCursor = errors.New("invalid calendar cursor for this window")
+var ErrCalendarPageChanged = errors.New("calendar changed while paging; refresh the agenda")
+
 // One seed can yield more than one output page. Retain the inner seed-page
 // cursor and a witnessed seed + occurrence offset when resuming within it.
 type calendarPageCursor struct {
@@ -41,12 +45,17 @@ func decodeCalendarPage(input, window string) (calendarPageCursor, error) {
 			return c, nil
 		}
 	}
-	return start, errors.New("invalid calendar cursor for this window")
+	return start, ErrCalendarOccurrenceCursor
 }
 
 func (c calendarPageCursor) encode() string {
 	data, _ := json.Marshal(c) // only primitive fields
 	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+// CalendarOccurrences reads the native calendar page using the requesting actor.
+func (e *MemQLEngine) CalendarOccurrences(ctx context.Context, args map[string]any) ([]memorynodes.MemoryNode, error) {
+	return e.calendarOccurrencesBuiltin(ctx, args, 0)
 }
 
 func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -129,7 +138,7 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 				continue
 			}
 			if c.Version != version {
-				return nil, errors.New("calendar changed while paging; refresh the agenda")
+				return nil, ErrCalendarPageChanged
 			}
 			resumed = true
 			offset = c.Index
@@ -151,7 +160,7 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 			return nil, err
 		}
 		if offset > len(spans) {
-			return nil, errors.New("invalid occurrence cursor offset")
+			return nil, fmt.Errorf("invalid occurrence cursor offset: %w", ErrCalendarOccurrenceCursor)
 		}
 		for i := offset; i < len(spans); i++ {
 			if len(out) == calendarOccurrencePageSize {
@@ -173,7 +182,7 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 		}
 	}
 	if !resumed {
-		return nil, errors.New("calendar changed while paging; refresh the agenda")
+		return nil, ErrCalendarPageChanged
 	}
 	if next != "" {
 		return reply(calendarPageCursor{Window: window, Inner: next}.encode())

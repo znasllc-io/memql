@@ -20,7 +20,7 @@ import (
 
 // TestAuthoringDemotePropagation_CrossNode: two SEPARATE engines bridged by
 // forwarding the authoring.demote.* broadcast from engine A's bus to engine B's
-// bus. Both start with mcpSessSpec promoted in their shared registries; a durable
+// bus. Both start with utcpSessSpec promoted in their shared registries; a durable
 // demote on engine A must make the construct uncallable on engine B WITHOUT a
 // restart, purely via the broadcast.
 func TestAuthoringDemotePropagation_CrossNode(t *testing.T) {
@@ -46,7 +46,7 @@ func TestAuthoringDemotePropagation_CrossNode(t *testing.T) {
 	engB := &MemQLEngine{specs: newSpecRegistry(), shapes: coreShapesForTest(t)}
 	engB.SetEventBus(busB)
 	_ = seedPromotedSpec(t, engB, "owner-1")
-	if _, ok := engB.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := engB.specs.Lookup("utcpSessSpec"); !ok {
 		t.Fatal("engine B should have the promoted spec before the demote")
 	}
 
@@ -55,7 +55,7 @@ func TestAuthoringDemotePropagation_CrossNode(t *testing.T) {
 	// B subscribes to the authoring-demote broadcast; on receipt it loads the
 	// bundle's (now retired) rows from the shared DB and unregisters each.
 	bStore := &crossNodeRehydrateStore{row: AuthoringConstructRow{
-		OwnerUserId: "owner-1", Kind: "spec", Name: "mcpSessSpec", Source: sessionSpecSrc, Status: string(BundleRetired),
+		OwnerUserId: "owner-1", Kind: "spec", Name: "utcpSessSpec", Source: sessionSpecSrc, Status: string(BundleRetired),
 	}}
 	engB.startAuthoringDemoteSubscriberWithStore(ctx, bStore)
 
@@ -69,13 +69,13 @@ func TestAuthoringDemotePropagation_CrossNode(t *testing.T) {
 	}
 
 	// Engine A: uncallable immediately (local removal).
-	if _, ok := engA.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := engA.specs.Lookup("utcpSessSpec"); ok {
 		t.Fatal("demoted spec still callable on engine A (local removal failed)")
 	}
 
 	// Engine B: uncallable within seconds via the broadcast -- NO restart.
 	if !eventually(2*time.Second, func() bool {
-		_, ok := engB.specs.Lookup("mcpSessSpec")
+		_, ok := engB.specs.Lookup("utcpSessSpec")
 		return !ok
 	}) {
 		t.Fatal("CROSS-NODE FAILURE: demoted spec never became uncallable on engine B " +

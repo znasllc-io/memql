@@ -386,3 +386,84 @@ func TestDiditExposesOnlyUnderageConclusionForFinalDocumentFailure(t *testing.T)
 		})
 	}
 }
+
+func TestStripeProductionChecksEveryReceiptEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		live, ok     bool
+	}{
+		{"production", "cs_live_", true, true}, {"sandbox response", "cs_test_", false, false}, {"inconsistent session", "cs_test_", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"id":"%sfixture","livemode":%t,"currency":"usd"}`, tc.prefix, tc.live)
+			})
+			stripe, err := NewStripe(StripeConfig{Mode: "live", SecretKey: "rk_live_fixture", WebhookSecret: "whsec_fixture", Client: client})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = stripe.ReadCheckout(context.Background(), "cs_live_fixture")
+			if (err == nil) != tc.ok {
+				t.Fatalf("unexpected receipt disposition: %v", err)
+			}
+		})
+	}
+}
+
+func TestLiveDiditUsesPinnedWorkflowAndAuthoritativeDecisions(t *testing.T) {
+	environment := "live"
+	calls := 0
+	client := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		decision := approvedDidit()
+		decision["environment"] = environment
+		if r.Method == "POST" {
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := payload["sandbox_scenario"]; ok || payload["vendor_data"] != "account_1" {
+				t.Fatal("live creation sent an invalid provider request")
+			}
+			decision["status"] = "Not Started"
+			decision["url"] = "https://verify.didit.me/session/fixture"
+		}
+		respond(w, decision)
+	})
+	d, err := NewDidit(DiditConfig{Mode: Live, APIKey: "fixture", WebhookSecret: "fixture", WorkflowID: "workflow_1", WorkflowVersion: 3, Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := VerificationRequest{OperationID: "verify_1", AccountID: "account_1", CallbackURL: "https://example.com/verified"}
+	v, err := d.CreateVerification(context.Background(), request)
+	if err != nil || v.Adult18 {
+		t.Fatalf("creation verified an adult or failed: %v", err)
+	}
+	request.Scenario = "approve"
+	if _, err := d.CreateVerification(context.Background(), request); !errors.Is(err, ErrWrongEnvironment) || calls != 1 {
+		t.Fatal("live mode accepted a simulation")
+	}
+	v, err = d.ReadVerification(context.Background(), "session_1")
+	if err != nil || !v.Adult18 {
+		t.Fatalf("live decision: %v", err)
+	}
+	environment = "sandbox"
+	if _, err := d.ReadVerification(context.Background(), "session_1"); !errors.Is(err, ErrWrongEnvironment) {
+		t.Fatal("accepted a sandbox decision")
+	}
+}
+
+func TestLiveDiditIgnoresConsoleTestEvents(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	body := []byte(`{"webhook_type":"status.updated","session_id":"session_1","status":"Approved","vendor_data":"account_1","environment":"live","event_id":"evt_1","created_at":1800000000,"timestamp":1800000000}`)
+	h := http.Header{}
+	h.Set("X-Timestamp", "1800000000")
+	h.Set("X-Signature-Previous", sign(body, "fixture"))
+	if _, err := verifyDiditWebhook(body, h, "fixture", now, Live); err != nil {
+		t.Fatal(err)
+	}
+	h.Set("X-Didit-Test-Webhook", "true")
+	if _, err := verifyDiditWebhook(body, h, "fixture", now, Live); !errors.Is(err, ErrWrongEnvironment) {
+		t.Fatal("accepted a test webhook as live")
+	}
+}

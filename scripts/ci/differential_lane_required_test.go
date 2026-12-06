@@ -11,7 +11,7 @@ import (
 )
 
 func TestDifferentialLaneRunsInRequiredMode(t *testing.T) {
-	step := nativeRequiredStep(t, "mcp-conformance")
+	step := nativeRequiredStep(t, "utcp-conformance")
 	for _, command := range []string{
 		"export MEMQL_DIFFERENTIAL_REQUIRED=1",
 		"go test -count=1 -timeout=600s -v ./test/conformance/...",
@@ -23,7 +23,7 @@ func TestDifferentialLaneRunsInRequiredMode(t *testing.T) {
 }
 
 func TestConformanceJobRequiresReachableDatabase(t *testing.T) {
-	step := nativeRequiredStep(t, "mcp-conformance")
+	step := nativeRequiredStep(t, "utcp-conformance")
 	if !slices.Contains(step.Services, "postgres") || !strings.Contains(step.Run, "export MEMQL_REQUIRE_DB=1\n") {
 		t.Fatal("conformance can silently skip its database-backed differential")
 	}

@@ -689,7 +689,8 @@ func TestRunAskFallsBackWhenRoutingIsUnavailable(t *testing.T) {
 	require.Equal(t, &AskRouting{Skipped: "unavailable"}, turn.Routed)
 	skipped := fallbacks(turn)
 	require.Len(t, skipped, 1)
-	require.Contains(t, skipped[0].Error, "no model is available")
+	require.Equal(t, "Routing was skipped. The message continued as a new request.", skipped[0].Error)
+	require.Regexp(t, "^ERR-[0-9a-f]{6}$", skipped[0].ErrorID)
 	require.Empty(t, f.guidance(goal, run))
 }
 
@@ -730,7 +731,8 @@ func TestRunAskTakesTheMessageToIntakeWhenRoutingTimesOut(t *testing.T) {
 	require.Equal(t, &AskRouting{Skipped: "unavailable"}, turn.Routed)
 	skipped := fallbacks(turn)
 	require.Len(t, skipped, 1)
-	require.Contains(t, skipped[0].Error, "no routing decision within 1s")
+	require.Equal(t, "Routing was skipped. The message continued as a new request.", skipped[0].Error)
+	require.Regexp(t, "^ERR-[0-9a-f]{6}$", skipped[0].ErrorID)
 	require.Empty(t, f.guidance(goal, run), "nothing was delivered")
 }
 
@@ -958,7 +960,7 @@ func TestActiveAskGoalsShowsWhatASplitAsked(t *testing.T) {
 		Routed: &AskRouting{Statement: "What time is it in Phoenix right now?"}})
 	require.Len(t, goals, 1)
 	require.Equal(t, "What time is it in Phoenix right now?", goals[0].Request)
-	require.Equal(t, "What time is it in Phoenix right now?", goals[0].Title)
+	require.Equal(t, "What time is it in Phoenix right now", goals[0].Title)
 }
 
 // A turn's observer saves its own copy of the turn while its work runs, and

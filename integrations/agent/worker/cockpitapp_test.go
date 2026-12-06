@@ -11,6 +11,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/planner"
 	workerservice "github.com/znasllc-io/memql/component/worker"
+	"github.com/znasllc-io/memql/core/airoute"
 )
 
 // TestCockpitAppRefusesAnUnattributedTask: worker registrations are
@@ -219,9 +220,10 @@ func TestAppVendorIsNamed(t *testing.T) {
 	for app, want := range map[string]string{
 		workerservice.AppIdClaudeCode: "anthropic",
 		workerservice.AppIdCodex:      "openai",
+		workerservice.AppIdKimiCode:   "moonshot",
 		"something-else":              "unknown",
 	} {
-		if got := appVendor(app); got != want {
+		if got := airoute.AppVendor(app); got != want {
 			t.Errorf("appVendor(%q) = %q, want %q", app, got, want)
 		}
 	}

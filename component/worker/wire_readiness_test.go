@@ -301,7 +301,7 @@ func TestRegisterCarriesAppDescriptors(t *testing.T) {
 		},
 		AppDescriptors: []*memqlv1.AppDescriptor{
 			{Id: AppIdClaudeCode, Harness: HarnessClaudeHeadless, StructuredResult: true, FollowUps: true},
-			{Id: AppIdCodex, Harness: HarnessCodexMCP, StructuredResult: false, FollowUps: true},
+			{Id: AppIdCodex, Harness: HarnessCodexAppServer, StructuredResult: false, FollowUps: true},
 		},
 	}, &memqlv1.Register{})
 
@@ -316,8 +316,8 @@ func TestRegisterCarriesAppDescriptors(t *testing.T) {
 	if !byId[AppIdClaudeCode].StructuredResult {
 		t.Error("claude-code descriptor lost structuredResult")
 	}
-	if byId[AppIdCodex].Harness != HarnessCodexMCP {
-		t.Errorf("codex harness: want %s, got %s", HarnessCodexMCP, byId[AppIdCodex].Harness)
+	if byId[AppIdCodex].Harness != HarnessCodexAppServer {
+		t.Errorf("codex harness: want %s, got %s", HarnessCodexAppServer, byId[AppIdCodex].Harness)
 	}
 }
 
@@ -327,7 +327,7 @@ func TestRegisterCarriesAppDescriptors(t *testing.T) {
 func TestInferenceOnlySurvivesTheRegistrationRow(t *testing.T) {
 	descs := AppDescriptorsFromProto([]*memqlv1.AppDescriptor{
 		{Id: AppIdClaudeCode, Harness: HarnessClaudeHeadless, StructuredResult: true, InferenceOnly: true},
-		{Id: AppIdCodex, Harness: HarnessCodexMCP},
+		{Id: AppIdCodex, Harness: HarnessCodexAppServer},
 	})
 	if len(descs) != 2 || !descs[0].InferenceOnly || descs[1].InferenceOnly {
 		t.Fatalf("from the wire: %+v", descs)

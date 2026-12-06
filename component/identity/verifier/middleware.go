@@ -82,7 +82,7 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 			}
 			// After the signature, before the claims are attached: a
 			// credential that no longer stands must not reach a handler as an
-			// identity. The bff's HTTP routes and the MCP endpoint both get
+			// identity. The bff's HTTP routes and the UTCP endpoint both get
 			// this, because both are built from this function and both ask
 			// the verifier they were given.
 			//
@@ -363,7 +363,7 @@ func respondUnauthorized(w http.ResponseWriter, r *http.Request, handler func(ht
 // failed the standing check.
 //
 // A REFUSAL is a 401, through the installer's own unauthorized handler when
-// it has one: the MCP endpoint's adds the WWW-Authenticate hint its clients
+// it has one: the UTCP endpoint's adds the WWW-Authenticate hint its clients
 // re-authorize from, and a revoked session is exactly when they should.
 // Otherwise the body is the refusal's own sentence ("session revoked"), which
 // is what the revocation middleware this replaces answered.

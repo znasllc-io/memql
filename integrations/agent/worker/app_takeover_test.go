@@ -110,9 +110,9 @@ func stepHandover() memqlengine.AppSessionHandover {
 }
 
 // The journal is what establishes what happened, read as the session's owner, on
-// whichever replica holds the session: the MCP node writes its half elsewhere.
+// whichever replica holds the session: the UTCP node writes its half elsewhere.
 func TestDelegateCompletesAStopWithItsJournal(t *testing.T) {
-	eng := &journalEngine{rows: []any{journalRow("exec", "toolu_1", 1), journalRow("mcp", "mcp-createThing-2", 2), journalRow("fs_write", "toolu_2", 3)}}
+	eng := &journalEngine{rows: []any{journalRow("exec", "toolu_1", 1), journalRow("utcp", "utcp-createThing-2", 2), journalRow("fs_write", "toolu_2", 3)}}
 	d := newAppSessionDelegateFor(stoppedExecutor(), discardingJournal(), eng, nil)
 	_, err := d.RunStep(context.Background(), stepHandover())
 	var stop *memqlengine.AppStoppedMidWork
@@ -136,7 +136,7 @@ func TestDelegateTakesBackAStopWithoutACompleteRecord(t *testing.T) {
 		want    string
 	}{
 		"a write the recording swallowed": {
-			discardingJournal(), &journalEngine{rows: []any{journalRow("exec", "toolu_1", 1), journalRow("mcp", "mcp-createThing-2", 2)}},
+			discardingJournal(), &journalEngine{rows: []any{journalRow("exec", "toolu_1", 1), journalRow("utcp", "utcp-createThing-2", 2)}},
 			"fewer actions",
 		},
 		"a journal that cannot be read": {

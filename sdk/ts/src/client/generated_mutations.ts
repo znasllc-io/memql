@@ -1601,6 +1601,7 @@ export interface CreateCalendarEventArgs {
   location?: string;
   notes?: string;
   recurrence?: string;
+  workId?: string;
 }
 
 export function buildCreateCalendarEvent(args: CreateCalendarEventArgs): string {
@@ -1613,6 +1614,7 @@ export function buildCreateCalendarEvent(args: CreateCalendarEventArgs): string 
   if (args.location !== undefined) parts.push("location: " + renderMemQLValue(args.location));
   if (args.notes !== undefined) parts.push("notes: " + renderMemQLValue(args.notes));
   if (args.recurrence !== undefined) parts.push("recurrence: " + renderMemQLValue(args.recurrence));
+  if (args.workId !== undefined) parts.push("workId: " + renderMemQLValue(args.workId));
   return "mutation createCalendarEvent(" + parts.join(", ") + ")";
 }
 
@@ -3860,7 +3862,9 @@ QueryClient.prototype.disablePackageDeployables = function (this: QueryClient, a
   return this.executeNamed("disablePackageDeployables", buildDisablePackageDeployables(args), opts);
 };
 
-/** Removing a personal selection changes no provider grant or deployed site. */
+/** # Disconnect an external connection
+Remove this saved connection while keeping provider access and deployed sites active.
+Direct action: Disconnect */
 // Bound concept: v1:platform:externalConnection (machine-readable: BoundConcepts["disconnectExternalConnection"] in generated_concepts.ts).
 export interface DisconnectExternalConnectionArgs {
   connectionId: string;
@@ -4395,11 +4399,8 @@ QueryClient.prototype.moveLibraryFolder = function (this: QueryClient, args: Mov
   return this.executeNamed("moveLibraryFolder", buildMoveLibraryFolder(args), opts);
 };
 
-/** Promote the candidate: the version being exercised becomes the version that serves.
-THE ROW FLIP `bundleRef` ALREADY WAS. `bundleRef := candidateRef`, `candidateRef := ""`, one write -- which is why rollback needs nothing new: updateSiteBundle pointed back at the previous version is still one row write, and the version this promotion replaced is still sitting under its own prefix in object storage.
-THE CALLER NAMES THE VERSION IT IS PROMOTING, and that argument is the whole safety of this mutation. A mutation body cannot read the row's own stored field, so the candidate has to arrive as an argument; and an argument nobody checked would let a candidate republished between the reading and the click be promoted by surprise. So a Go guard refuses a `candidateRef` that is not the one STORED (component/memql/platform_site_candidate_guard.go) -- the same rule the work spine's approvals use, where an approval is a decision about one specific artifact and the hash is what stops it carrying to a modified one.
-REFUSED WHILE THE SERVING BINDING NAMES A DEVELOPMENT STORE (issue memql#5546). Promoting is how a version reaches shoppers, and a deployable whose `binding` points at a development store has no shoppers to reach -- it would serve a catalog nobody can buy from and take orders into a store that is not the merchant's. The guard is Go because whether a store is a development store is a field on ANOTHER row (platform_site_golive_guard.go), and the refusal names the store and the act that clears it, so the OS can make the act ABSENT rather than draw it and have it fail.
-AUTHORIZATION is @requiresCapability("execute", "app:deployables/publish") -- promotion sits with go live, pause and roll back rather than with preview, because it is the act that changes what the public is served. */
+/** Publish the reviewed sandbox bundle to production. The caller names its exact candidateRef. Promotion checks that the site still holds that candidate and atomically makes it the serving bundle. The previous bundle remains available for rollback. Each destination keeps its own store connection.
+A storefront may use a readable development store for both destinations while a client reviews the site. Changing the production store later affects only that destination. A connected store must be readable by the caller. */
 // Bound concept: v1:platform:site (machine-readable: BoundConcepts["promoteSiteCandidate"] in generated_concepts.ts).
 export interface PromoteSiteCandidateArgs {
   siteId: string;
@@ -5278,7 +5279,7 @@ QueryClient.prototype.refreshWorkerRegistration = function (this: QueryClient, a
   return this.executeNamed("refreshWorkerRegistration", buildRefreshWorkerRegistration(args), opts);
 };
 
-/** Register a v1:actions:surface (workbench / computer-use:<machineId> / mcp:<server>) with its served capabilities + availability + failover priority. ownerUserId stamped from actor.userId (owned tier). #1737. */
+/** Register a v1:actions:surface (workbench / computer-use:<machineId> / utcp:<server>) with its served capabilities + availability + failover priority. ownerUserId stamped from actor.userId (owned tier). #1737. */
 // Bound concept: v1:actions:surface (machine-readable: BoundConcepts["registerSurface"] in generated_concepts.ts).
 export interface RegisterSurfaceArgs {
   surfaceId?: string;
@@ -8454,10 +8455,7 @@ QueryClient.prototype.updateSiteCalls = function (this: QueryClient, args: Updat
   return this.executeNamed("updateSiteCalls", buildUpdateSiteCalls(args), opts);
 };
 
-/** Point a storefront's CANDIDATE at the development store it is exercised against, or clear it (epic memql#5531, design D8).
-The preview binding's twin is `binding`, and the two are separate fields for the reason the whole epic exists: `binding` is the store shoppers reach, and a version being exercised must never be able to reach it. Written whole as {storeId} rather than merged, for updateSiteStoreBinding's reason -- a read-merge would let a retired shape survive beside the reference. An empty storeId writes an empty object, the unbound state, so detaching a development store stays expressible.
-THE STORE MUST BE A DEVELOPMENT STORE. v1:shopify:store.isDevelopment is a fact about somebody else's system, recorded on the store row when it is attached, and a preview binding naming a store without it is REFUSED -- that is the second direction of the go-live guard, and the reason it matters is that the failure it prevents is silent: a preview against the live store looks exactly like a preview, right up to the test payment landing in the merchant's real orders.
-AUTHORIZATION is `app:deployables/store` (owner and developer), the same gate updateSiteStoreBinding carries and for the same reason -- this names a v1:shopify:store row, which reads at developer and above, and the Go guard beside it refuses a store the CALLER CANNOT READ whatever capability they hold. `preview` is deliberately not enough: preparing a version is one thing, choosing which of the cluster's stores it talks to is another. The reach is the serving binding's: any storefront the caller can write, client storefronts included. */
+/** Connect a readable Shopify store to the storefront's sandbox. An empty storeId disconnects it. The separate production binding can point to the same store during review or to the merchant's store at launch. */
 // Bound concept: v1:platform:site (machine-readable: BoundConcepts["updateSitePreviewBinding"] in generated_concepts.ts).
 export interface UpdateSitePreviewBindingArgs {
   siteId: string;
@@ -8507,6 +8505,30 @@ declare module "./query.js" {
 
 QueryClient.prototype.updateSiteResolutionTail = function (this: QueryClient, args: UpdateSiteResolutionTailArgs = {} as UpdateSiteResolutionTailArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("updateSiteResolutionTail", buildUpdateSiteResolutionTail(args), opts);
+};
+
+/** Replace public runtime values on the private sandbox destination. */
+// Bound concept: v1:platform:site (machine-readable: BoundConcepts["updateSiteSandboxSettings"] in generated_concepts.ts).
+export interface UpdateSiteSandboxSettingsArgs {
+  siteId: string;
+  settings: Record<string, unknown>;
+}
+
+export function buildUpdateSiteSandboxSettings(args: UpdateSiteSandboxSettingsArgs): string {
+  const parts: string[] = [];
+  parts.push("siteId: " + renderMemQLValue(args.siteId));
+  parts.push("settings: " + renderMemQLValue(args.settings));
+  return "mutation updateSiteSandboxSettings(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    updateSiteSandboxSettings(args: UpdateSiteSandboxSettingsArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.updateSiteSandboxSettings = function (this: QueryClient, args: UpdateSiteSandboxSettingsArgs = {} as UpdateSiteSandboxSettingsArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("updateSiteSandboxSettings", buildUpdateSiteSandboxSettings(args), opts);
 };
 
 /** Replace a deployable's runtime settings (epic memql#4906, decision P7): the key-values the edge merges into the site's runtime-config document under `settings`, read by the bundle at load.

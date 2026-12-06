@@ -24,7 +24,7 @@ func TestOnlyDurableQuestionToolsCanSuspendWork(t *testing.T) {
 		t.Fatal("receipt without an approval cannot suspend")
 	}
 	// Actual engine function-tool shape after the model adapter removes the
-	// outer MCP text block. The receipt is inside a data row's node payload.
+	// outer UTCP text block. The receipt is inside a data row's node payload.
 	wrapped := `{"data":[{"feedback":{"id":"feedback","payload":{"status":"awaiting_user","approvalId":"q1"}}}]}`
 	var wait *work.HumanWait
 	if !errors.As(feedbackWait("requestUserFeedback", wrapped), &wait) || wait.ApprovalID != "q1" {

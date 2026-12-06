@@ -1,6 +1,6 @@
 package memql_test
 
-// dsl_construct_source_test.go -- regression coverage for memql#1663: the MCP
+// dsl_construct_source_test.go -- regression coverage for memql#1663: the UTCP
 // run_automation dry-run path could not resolve an automation's source because
 // DSLConstructSource scanned ExtractFunctionSlices (which deliberately skips
 // automations) with the kind hardcoded to "automation". The lookup now keys on

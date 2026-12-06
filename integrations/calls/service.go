@@ -169,6 +169,7 @@ type Service struct {
 	media            func(MediaServer, MediaCredential) (MediaBackend, error)
 	logger           *slog.Logger
 	invitationSender func() email.Sender
+	captureCamera    func(context.Context, roomRow, resourceLease, bool) ([]byte, error)
 }
 
 // ---------------------------------------------------------------------------
@@ -294,6 +295,12 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 	if err != nil {
 		return callrules.StartResult{}, err
 	}
+	// A START THAT NAMES A SAVED PRIVATE ROOM OPENS A VISIT OF IT, by its own path
+	// (private_visit.go startPrivate): who may open is asked before anything else, the
+	// configuration is the saved room's, and no link is made.
+	if body.PrivateRoomID != "" {
+		return s.startPrivate(ctx, sess, body, h, name, confirm)
+	}
 	policy, err := s.store.PolicyFor(ctx, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID)
 	if err != nil {
 		return callrules.StartResult{}, err
@@ -376,7 +383,16 @@ func (s *Service) startGated(ctx context.Context, h keyHolder, policy callrules.
 		}
 	}
 	if o.quoteID != "" {
-		if _, err := s.readCallQuote(h, o.quoteID, false); err != nil {
+		// The quote, again, under the gates: one that expired while the media room was
+		// being placed starts nothing. A private visit's quote is read by its own reader,
+		// since the general one refuses it (usage_quote.go readCallQuote).
+		var err error
+		if o.privateRoomID != "" {
+			_, err = s.readPrivateQuote(h, o.quoteID)
+		} else {
+			_, err = s.readCallQuote(h, o.quoteID, false)
+		}
+		if err != nil {
 			return callrules.JoinResult{}, seatRow{}, err
 		}
 	}
@@ -457,7 +473,7 @@ func (s *Service) openRefusal(ctx context.Context, site callrules.SiteRef, keyID
 			return callrules.JoinResult{}, err
 		}
 	}
-	if c := s.commerceConfig(); c.enabled() {
+	if c := s.commerceConfig(site.SiteID); c.enabled() {
 		if err := c.admission(s.now()); err != nil {
 			return callrules.JoinResult{}, err
 		}
@@ -596,6 +612,9 @@ type roomOpening struct {
 	guestDigest, hostDigest     string               // the room's links
 	scheduledCallID             string               // the booking a booked call's room is opened for
 	title                       string
+	// privateRoomID is the saved private room a visit is opened from, or "": an opening
+	// that names one is asked the private seat rule before anything else (openRoom).
+	privateRoomID string
 }
 
 // openRoom decides a new call's first seat and writes the call. The caller holds the new
@@ -617,6 +636,16 @@ type roomOpening struct {
 // It answers the opener's admission without a pass (minted once the gates are released), a
 // wait or a place in the queue, the session the opener now holds, and their seat.
 func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server MediaServer, policy callrules.Policy, held *sessionRow, ask joinAsk, o roomOpening, out callrules.Session, beforeRoom func(context.Context, time.Time) error, now time.Time) (callrules.JoinResult, callrules.Session, seatRow, error) {
+	// A PRIVATE ROOM'S VISIT IS OPENED ONLY BY THE ROOM'S OWN SIGNED-IN CALLKEY
+	// (private_visit.go privateOpeningAllowed, over callrules.DecidePrivateSeat): asked
+	// first, from rows read fresh under the gates the caller holds, so a refused opening
+	// is told nothing else about the call it could not open and writes nothing at all.
+	// Every other opening names no private room and is not asked.
+	if o.privateRoomID != "" {
+		if err := s.privateOpeningAllowed(ctx, site, held, o, now); err != nil {
+			return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
+		}
+	}
 	if err := s.commerceOpeningAllowed(ctx, site, o.keyID, o.configuration); err != nil {
 		return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
 	}
@@ -728,7 +757,8 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		ID:          o.roomID, SiteID: site.SiteID, Deployable: site.Deployable, KeyID: o.keyID,
 		MediaServerID: server.ID, MediaRoom: mediaRoom, HostSeatID: hostSeat, OriginalHostKind: originalHostKind,
 		GuestDigest: o.guestDigest, HostDigest: o.hostDigest, ScheduledCallID: o.scheduledCallID, Locked: o.locked,
-		OpenedAt: now, Window: window, Title: callTitle(o.title, now),
+		PrivateRoomID: o.privateRoomID,
+		OpenedAt:      now, Window: window, Title: callTitle(o.title, now),
 	}, now); err != nil {
 		return callrules.JoinResult{}, out, seatRow{}, err
 	}
@@ -741,7 +771,7 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		// recorded under the same marked borrow the room was created under (store.go
 		// ownerContext), so a site whose owner its client account never placed still files
 		// its first transcript state.
-		opened := roomRow{ID: o.roomID, SiteID: site.SiteID, OwnerUserID: owner, AccountID: siteAccount, OpenedAt: persistedCallTime(now), roomFunding: funding}
+		opened := roomRow{ID: o.roomID, SiteID: site.SiteID, OwnerUserID: owner, AccountID: siteAccount, OpenedAt: persistedCallTime(now), roomFunding: funding, PrivateRoomID: o.privateRoomID}
 		if err := s.recordTranscriptReader(ctx, opened, seat, now); err != nil {
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
@@ -806,6 +836,14 @@ func (s *Service) Join(ctx context.Context, site callrules.SiteRef, sess *callru
 	name, confirm, err := checkJoiner(body.Name, body.Confirm)
 	if err != nil {
 		return callrules.JoinResult{}, none, err
+	}
+	if body.RoomCode != "" {
+		return s.joinPrivateCode(ctx, site, sess, body, name, confirm)
+	}
+	// A JOIN THAT NAMES A SAVED PRIVATE ROOM is its owner's other device, and names no
+	// link and no history entry (private_visit.go joinPrivate).
+	if body.PrivateRoomID != "" {
+		return s.joinPrivate(ctx, site, sess, body, name, confirm)
 	}
 	guestLink, hostLink := strings.TrimSpace(body.Token), strings.TrimSpace(body.HostToken)
 	if body.HistoryID != "" && (!historyIDValid(body.HistoryID) || guestLink != "" || hostLink != "") {
@@ -893,6 +931,18 @@ func (s *Service) Join(ctx context.Context, site callrules.SiteRef, sess *callru
 	}
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
+	}
+	if room.private() && ask.historyID != "" {
+		// A PRIVATE VISIT IS REJOINED FROM HISTORY AS ANY OTHER JOIN OF ITS OWNER, and nothing
+		// is recovered from the entry: the entry only named the call. History recovery
+		// re-binds the newest seat of the asker's Callkey to the asking session, and in a
+		// private call a camera's seat is the Callkey's too, so recovery could hand a
+		// person the camera's seat. The join below takes the session's own seat when it
+		// holds one, or a new owner seat under the rule (joinGated), which is what "only
+		// the owning Callkey's entry rejoins" means. Another Callkey has no entry for the
+		// call to ask with, and the rule is what would refuse it if it somehow held one:
+		// that one place decides, and nothing here decides beside it.
+		ask.historyID, ask.historyKeyID, ask.asHost = "", "", true
 	}
 	return s.joinRoom(ctx, site, *room, sess, held, ask)
 }
@@ -1011,6 +1061,9 @@ type joinAsk struct {
 	// Recovery carries only an account-scoped lookup. Recheck it after acquiring
 	// the admission gates; a projection's remembered role is never authority.
 	historyID, historyKeyID string
+	roomCode                string
+	codeGeneration          int
+	stillsOnly              bool
 }
 
 // errLinkOpensNoRoom is a link that finds no room on the deployable: no call of this
@@ -1100,6 +1153,18 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	}
 	if !current.open() {
 		return refuseJoin("call_ended"), held.stateOf(ask.token, site), seatRow{}, fmt.Errorf("%w: the call has ended", callrules.ErrEnded)
+	}
+	// A SEAT IN A PRIVATE CALL IS GIVEN ONLY TO ITS ROOM'S OWN SIGNED-IN CALLKEY
+	// (private_visit.go privateJoinAllowed, over callrules.DecidePrivateSeat). Asked here,
+	// before the attempt is counted and before any other refusal can say something about
+	// the call, so anybody else is answered the one 404 and has written nothing: no join
+	// count, no session, no guest Callkey, no seat. Whoever passes is the owner, and every
+	// seat of the owner's hosts the call, so no other seat ever does.
+	if current.private() {
+		if err := s.privateJoinAllowed(fresh, site, *current, held, ask, now); err != nil {
+			return refuseJoin(callrules.ReasonOf(err)), held.stateOf(ask.token, site), seatRow{}, err
+		}
+		ask.asHost = ask.roomCode == "" && ctx.Value(agentCallContext{}) == nil
 	}
 	if _, err := s.departureDeadline(fresh, *current, now); err != nil {
 		return refuseJoin(callrules.ReasonOf(err)), held.stateOf(ask.token, site), seatRow{}, err
@@ -1252,7 +1317,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	host := ask.asHost || (reentry && seat.Host)
 	// A seat a host admitted passes the lock on its way back in as a host does
 	// (seatRow.passesLock); it is not a host for anything else.
-	passes := host || (reentry && seat.passesLock())
+	passes := host || ask.roomCode != "" || current.private() && ctx.Value(agentCallContext{}) != nil || (reentry && seat.passesLock())
 	arrives := arrival(now, live, behindLocks)
 	entry := callrules.QueueEntry{ID: id.NewShortId(), Class: load.classFor(*current), EnqueuedAt: arrives, LastPollAt: arrives}
 	position := placeInLine(live, entry)
@@ -1264,6 +1329,10 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	taken := seatRow{
 		ID: id.NewShortId(), RoomID: current.ID, Kind: delegatedSeatKind(ctx),
 		DisplayName: ask.name, Status: seatWaiting, Host: host, KeyID: held.keyHeld(), CredentialID: held.credentialHeld(),
+		PrivateCodeGeneration: ask.codeGeneration, StillsOnly: ask.stillsOnly,
+	}
+	if taken.StillsOnly {
+		taken.ToolCallAt = now
 	}
 	if reentry {
 		taken.ID, taken.KeyID, taken.LetInAt = seat.ID, seat.KeyID, seat.LetInAt
@@ -1288,7 +1357,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	}
 	taken.KeyID = out.KeyID
 	if reentry {
-		fields := map[string]any{"status": taken.Status, "host": taken.Host, "identity": taken.Identity, "lastSeenAt": "", "absentSince": ""}
+		fields := map[string]any{"status": taken.Status, "host": taken.Host, "identity": taken.Identity, "lastSeenAt": "", "absentSince": "", "privateCodeGeneration": taken.PrivateCodeGeneration, "stillsOnly": taken.StillsOnly, "toolCallAt": taken.ToolCallAt}
 		if !joinedAt.IsZero() {
 			fields["joinedAt"] = joinedAt
 		}
@@ -1303,7 +1372,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 	} else if err := s.store.createSeat(fresh, owner, siteAccount, newSeat{
 		ID: taken.ID, SiteID: site.SiteID, RoomID: current.ID, Identity: taken.Identity, Kind: taken.Kind,
 		DisplayName: taken.DisplayName, Status: taken.Status, Host: taken.Host, Confirm: ask.confirm, JoinedAt: joinedAt,
-		KeyID: taken.KeyID, CredentialID: taken.CredentialID,
+		KeyID: taken.KeyID, CredentialID: taken.CredentialID, PrivateCodeGeneration: taken.PrivateCodeGeneration, StillsOnly: taken.StillsOnly, ToolCallAt: taken.ToolCallAt,
 	}, now); err != nil {
 		return callrules.JoinResult{}, out, seatRow{}, err
 	}
@@ -1920,6 +1989,33 @@ func (s *Service) leaveGatedOptions(ctx context.Context, owner, siteAccount stri
 	if err != nil {
 		return seat, false, err
 	}
+	// A PRIVATE CALL IS OPEN ONLY WHILE ITS OWNER IS IN IT (private_visit.go's file note):
+	// when the seat that just left was the last owner seat, the call ends here, at once,
+	// owner_left. No countdown is stamped, nobody takes it over, and a camera's seat
+	// still in it does not keep it open, which the empty rule below would let it do. The
+	// rows are written under these gates and the media room is deleted after them
+	// (finishLeave), as an empty call's is: the person hanging up is not made to wait for
+	// a media server, and a source lease the deletion misses is revoked by the next
+	// resource pass, which stops every lease of an ended call.
+	if current.private() {
+		if v.privateOwnerPresent(now) {
+			return seat, false, nil
+		}
+		continues, err := s.privateWatchContinues(fresh, *current, now)
+		if err != nil {
+			return seat, false, err
+		}
+		if continues {
+			if err := s.revokePrivateCodeGuests(fresh, *current, now); err != nil {
+				return seat, false, err
+			}
+			return seat, false, nil
+		}
+		if err := s.endRows(fresh, v, callrules.EndReasonOwnerLeft, now); err != nil {
+			return seat, false, err
+		}
+		return seat, true, nil
+	}
 	ends, err := s.endsEmpty(fresh, v, now)
 	if err != nil {
 		return seat, false, err
@@ -2116,7 +2212,23 @@ func (s *Service) credential(ctx context.Context, server MediaServer) (MediaCred
 // admitted is an admission's reply: the server's public address, a pass for the seat's
 // identity in the call's media room, and the pass's lifetime.
 func admitted(server MediaServer, credential MediaCredential, mediaRoom string, seat seatRow, policy callrules.Policy, relay bool, proof string) (callrules.JoinResult, error) {
-	pass, err := mintPass(credential.Key, credential.Secret, callrules.SeatKind(seat.Kind), mediaRoom, seat.Identity, seat.DisplayName, map[string]string{mediaAdmissionAttribute: proof}, policy.PassTTL, !relay)
+	var pass string
+	var err error
+	if seat.StillsOnly {
+		return callrules.JoinResult{Outcome: callrules.OutcomeAdmit, Identity: seat.Identity, Host: seat.Host, ExpiresIn: policy.PassTTL}, nil
+	}
+	if seat.PrivateCodeGeneration > 0 {
+		grant, grantErr := callrules.GrantFor(callrules.SeatKind(seat.Kind))
+		if grantErr != nil {
+			return callrules.JoinResult{}, grantErr
+		}
+		grant.Sources = []string{"microphone"}
+		grant.CanPublish = true
+		grant.CanPublishData = grant.CanPublishData && !relay
+		pass, err = mintPassWithSpec(credential.Key, credential.Secret, callrules.SeatKind(seat.Kind), mediaRoom, seat.Identity, seat.DisplayName, map[string]string{mediaAdmissionAttribute: proof}, policy.PassTTL, grant)
+	} else {
+		pass, err = mintPass(credential.Key, credential.Secret, callrules.SeatKind(seat.Kind), mediaRoom, seat.Identity, seat.DisplayName, map[string]string{mediaAdmissionAttribute: proof}, policy.PassTTL, !relay)
+	}
 	if err != nil {
 		return callrules.JoinResult{}, err
 	}

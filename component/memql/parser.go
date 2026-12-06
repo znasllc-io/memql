@@ -32,7 +32,7 @@ func (e *MemQLEngine) Parse(query string) (*QueryPlan, error) {
 }
 
 // parseWithFunctions is Parse with the function registry made explicit, so an
-// authored-overlay call (ExecuteAuthored, MCP Tier-2 session constructs) can
+// authored-overlay call (ExecuteAuthored, UTCP Tier-2 session constructs) can
 // classify + inline session-authored functions that core does not define. The
 // public Parse delegates with e.functions + a nil specOverlay, so default
 // behaviour is unchanged.
@@ -47,7 +47,7 @@ func (e *MemQLEngine) Parse(query string) (*QueryPlan, error) {
 // resolution exactly as before (the core query-filter spec refs survive parse
 // and resolve at runtime via e.specs).
 //
-// allowInline (MCP Tier-3 #1535) relaxes the runtime-shape pre-rejection for the
+// allowInline (UTCP Tier-3 #1535) relaxes the runtime-shape pre-rejection for the
 // inline-definition (`name := expr`) + trailing `@timestamp`/`@latest` shapes,
 // gated server-side to the inline tier + owner/developer. Default false keeps the
 // sealed behaviour for every other caller.
@@ -133,7 +133,7 @@ func (e *MemQLEngine) parseWithFunctionsAmbient(query string, fns *FunctionRegis
 	// soak posture) is retired now that sub-epic #286 migrated cognition's
 	// runtime callsites.
 	//
-	// #1558: under allowInline (the gated MCP Tier-3 path) the two inline
+	// #1558: under allowInline (the gated UTCP Tier-3 path) the two inline
 	// shapes -- a trailing `@timestamp`/`@latest` asOf modifier and a
 	// leading `name := expr` inline-spec definition -- are PARSED here
 	// (rather than rejected) and surfaced on the result, so they populate

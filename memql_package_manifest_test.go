@@ -361,9 +361,9 @@ func TestEngineManifestCompilesForEveryOpening(t *testing.T) {
 	pullRequestStages := []string{manifestStageChecks, "cockpit", "delivery-artifacts", "vulnerabilities", "secrets-current", manifestStageTests, manifestStageGates, "installer-smoke", "dependency-proposal", "dependency-proposal-write"}
 	every := []string{manifestStepGoChecks, manifestStepPathRouting,
 		manifestStepGoTests, manifestStepDBTests, manifestStepFuzz, manifestStepOSChecks,
-		"sdk-ts-typecheck", "viewkit-checks", "mcp-conformance", "proving"}
+		"sdk-ts-typecheck", "viewkit-checks", "utcp-conformance", "proving"}
 	always := []string{manifestStepGoChecks, manifestStepPathRouting, manifestStepFuzz,
-		"sdk-ts-typecheck", "viewkit-checks", "mcp-conformance", "proving"}
+		"sdk-ts-typecheck", "viewkit-checks", "utcp-conformance", "proving"}
 	openings := []struct {
 		name    string
 		event   pipelines.Event
@@ -384,7 +384,7 @@ func TestEngineManifestCompilesForEveryOpening(t *testing.T) {
 		{name: "a merge group", event: pipelines.EventMergeGroup, stages: fullStages,
 			runs: every, absent: []string{manifestStepGateInputs}},
 		{name: "a release", event: pipelines.EventRelease, stages: []string{manifestStageChecks, "cockpit", "delivery-artifacts", "vulnerabilities", manifestStageTests, "inventory", "cockpit-release", "release-files", "build-tools", "images"},
-			runs: every, absent: []string{manifestStepGateInputs}},
+			runs: every, absent: []string{manifestStepGateInputs, "meli"}},
 		// A scheduled scan selects only its explicit opt-in stages; default
 		// stages such as checks and history scans are intentionally absent.
 		{name: "a daily scheduled security scan", event: pipelines.EventSchedule,
@@ -559,7 +559,7 @@ func TestEngineManifestCompilesForEveryOpening(t *testing.T) {
 			}
 			for _, name := range o.absent {
 				if steps := byName[name]; len(steps) > 0 {
-					t.Errorf("step %s is planned (%s), and this opening must leave it out: a full run tests its packages in go-tests",
+					t.Errorf("step %s is planned (%s), and this opening must leave it out",
 						name, steps[0].Key)
 				}
 			}

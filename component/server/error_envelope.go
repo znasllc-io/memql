@@ -20,10 +20,10 @@ type errorEnvelope struct {
 	ErrorId string `json:"error_id"`
 }
 
-// newErrorId returns a 6-hex-char tag prefixed `ERR-`, matching the gRPC
+// NewErrorID returns a 6-hex-char tag prefixed `ERR-`, matching the gRPC
 // generateErrorId() helper. The two surfaces share the format so operators
 // can grep one log shipper for either.
-func newErrorId() string {
+func NewErrorID() string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("ERR-%x", b)
@@ -37,7 +37,7 @@ func newErrorId() string {
 // If logger is nil the helper still works (drops the server-side log entry);
 // the client surface is unchanged.
 func WriteSafeError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, statusCode int, code, message string, err error) {
-	eid := newErrorId()
+	eid := NewErrorID()
 	if logger != nil {
 		logger.Error("http error",
 			"errorId", eid,
@@ -72,7 +72,7 @@ func PanicRecoveryMiddleware(logger *slog.Logger) func(http.Handler) http.Handle
 					if rec == http.ErrAbortHandler {
 						panic(rec)
 					}
-					eid := newErrorId()
+					eid := NewErrorID()
 					if logger != nil {
 						logger.Error("http handler panic recovered",
 							"errorId", eid,

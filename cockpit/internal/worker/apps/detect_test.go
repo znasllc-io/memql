@@ -478,25 +478,18 @@ func TestDetect_CodexHarnessComesFromThisMachine(t *testing.T) {
 		env.install(t, "codex", "0.7.0")
 
 		entry := find(t, env.detector().Detect(context.Background(), nil), IDCodex)
-		if entry.Harness != HarnessCodexMCP {
-			t.Errorf("harness = %q, want the fallback %q", entry.Harness, HarnessCodexMCP)
+		if entry.Harness != "" {
+			t.Errorf("harness = %q, want the fallback %q", entry.Harness, "")
 		}
 		if entry.StructuredResult {
-			t.Error("the mcp-server tool pair returns a transcript, not a schema'd answer")
+			t.Error("unsupported Codex cannot produce a structured result")
 		}
-		if !entry.FollowUps {
-			t.Error("codex-reply continues a thread by id")
+		if entry.FollowUps || entry.Allowed {
+			t.Error("unsupported Codex was advertised as available")
 		}
 	})
 }
 
-// TestDetect_HarnessProbeFailsTowardTheFallback. A probe that hangs, is
-// killed by its timeout, or fails for any reason the cockpit cannot read
-// reports the FALLBACK. Both directions of the error cost something, and
-// they do not cost the same: driving an app-server-capable Codex through
-// the mcp-server tools loses usage numbers, while driving an old Codex
-// through a protocol it does not have kills the session at Start, after
-// the engine has committed a turn to this machine.
 func TestDetect_HarnessProbeFailsTowardTheFallback(t *testing.T) {
 	env := newFakeEnv(t)
 	path := env.install(t, "codex", "0.9.1")
@@ -508,7 +501,7 @@ func TestDetect_HarnessProbeFailsTowardTheFallback(t *testing.T) {
 	}
 
 	entry := find(t, d.Detect(context.Background(), nil), IDCodex)
-	if entry.Harness != HarnessCodexMCP {
+	if entry.Harness != "" {
 		t.Errorf("harness = %q; a probe that cannot tell must not claim the app-server", entry.Harness)
 	}
 }
@@ -548,7 +541,7 @@ func TestDetect_HarnessProbeIsCachedInBothDirections(t *testing.T) {
 		wantHarness string
 	}{
 		{"yes is cached", true, HarnessCodexAppServer},
-		{"no is cached", false, HarnessCodexMCP},
+		{"no is cached", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newFakeEnv(t)
@@ -580,7 +573,7 @@ func TestDetect_UpgradingCodexInPlaceReprobesTheHarness(t *testing.T) {
 	path := env.install(t, "codex", "0.7.0")
 	d := env.detector()
 
-	if h := find(t, d.Detect(context.Background(), nil), IDCodex).Harness; h != HarnessCodexMCP {
+	if h := find(t, d.Detect(context.Background(), nil), IDCodex).Harness; h != "" {
 		t.Fatalf("harness = %q, want the fallback before the upgrade", h)
 	}
 

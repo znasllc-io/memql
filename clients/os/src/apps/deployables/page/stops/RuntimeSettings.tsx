@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 
-import { Button, Caption, Fact, Facts, Input, Switch } from "../../../../kit";
+import { Button, Caption, Fact, Facts, Input, Select, Switch } from "../../../../kit";
 import { useOsConnection } from "../../../../live/connection";
 import { ProblemNotice } from "../../packages/ReportView";
 import { saveShopperForms, saveSiteSettings } from "../../packages/calls";
@@ -54,10 +54,11 @@ const NOT_A_SECRET =
 export function RuntimeSettingsPanel({
   site,
   canEdit,
-  onOpenStore,
+  onOpenStore, canEditSandbox = canEdit,
 }: {
   site: SiteRow;
   canEdit: boolean;
+  canEditSandbox?: boolean;
   /**
    * Opens the storefront's Store page, where the values that belong to ONE
    * store live (memql#5602). Absent for anything but a storefront somebody may
@@ -76,8 +77,18 @@ export function RuntimeSettingsPanel({
   //
   // Keyed on the serialized VALUES, the re-seed happens when this
   // deployable's settings actually changed, which is the case it is for.
-  const storedKey = settingsFingerprint(site.settings);
-  const stored = useMemo(() => settingsRows(site.settings), [storedKey]);
+  const [destination, setDestination] = useState<"production" | "sandbox">("production");
+  const sandbox = destination === "sandbox";
+  const values = sandbox ? site.sandboxSettings ?? {} : site.settings;
+  const storedKey = settingsFingerprint(values);
+  const stored = useMemo(() => settingsRows(values), [storedKey, destination]);
+  const selector = (
+    <Select id="runtime-environment" label="Environment" value={destination}
+      onChange={(value) => setDestination(value === "sandbox" ? "sandbox" : "production")}>
+      <option value="production">Production</option>
+      <option value="sandbox">Sandbox</option>
+    </Select>
+  );
   const [draft, setDraft] = useState<SettingRow[]>(stored);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState("");
@@ -98,10 +109,11 @@ export function RuntimeSettingsPanel({
   // them.
   if (site.systemOwned) return null;
 
-  if (!canEdit) {
+  if (sandbox ? !canEditSandbox : !canEdit) {
     return (
       <section className="os-report-part">
         <h4 className="os-report-heading">Settings</h4>
+        {selector}
         <Caption>{NOT_A_SECRET}</Caption>
         <StoreValuesPointer onOpenStore={onOpenStore} />
         {stored.length === 0 ? (
@@ -130,7 +142,12 @@ export function RuntimeSettingsPanel({
     setBusy(true);
     setRefusal("");
     try {
-      await saveSiteSettings(connection.query, site.id, toSettingsMap(draft));
+      const settings = toSettingsMap(draft);
+      if (sandbox) {
+        await connection.query.updateSiteSandboxSettings({ siteId: site.id, settings });
+      } else {
+        await saveSiteSettings(connection.query, site.id, settings);
+      }
       // NOTHING IS WRITTEN LOCALLY. The row arrives on its own broadcast --
       // v1:platform:site broadcasts updates -- with the arrival cue, exactly
       // like a save somebody else made. A local copy would put a state on
@@ -144,9 +161,10 @@ export function RuntimeSettingsPanel({
 
   return (
     <section className="os-report-part">
-      <ShopperFormsControl site={site} canEdit={canEdit} />
+      {!sandbox && <ShopperFormsControl site={site} canEdit={canEdit} />}
 
       <h4 className="os-report-heading">Settings</h4>
+      {selector}
       <Caption>{NOT_A_SECRET}</Caption>
       <StoreValuesPointer onOpenStore={onOpenStore} />
 

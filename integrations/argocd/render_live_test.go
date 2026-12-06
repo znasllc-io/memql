@@ -67,7 +67,7 @@ func TestRenderThroughInstalledRepoServer(t *testing.T) {
 			deployments[stringAt(object(resource, "metadata"), "name")] = true
 		}
 	}
-	for _, name := range []string{"identity", "bff", "agent", "planner", "workbench", "mcp", "edge"} {
+	for _, name := range []string{"identity", "bff", "agent", "planner", "workbench", "utcp", "edge"} {
 		require.True(t, deployments[name], "actual overlay must contain each engine node")
 	}
 	// Another client/process can reproduce this observation without the first

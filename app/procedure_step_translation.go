@@ -30,15 +30,15 @@ import (
 // content}` / `Edit {file_path, old_string, new_string, replace_all}` /
 // `MultiEdit {file_path, edits}` / `Read {file_path, offset, limit}` /
 // `WebFetch {url, prompt}`, Codex's `command_execution {command: argv}`, and
-// the MCP recorder's `{tool, arguments}`. The step's TYPE (exec, fs_write,
-// fs_read, fetch, mcp) is the recorder's normalization of the tool name; the
+// the UTCP recorder's `{tool, arguments}`. The step's TYPE (exec, fs_write,
+// fs_read, fetch, utcp) is the recorder's normalization of the tool name; the
 // spelling of its arguments is not normalized by anyone but this file.
 //
 // ONLY WHAT A REPLAY CAN REPORT IS OBSERVED, and exactly what the lift
 // expects of each tool (integrations/procedure/corpus.go stepEvidenceOf):
 //
 //	exec              isError, exitCode, resultType (of stdout)
-//	fetch, mcp        isError, resultType
+//	fetch, utcp        isError, resultType
 //	fs_write, fs_read isError, contents [{op, path, digest}]
 //
 // Paths are reported WORKSPACE-RELATIVE (the recordings were relativized

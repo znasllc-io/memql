@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; font: 500 15px/1.2 system-ui, sans-serif; }
+body { margin: 0; background: transparent; }
+button { box-sizing: border-box; width: calc(100% - 4px); min-height: 42px; margin: 2px; padding: .45rem .75rem; border: 1px solid transparent; border-radius: .65rem; background: #353942; color: #fff; font: inherit; cursor: pointer; }
+button:focus-visible { outline: 2px solid #4774c7; outline-offset: 0; }
+button:disabled { opacity: .55; cursor: default; }
+@media (prefers-color-scheme: dark) { button { background: #e2ddd1; color: #272725; } }

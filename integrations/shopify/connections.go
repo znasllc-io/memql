@@ -56,6 +56,12 @@ func connectionScopes(store Store) []string {
 // for the fields it covers, so the mirror is quietly incomplete rather than
 // broken. Naming the gap is the difference between "the customer has no
 // phone number" and "we were never allowed to see it".
+//
+// sellingPlansScope is never named. It changes what the storefront can show,
+// not what MemQL records, and this list is what makes a store "needs
+// attention" and what the store watch mails the owner about ("MemQL is not
+// recording everything"). Named here, it would raise that alarm on every
+// store connected before the scope joined the list, subscriptions or not.
 func scopesNotApproved(store Store) []string {
 	if len(store.ScopesGranted) == 0 {
 		return nil
@@ -63,7 +69,7 @@ func scopesNotApproved(store Store) []string {
 	have := grantIncludes(store.ScopesGranted)
 	var missing []string
 	for _, s := range connectionScopes(store) {
-		if !have[s] {
+		if !have[s] && s != sellingPlansScope {
 			missing = append(missing, s)
 		}
 	}

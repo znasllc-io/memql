@@ -52,12 +52,12 @@ package parser
 import "fmt"
 
 // MaxSourceBytes is the most DSL source, in bytes, a wire surface accepts for
-// ONE FILE: every Sense request's `source`, and the MCP
+// ONE FILE: every Sense request's `source`, and the UTCP
 // `run_inline_automation` tool's `source`.
 const MaxSourceBytes = 512 << 10
 
 // MaxBundleBytes is the most a wire surface accepts for a BUNDLE of
-// constructs: the five authoring payloads' `sources`, and the MCP `define`
+// constructs: the five authoring payloads' `sources`, and the UTCP `define`
 // tool's `bundle`.
 const MaxBundleBytes = 2 << 20
 

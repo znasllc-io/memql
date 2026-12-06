@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/automations"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 // AutomationExecutor invokes other automations.
@@ -62,6 +63,9 @@ func (e *AutomationExecutor) Execute(ctx context.Context, step *automations.Step
 	}
 
 	// Async execution: fire and forget
+	if step.Automation.Async && memql.UnderReviewedGoalExecution(ctx) {
+		return result, fmt.Errorf("a reviewed goal must wait for the subworkflow so its owner, approval and execution receipts stay attached")
+	}
 	if step.Automation.Async {
 		go func() {
 			_, err := stepCtx.AutomationTrigger.TriggerAutomation(context.Background(), automationName)

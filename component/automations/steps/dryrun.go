@@ -171,7 +171,7 @@ func runBundleDryRun(ctx context.Context, engine *memql.MemQLEngine, req memql.D
 	// memql#2888 on the preview side).
 	//
 	// A dry-run's trigger payload is caller-chosen: run_automation binds the
-	// MCP caller's `input`, and RunInlineAutomation takes the automation NAME
+	// UTCP caller's `input`, and RunInlineAutomation takes the automation NAME
 	// from caller-submitted source. (The planner's Gate-2 path passes no
 	// trigger at all -- what is caller-influenced there is the SOURCE, and an
 	// LLM-authored bundle is exactly what should not mint a promotable token.)

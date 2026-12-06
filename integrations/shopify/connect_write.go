@@ -219,17 +219,44 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 	// the sealed value cannot be read, or the reference names a secret the edge
 	// will not publish. A check that merely failed keeps it, because each mint
 	// counts toward the shop's limit of 100 and only Shopify can delete one.
+	//
+	// It is also replaced, without asking Shopify, when it may lack a
+	// Storefront scope this grant holds (storefrontKeyLacks): Shopify gives a
+	// token the app's Storefront scopes when it is minted, and the kept one
+	// would serve without the new scope. That is judged from the record of the
+	// scopes the key was minted under, never from the recorded grant: step 12
+	// has already written this grant, so a mint that failed, a request that
+	// ended before this step, or a grant recorded by a release that kept the
+	// old key would compare the grant with itself and keep it for good. If that
+	// mint fails, the old key still serves, without the scope, and the connect
+	// finishes (steps 14 and 15) and reports the failed mint; the record still
+	// lacks the scope, so the next Connect mints again.
 	storefrontRef := prior.StorefrontTokenRef
-	if storefrontRef != "" && !c.storefrontTokenUsable(opCtx, storeID, state.ShopDomain, prior, storefrontRef) {
+	lacks := storefrontRef != "" && storefrontKeyLacks(prior, scopes)
+	if lacks {
+		c.logger.Info("shopify: Connect was granted a Storefront scope the store's token may lack and mints another", "store", storeID)
+	} else if storefrontRef != "" && !c.storefrontTokenUsable(opCtx, storeID, state.ShopDomain, prior, storefrontRef) {
 		c.logger.Info("shopify: Connect found the store's Storefront token unusable and mints another", "store", storeID)
 		storefrontRef = ""
 	}
-	if storefrontRef == "" {
+	remintFailed := false
+	if storefrontRef == "" || lacks {
 		ref, ok := c.mintStorefrontToken(opCtx, storeID, state.ShopDomain, grant.AccessToken, person)
-		if !ok {
+		switch {
+		case ok:
+			storefrontRef = ref
+			// After the pointer, so the record never describes a key the
+			// store does not use; a record that fails leaves the key described
+			// as lacking the scope, and the next Connect mints once more.
+			// Detached: the key already counts toward the shop's limit.
+			if err := c.recordStoreHealthKey(context.WithoutCancel(ctx), storeID, storefrontKeyScopesKey, toAny(storefrontScopesIn(scopes)), nil); err != nil {
+				c.logger.Warn("shopify: Connect minted a Storefront token and could not record its scopes; the next Connect mints another", "store", storeID, "class", errorClass(err))
+			}
+		case storefrontRef == "":
 			return connectReasonStorefrontTokenFailed, result
+		default:
+			remintFailed = true
 		}
-		storefrontRef = ref
 	}
 
 	// 14.
@@ -264,6 +291,9 @@ func (c *Connector) writeConnect(ctx context.Context, state *componentIdentity.G
 		defer cancel()
 		c.registerConnectWebhooks(ctx, kept)
 	})
+	if remintFailed {
+		return connectReasonStorefrontTokenFailed, result
+	}
 	return result, result
 }
 
@@ -567,6 +597,65 @@ func (c *Connector) storefrontTokenUsable(ctx context.Context, storeID, shop str
 	}
 	var refused storefrontRefusal
 	return !errors.As(storefrontCall(ctx, url, token, `{ shop { name } }`, nil, &out), &refused)
+}
+
+// storefrontKeyLacks is whether the store's Storefront key may lack a
+// Storefront scope the grant holds -- sellingPlansScope, for a store whose key
+// was minted before it was asked for and whose staff have now approved it.
+// Shopify documents that a Storefront token "inherits all of the unauthenticated
+// access scopes from the app that creates it" (S19 in
+// shopify-connection-investigation.md) and nothing that says a token minted
+// earlier gains a scope approved later, so step 13 mints rather than relying on
+// the kept key to have changed.
+//
+// What the key carries is the store's record of the scopes it was minted under
+// (storefrontKeyScopesKey). A key with no record -- every key minted before
+// the record existed, a pasted key (handleStorefrontTokenSet drops the record)
+// or one an operator seeded -- is taken to carry unrecordedKeyScopes, so a
+// grant holding the selling plans replaces it once.
+func storefrontKeyLacks(prior Store, granted []string) bool {
+	carried := unrecordedKeyScopes
+	if recorded, ok := prior.Health[storefrontKeyScopesKey].([]any); ok {
+		carried = stringsOf(recorded)
+	}
+	have := grantIncludes(carried)
+	for _, s := range storefrontScopesIn(granted) {
+		if !have[s] {
+			return true
+		}
+	}
+	return false
+}
+
+// storefrontScopesIn is the Storefront scopes a grant holds, in
+// StorefrontScopes' order: what a key minted under it carries.
+func storefrontScopesIn(granted []string) []string {
+	have := grantIncludes(granted)
+	var out []string
+	for _, s := range StorefrontScopes {
+		if have[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// storefrontKeyScopesKey is the store health key that records the Storefront
+// scopes of the key Connect last minted for the store, written once the store
+// points at it. Health, not a field of the store concept: an older engine
+// refuses to update a row carrying a field its schema does not declare, and
+// health is an open object every release reads.
+const storefrontKeyScopesKey = "storefrontTokenScopes"
+
+// unrecordedKeyScopes is what a key with no record is taken to carry: the four
+// Storefront scopes Connect asked for before keys were recorded (December
+// 2026). Never add to it; a scope added to StorefrontScopes is what a key
+// with no record must be minted again to carry.
+var unrecordedKeyScopes = []string{
+	"unauthenticated_read_product_listings",
+	"unauthenticated_read_checkouts",
+	"unauthenticated_write_checkouts",
+	"unauthenticated_read_customers",
 }
 
 // mintStorefrontToken is step 13: mint, seal, and point the store at it

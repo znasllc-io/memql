@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	"github.com/znasllc-io/memql/component/server"
 	"github.com/znasllc-io/memql/integrations/accounts"
 )
@@ -71,6 +71,21 @@ func (f *fakeExportSource) RecordExportDownload(ctx context.Context, x accounts.
 	f.users = append(f.users, userID)
 	f.ranges = append(f.ranges, rangeAsked)
 	return nil
+}
+
+// downloadAs is a download request as the bff's HTTP middleware leaves it after
+// it verified a person's bearer: the claims and the token info built from them
+// (verifier.AttachToContext) and NO AccessContext, which no HTTP middleware
+// attaches (component/server's http_access.go says why). These tests once
+// stamped one by hand, a context no request carries, so the route could refuse
+// every real caller with the suite green; the handler resolves the caller from
+// the claims itself (server.AccountExportHandler.ServeHTTP).
+func downloadAs(person, role, path string) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	return r.WithContext(verifier.AttachToContext(r.Context(), &verifier.VerifiedClaims{
+		UserId: person, Role: role, Source: verifier.SourceJWT,
+		ClaimsMap: map[string]any{"sub": person, "role": role},
+	}))
 }
 
 func sampleExport(id string) accounts.Export {
@@ -171,23 +186,25 @@ func TestADownloadResolvesItsExportOncePerRequest(t *testing.T) {
 		return context.WithValue(ctx, exportRequestMark{}, requests)
 	})
 	person := "v1:identity:user:7d1e5b2a-0c3f-4a9e-8b6d-1f2e3a4b5c6d"
-	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": person, "role": "owner"})
-	ctx = auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: person, Role: auth.RoleOwner})
 	download := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		route.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/accounts/exports/exp-1/content", nil).WithContext(ctx))
+		route.ServeHTTP(rec, downloadAs(person, "owner", "/accounts/exports/exp-1/content"))
 		return rec
 	}
 
 	rec := download()
 	if rec.Code != http.StatusOK || rec.Body.String() != "BYTES-OF-exp-1" {
-		t.Fatalf("answered %d %q, want 200 and the file", rec.Code, rec.Body.String())
+		t.Fatalf("answered %d %q, want 200 and the file: a person the middleware verified, and nothing else on "+
+			"the request, must be served", rec.Code, rec.Body.String())
 	}
 	if len(src.resolves) != 1 {
 		t.Fatalf("one download resolved its export %d times, want once", len(src.resolves))
 	}
 	if !reflect.DeepEqual(src.recorded, []accounts.Export{x}) || !reflect.DeepEqual(src.opened, []accounts.Export{x}) {
 		t.Fatalf("recorded %+v and opened %+v, want the resolved export once each", src.recorded, src.opened)
+	}
+	if !reflect.DeepEqual(src.users, []string{person}) {
+		t.Fatalf("the audit event names %v, want the person the token's subject names (%q)", src.users, person)
 	}
 	if requests != 1 || !reflect.DeepEqual(src.requests, []any{1, 1, 1}) {
 		t.Fatalf("%d request memos for one request, and the calls ran on %v, want one memo every call ran on", requests, src.requests)
@@ -284,10 +301,8 @@ func TestAccountExportAdapterAuditFailureRefusesTheDownload(t *testing.T) {
 		Downloads: accountExportDownloads{exports: src},
 	})
 	person := "v1:identity:user:7d1e5b2a-0c3f-4a9e-8b6d-1f2e3a4b5c6d"
-	ctx := auth.ContextWithClaims(context.Background(), map[string]any{"sub": person, "role": "owner"})
-	ctx = auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: person, Role: auth.RoleOwner})
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/accounts/exports/exp-1/content", nil).WithContext(ctx))
+	h.ServeHTTP(rec, downloadAs(person, "owner", "/accounts/exports/exp-1/content"))
 	if rec.Code != http.StatusInternalServerError || len(src.opened) != 0 {
 		t.Fatalf("answered %d and opened %d objects, want 500 and none", rec.Code, len(src.opened))
 	}

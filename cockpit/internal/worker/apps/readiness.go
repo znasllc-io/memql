@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/cockpit/internal/worker/harness"
+	"github.com/znasllc-io/memql/cockpit/internal/worker/kimi"
 )
 
 // readiness.go keeps what this machine last measured about each app, and decides
@@ -217,6 +218,8 @@ func realReadinessCheck(launch harness.LaunchFunc) func(context.Context, string,
 		defer os.RemoveAll(dir)
 		checkSpec := harness.CheckSpec{Binary: spec.Binary, Dir: dir, Launch: launch, Environ: os.Environ()}
 		switch id {
+		case IDKimiCode:
+			return checkKimi(ctx, checkSpec)
 		case IDClaudeCode:
 			return harness.CheckClaudeCode(ctx, checkSpec)
 		case IDCodex:
@@ -556,6 +559,9 @@ func loginStamp(id, home string) string {
 	switch id {
 	case IDClaudeCode:
 		paths = []string{filepath.Join(home, ".claude", ".credentials.json"), filepath.Join(home, ".claude.json")}
+	case IDKimiCode:
+		root := kimi.Home(home)
+		paths = []string{filepath.Join(root, "config.toml"), filepath.Join(root, "credentials")}
 	case IDCodex:
 		paths = []string{filepath.Join(home, ".codex", "auth.json")}
 	}

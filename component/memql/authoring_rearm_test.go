@@ -205,18 +205,18 @@ func TestRearm_NilRegistryErrors(t *testing.T) {
 
 // TestRearm_EmptyActiveBundleIsSkippedNotFailed: an ACTIVE bundle with zero
 // member constructs must be counted as Skipped -- not Failed, not Rearmed.
-// This is the core regression test for #1808: mcp-promote-* bundles (and any
+// This is the core regression test for #1808: utcp-promote-* bundles (and any
 // partially-created bundle whose construct write failed) are left ACTIVE in the
 // DB with no constructs; before the fix every boot logged one WARN per such
 // bundle. The Skipped counter tracks them and FailedIds stays empty, which means
 // the WARN path (on non-nil err) is never reached for these bundles.
 func TestRearm_EmptyActiveBundleIsSkippedNotFailed(t *testing.T) {
 	// emptyBundle is active but has zero member constructs (simulates an
-	// mcp-promote-* or partially-created bundle).
+	// utcp-promote-* or partially-created bundle).
 	emptyBundle := AuthoringBundleRow{
-		Id:          "v1:authoring:bundle:mcp-promote-abc123",
+		Id:          "v1:authoring:bundle:utcp-promote-abc123",
 		OwnerUserId: "owner-promote",
-		Title:       "MCP durable promotion",
+		Title:       "UTCP durable promotion",
 		Status:      BundleActive,
 		Version:     1,
 	}
@@ -271,7 +271,7 @@ func TestRearm_EmptyActiveBundleIsSkippedNotFailed(t *testing.T) {
 // counters advance independently, no cascade.
 func TestRearm_MixOfEmptyAndNormalAndFailed(t *testing.T) {
 	emptyBundle := AuthoringBundleRow{
-		Id:          "v1:authoring:bundle:mcp-promote-xyz",
+		Id:          "v1:authoring:bundle:utcp-promote-xyz",
 		OwnerUserId: "owner-promote",
 		Status:      BundleActive,
 		Version:     1,

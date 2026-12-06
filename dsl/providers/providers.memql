@@ -660,7 +660,7 @@ provider fleet { }
 /// THE INVERSION IS WHY IT SERVES WHAT IT SERVES. Everywhere else MemQL is
 /// the agent and a model is its provider; here the app is the agent -- its own
 /// loop, its own tools, its own judgement -- and MemQL is what it calls back
-/// into over MCP. So this type serves chat and structured chat, where MemQL
+/// into over UTCP. So this type serves chat and structured chat, where MemQL
 /// hands over a prompt and takes back an answer, and NOT MemQL's own
 /// tool-calling turns: driving an app that is itself driving produces two
 /// agents fighting over one conversation.

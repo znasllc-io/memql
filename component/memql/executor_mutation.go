@@ -20,6 +20,17 @@ import (
 )
 
 func (e *MemQLEngine) executeMutation(ctx context.Context, mutation MutationNode) (*ExecuteResult, error) {
+	if !mutation.FromTemplate && dynamicGoalAction(ctx) {
+		// A literal write has no named operation. Bind the resolved payload and
+		// native mutation semantics before executing the ordinary row checks.
+		effect, err := rawGoalMutationEffect(mutation)
+		if err != nil {
+			return nil, err
+		}
+		if err = e.reviewResolvedGoalEffect(ctx, effect); err != nil {
+			return nil, err
+		}
+	}
 	switch mutation.Kind {
 	case ast.MutationKindUpdate:
 		return e.executeUpdate(ctx, mutation)
@@ -111,9 +122,9 @@ type writeMeta struct {
 	// it is promoting, and this is what the name is checked against, so a
 	// candidate republished between the reading and the click is refused rather
 	// than promoted by surprise.
-	priorBundleRef      string
-	priorCandidateRef   string
-	priorBindingStoreId string
+	priorCandidateRef      string
+	priorCandidateArtifact string
+	priorBindingStoreId    string
 	// priorPreviewBindingStoreId is previewBinding.storeId, for the same
 	// reason: a CHANGE of the preview store is what the store part and the
 	// readability check judge (Connect Shopify 009).
@@ -950,6 +961,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// and this is what is left to tell them apart. See
 	// platform_site_preview_guard.go.
 	_, deltaNamedCandidate := payload["candidateRef"]
+	_, deltaNamedBundle := payload["bundleRef"]
+	deltaNamedBothRefs := deltaNamedCandidate && deltaNamedBundle
 	// THE STORED OWNER of the row this write lands on, captured before the
 	// read-merge for the same reason as deltaNamedOwner: afterwards the
 	// stored owner and a freshly stamped `ownerUserId: actor.userId` are one
@@ -983,7 +996,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// Calendar users, on any replica, through a read-merge of the whole row:
 	// two edits racing would let the later commit restore what the earlier
 	// changed, so it is fenced too (account_calendar.go).
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept) && id != "" {
+	// A sandbox build and a production promotion may update the same site concurrently.
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || conceptMeta.Name == workGoalConcept || conceptMeta.Name == conceptPlatformSite) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -1115,8 +1129,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			// (epic memql#5531) for the reason above them: a promotion is
 			// checked against the candidate that is STORED, and a go-live is
 			// judged against the binding the row actually carries.
-			meta.priorBundleRef = stringFromAny(priorPayload["bundleRef"])
 			meta.priorCandidateRef = stringFromAny(priorPayload["candidateRef"])
+			meta.priorCandidateArtifact = stringFromAny(priorPayload["candidateArtifactId"])
 			meta.priorKind = stringFromAny(priorPayload["kind"])
 			if b, ok := priorPayload["binding"].(map[string]any); ok {
 				meta.priorBindingStoreId = stringFromAny(b[bindingStoreIdKey])
@@ -1418,6 +1432,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// writer, a raw insert onto an existing id and internal origin included.
 	if conceptMeta.Name == accountCalendarConcept {
 		if err := e.validateAccountCalendarEvent(ctx, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
+	}
+	if conceptMeta.Name == workGoalConcept {
+		if err := validateWorkGoalWrite(ctx, organizationPrior, payload); err != nil {
 			return nil, meta, err
 		}
 	}
@@ -1793,10 +1812,15 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		// it short-circuits before that read when the write touches none of its
 		// fields, which is every ordinary publish, rename and settings edit.
 		// See component/memql/platform_site_preview_guard.go.
-		if err := e.validateSitePreview(ctx, payload, deltaNamedCandidate, meta.priorExisted, meta.priorSystemOwned,
-			meta.priorStatus, meta.priorKind, meta.priorBundleRef, meta.priorCandidateRef,
+		if err := e.validateSitePreview(ctx, payload, deltaNamedBothRefs, meta.priorExisted, meta.priorSystemOwned,
+			meta.priorStatus, meta.priorKind, meta.priorCandidateRef,
 			meta.priorBindingStoreId, actor); err != nil {
 			return nil, meta, err
+		}
+		// Promote the provenance of the stored candidate with its bytes.
+		// A package or CI build has no Library artifact.
+		if deltaNamedBothRefs && meta.priorCandidateRef != "" && stringFromAny(payload["candidateRef"]) == "" && stringFromAny(payload["bundleRef"]) == meta.priorCandidateRef {
+			payload["artifactId"] = meta.priorCandidateArtifact
 		}
 	}
 

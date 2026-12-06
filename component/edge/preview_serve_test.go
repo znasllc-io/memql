@@ -15,10 +15,7 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// Candidate-preview coverage for non-storefront deployables. Storefronts use
-// independent stable destinations, covered in storefront_destinations_test.go.
-// These tests preserve the original same-origin candidate behavior: public
-// visitors get the serving bundle and valid grants get the named candidate.
+// Production and sandbox resolve to separate origins sharing a deployment record.
 
 // --- the harness ------------------------------------------------------------
 
@@ -68,9 +65,10 @@ func previewBundles() refOpener {
 // presented the wrong cookie would miss here for the same reason a browser
 // would.
 type stubPreviewExec struct {
-	mu       sync.Mutex
-	byDigest map[string]*PreviewGrant
-	touched  []string
+	memberRemoved bool
+	mu            sync.Mutex
+	byDigest      map[string]*PreviewGrant
+	touched       []string
 }
 
 func newStubPreviewExec() *stubPreviewExec {
@@ -79,9 +77,31 @@ func newStubPreviewExec() *stubPreviewExec {
 
 // issue records a grant for a freshly minted token and returns the plain token,
 // which is the only place a test ever sees one.
+var sandboxTestBrowser = func() string {
+	browser, _, err := memql.MintPreviewToken()
+	if err != nil {
+		panic(err)
+	}
+	return browser
+}()
+
+func addSandboxSession(req *http.Request, ticket string) {
+	req.AddCookie(&http.Cookie{Name: memql.SandboxBrowserCookie, Value: sandboxTestBrowser})
+	req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: ticket})
+}
+
+func (s *stubPreviewExec) SandboxSessionActive(_ context.Context, _, user, session string, _ int64) bool {
+	return !s.memberRemoved && user == "sandbox-member" && session == "sandbox-sign-in"
+}
+
 func (s *stubPreviewExec) issue(t *testing.T, grant PreviewGrant) string {
 	t.Helper()
-	token, digest, err := memql.MintPreviewToken()
+	return s.issueFor(t, sandboxRow(previewSiteRow("live")).Hostname, grant)
+}
+
+func (s *stubPreviewExec) issueFor(t *testing.T, host string, grant PreviewGrant) string {
+	t.Helper()
+	token, _, err := memql.MintPreviewToken()
 	if err != nil {
 		t.Fatalf("mint preview token: %v", err)
 	}
@@ -90,7 +110,12 @@ func (s *stubPreviewExec) issue(t *testing.T, grant PreviewGrant) string {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if grant.OwnerUserID == "" {
+		grant.OwnerUserID = "sandbox-member"
+		grant.IdentitySessionID = "sandbox-sign-in"
+	}
 	g := grant
+	digest := memql.SandboxGrantDigest(host, grant.SiteID, memql.PreviewTokenDigest(sandboxTestBrowser), token)
 	s.byDigest[digest] = &g
 	return token
 }
@@ -137,12 +162,24 @@ func previewSiteRow(status string) *Site {
 	}
 }
 
+func sandboxRow(production *Site) *Site {
+	site := *production
+	site.Hostname = "test--" + production.Hostname
+	site.StorefrontTesting = true
+	return &site
+}
+
+func destinationResolver(site *Site) accessHostResolver {
+	sandbox := sandboxRow(site)
+	return accessHostResolver{site.Hostname: site, sandbox.Hostname: sandbox}
+}
+
 // previewHandler builds the handler under test. The SecretResolver answers a
 // per-ref token so a document's token can be traced back to the store the
 // request was served under.
 func previewHandler(site *Site, exec PreviewExecutor) *Handler {
 	return NewHandler(Options{
-		Resolver:    staticResolver{site: site},
+		Resolver:    destinationResolver(site),
 		Opener:      previewBundles(),
 		PreviewExec: exec,
 		SecretResolver: func(_ context.Context, ref string) (string, error) {
@@ -157,7 +194,9 @@ func getWithToken(h *Handler, site *Site, path, token string) *httptest.Response
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Host = site.Hostname
 	if token != "" {
-		req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+		addSandboxSession(req, token)
+	} else if req.URL.Path == memql.PreviewEnterPath {
+		req.AddCookie(&http.Cookie{Name: memql.SandboxBrowserCookie, Value: sandboxTestBrowser})
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -205,7 +244,7 @@ func TestALiveDeployableWithACandidateStillServesTheServingVersion(t *testing.T)
 	// handler and the same cached Site -- which is the actual mutation bug,
 	// and is invisible to a test that only ever issues one request.
 	token := exec.issue(t, PreviewGrant{ID: "g1", SiteID: site.ID, CandidateRef: candidateRef})
-	if rec := getWithToken(h, site, "/", token); !strings.Contains(rec.Body.String(), "the candidate version") {
+	if rec := getWithToken(h, sandboxRow(site), "/", token); !strings.Contains(rec.Body.String(), "the candidate version") {
 		t.Fatalf("the grant was not served the candidate: %.200s", rec.Body.String())
 	}
 	after := getWithToken(h, site, "/", "")
@@ -232,7 +271,7 @@ func TestAGrantIsServedTheCandidateOnADraftAndOnALiveDeployable(t *testing.T) {
 			h := previewHandler(site, exec)
 			token := exec.issue(t, PreviewGrant{ID: "g-" + status, SiteID: site.ID, CandidateRef: candidateRef})
 
-			rec := getWithToken(h, site, "/", token)
+			rec := getWithToken(h, sandboxRow(site), "/", token)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("a valid grant against a %s deployable answered %d, want 200: %.200s",
 					status, rec.Code, rec.Body.String())
@@ -276,7 +315,7 @@ func TestAPreviewedResponseIsNoStoreAndNoindex(t *testing.T) {
 	h := previewHandler(site, exec)
 	token := exec.issue(t, PreviewGrant{ID: "g-headers", SiteID: site.ID, CandidateRef: candidateRef})
 
-	rec := getWithToken(h, site, "/", token)
+	rec := getWithToken(h, sandboxRow(site), "/", token)
 	if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Errorf("a previewed document carries Cache-Control %q, want no-store. Either the "+
 			"preview headers were not written, or the resolved response's own freshness policy "+
@@ -309,35 +348,22 @@ func containsFold(values []string, want string) bool {
 	return false
 }
 
-func TestEachPreviewCheckFallsThroughToThePublicAnswer(t *testing.T) {
+func TestSandboxRequiresAnActiveSiteGrant(t *testing.T) {
 	site := previewSiteRow(siteStatusLiveValue)
-
-	cases := map[string]PreviewGrant{
-		// Door 3: a cookie carried to a sibling hostname.
-		"a grant for another deployable": {ID: "g", SiteID: "s-somebody-else", CandidateRef: candidateRef},
-		// Door 4: withdrawing or republishing a candidate ends every open
-		// preview of it, which is the mechanism clearSiteCandidate relies on.
-		"a grant whose candidate moved": {ID: "g", SiteID: site.ID, CandidateRef: "blob://sites/s-preview/v/older/"},
-		"a grant naming no candidate":   {ID: "g", SiteID: site.ID, CandidateRef: ""},
-		// Door 5.
-		"an expired grant": {ID: "g", SiteID: site.ID, CandidateRef: candidateRef,
-			ExpiresAt: time.Now().UTC().Add(-time.Minute)},
-		"a revoked grant": {ID: "g", SiteID: site.ID, CandidateRef: candidateRef,
-			RevokedAt: "2026-09-20T10:00:00Z"},
-	}
-
-	for name, grant := range cases {
+	for name, grant := range map[string]PreviewGrant{
+		"wrong site": {SiteID: "other"},
+		"expired":    {SiteID: site.ID, ExpiresAt: time.Now().Add(-time.Minute)},
+		"revoked":    {SiteID: site.ID, RevokedAt: "2026-09-20T10:00:00Z"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			exec := newStubPreviewExec()
 			h := previewHandler(site, exec)
 			token := exec.issue(t, grant)
-
-			rec := getWithToken(h, site, "/", token)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("%s answered %d, want the ordinary public answer", name, rec.Code)
+			if got := getWithToken(h, sandboxRow(site), "/", token); got.Code != http.StatusUnauthorized {
+				t.Fatalf("sandbox returned %d", got.Code)
 			}
-			if body := rec.Body.String(); !strings.Contains(body, "the serving version") {
-				t.Errorf("%s was served %.200s, want the serving version", name, body)
+			if got := getWithToken(h, site, "/", token); !strings.Contains(got.Body.String(), "the serving version") {
+				t.Fatal("production did not serve its public version")
 			}
 		})
 	}
@@ -354,14 +380,15 @@ func TestAGrantWithNoExpiryIsExpired(t *testing.T) {
 
 	// Bypassing issue()'s default, which fills an expiry in: the point here is
 	// the zero value.
-	token, digest, err := memql.MintPreviewToken()
+	token, _, err := memql.MintPreviewToken()
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
-	exec.byDigest[digest] = &PreviewGrant{ID: "g", SiteID: site.ID, CandidateRef: candidateRef}
+	digest := memql.SandboxGrantDigest(sandboxRow(site).Hostname, site.ID, memql.PreviewTokenDigest(sandboxTestBrowser), token)
+	exec.byDigest[digest] = &PreviewGrant{ID: "g", OwnerUserID: "sandbox-member", SiteID: site.ID, CandidateRef: candidateRef}
 
-	if body := getWithToken(h, site, "/", token).Body.String(); !strings.Contains(body, "the serving version") {
-		t.Errorf("a grant with a zero expiry was honoured: %.200s", body)
+	if got := getWithToken(h, sandboxRow(site), "/", token); got.Code != http.StatusUnauthorized {
+		t.Errorf("a grant with a zero expiry returned %d", got.Code)
 	}
 }
 
@@ -374,7 +401,7 @@ func TestAMalformedPreviewCookieNeverReachesTheEngine(t *testing.T) {
 	h := previewHandler(site, exec)
 
 	for _, junk := range []string{"hello", "mql_prv_", "mql_prv_not-base64-at-all!!", "mql_pat_abc"} {
-		getWithToken(h, site, "/", junk)
+		getWithToken(h, sandboxRow(site), "/", junk)
 	}
 	if exec.reads != 0 {
 		t.Errorf("a malformed cookie drove %d engine read(s); it must be rejected on shape alone", exec.reads)
@@ -387,7 +414,7 @@ func TestAMalformedPreviewCookieNeverReachesTheEngine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
-	getWithToken(h, site, "/", token)
+	getWithToken(h, sandboxRow(site), "/", token)
 	if exec.reads == 0 {
 		t.Error("a well-formed token reached no engine read -- the counter above proves nothing")
 	}
@@ -415,7 +442,7 @@ func TestAPreviewIsRefusedForADisabledOrArchivedDeployable(t *testing.T) {
 			h := previewHandler(site, exec)
 			token := exec.issue(t, PreviewGrant{ID: "g", SiteID: site.ID, CandidateRef: candidateRef})
 
-			rec := getWithToken(h, site, "/", token)
+			rec := getWithToken(h, sandboxRow(site), "/", token)
 			if strings.Contains(rec.Body.String(), "the candidate version") {
 				t.Errorf("a %s deployable served its candidate under a grant", status)
 			}
@@ -438,7 +465,7 @@ func TestThePreviewEntryPointSetsACookieAndRedirectsIdentically(t *testing.T) {
 	h := previewHandler(site, exec)
 	token := exec.issue(t, PreviewGrant{ID: "g", SiteID: site.ID, CandidateRef: candidateRef})
 
-	good := getWithToken(h, site, memql.PreviewEnterPath+"?"+memql.PreviewGrantParam+"="+token, "")
+	good := getWithToken(h, sandboxRow(site), memql.PreviewEnterPath+"?"+memql.PreviewGrantParam+"="+token, "")
 	if good.Code != http.StatusSeeOther {
 		t.Fatalf("the entry point answered %d, want 303", good.Code)
 	}
@@ -469,12 +496,12 @@ func TestThePreviewEntryPointSetsACookieAndRedirectsIdentically(t *testing.T) {
 
 	// Redeemed, it serves the candidate -- otherwise the assertions above are
 	// about a cookie nothing honours.
-	if body := getWithToken(h, site, "/", cookie.Value).Body.String(); !strings.Contains(body, "the candidate version") {
+	if body := getWithToken(h, sandboxRow(site), "/", cookie.Value).Body.String(); !strings.Contains(body, "the candidate version") {
 		t.Fatalf("the cookie the entry point set was not honoured: %.200s", body)
 	}
 
 	// A BAD TOKEN GETS THE SAME 303 and no cookie.
-	bad := getWithToken(h, site, memql.PreviewEnterPath+"?"+memql.PreviewGrantParam+"=nonsense", "")
+	bad := getWithToken(h, sandboxRow(site), memql.PreviewEnterPath+"?"+memql.PreviewGrantParam+"=nonsense", "")
 	if bad.Code != good.Code || bad.Header().Get("Location") != good.Header().Get("Location") {
 		t.Errorf("a bad token answered %d/%q and a good one %d/%q -- the entry point is an oracle",
 			bad.Code, bad.Header().Get("Location"), good.Code, good.Header().Get("Location"))
@@ -493,7 +520,7 @@ func TestLeavingAPreviewClearsTheCookieAndNotTheGrant(t *testing.T) {
 	h := previewHandler(site, exec)
 	token := exec.issue(t, PreviewGrant{ID: "g", SiteID: site.ID, CandidateRef: candidateRef})
 
-	rec := getWithToken(h, site, memql.PreviewLeavePath, token)
+	rec := getWithToken(h, sandboxRow(site), memql.PreviewLeavePath, token)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("the leave path answered %d, want 303", rec.Code)
 	}
@@ -502,7 +529,7 @@ func TestLeavingAPreviewClearsTheCookieAndNotTheGrant(t *testing.T) {
 		t.Fatalf("the leave path did not expire the preview cookie: %+v", cookie)
 	}
 	// The grant still resolves -- leaving is a browser act, not a revoke.
-	if body := getWithToken(h, site, "/", token).Body.String(); !strings.Contains(body, "the candidate version") {
+	if body := getWithToken(h, sandboxRow(site), "/", token).Body.String(); !strings.Contains(body, "the candidate version") {
 		t.Error("leaving a preview in one browser stopped the grant working, which makes it a " +
 			"revoke -- revocation is revokeSitePreviewGrant and leaves a record")
 	}
@@ -530,7 +557,7 @@ func TestHonouringAGrantRecordsItAtMostOncePerThrottleWindow(t *testing.T) {
 	token := exec.issue(t, PreviewGrant{ID: "g-seen", SiteID: site.ID, CandidateRef: candidateRef})
 
 	for i := 0; i < 5; i++ {
-		getWithToken(h, site, "/", token)
+		getWithToken(h, sandboxRow(site), "/", token)
 	}
 	// The write is detached from the request, so wait for it rather than
 	// reading immediately: a flake here would be this test's, not the feature's.

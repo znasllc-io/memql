@@ -23,7 +23,7 @@ extra claims:
 | --- | --- |
 | `class` | `"node"` (the surface pin) |
 | `node_id` | The `v1:cluster:node.id` the token binds to |
-| `node_type` | The build-tag-derived role (`bff`, `agent`, `planner`, `workbench`, `mcp`, `edge`) |
+| `node_type` | The build-tag-derived role (`bff`, `agent`, `planner`, `workbench`, `utcp`, `edge`) |
 | `sub` | The `v1:identity:identity.id` of the underlying credential row |
 
 The token is signed with the same EdDSA key as user-class JWTs, so

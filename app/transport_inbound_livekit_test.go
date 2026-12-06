@@ -173,6 +173,39 @@ func TestALiveKitSignedRequestVerifies(t *testing.T) {
 	}
 }
 
+func TestHiddenCameraCaptureWebhooksAreDroppedBeforeStaging(t *testing.T) {
+	eng := &stagingEngine{}
+	h := liveKitReceiver(eng, liveKitWebhookResolver(webhookSecrets(sealedWebhook(t, liveKitTestKey, liveKitTestSecret), nil), nil))
+	for _, event := range []string{"participant_joined", "participant_left"} {
+		body, err := lkjson.Marshal(&livekit.WebhookEvent{Event: event, Id: "EV_" + event, CreatedAt: time.Now().Unix(), Room: &livekit.Room{Name: "room-test"}, Participant: &livekit.ParticipantInfo{Identity: "still-aaaaaaaaaaaaaaaa"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, liveKitRequest(body, liveKitToken(t, liveKitTestKey, liveKitTestSecret, body, 5*time.Minute)))
+		if rec.Code != http.StatusNoContent {
+			t.Errorf("a hidden capture %s answered %d, want 204", event, rec.Code)
+		}
+	}
+	if len(eng.calls) != 0 {
+		t.Fatalf("hidden capture webhooks were staged: %v", eng.calls)
+	}
+	for _, test := range []struct{ event, identity string }{{"participant_joined", "still-short"}, {"participant_joined", "seat-aaaaaaaaaaaaaaaa"}, {"track_published", "still-aaaaaaaaaaaaaaaa"}} {
+		body, err := lkjson.Marshal(&livekit.WebhookEvent{Event: test.event, Id: "EV_ordinary", CreatedAt: time.Now().Unix(), Room: &livekit.Room{Name: "room-test"}, Participant: &livekit.ParticipantInfo{Identity: test.identity}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, liveKitRequest(body, liveKitToken(t, liveKitTestKey, liveKitTestSecret, body, 5*time.Minute)))
+		if rec.Code != http.StatusAccepted {
+			t.Errorf("ordinary %s for %s answered %d, want 202", test.event, test.identity, rec.Code)
+		}
+	}
+	if len(eng.calls) != 3 {
+		t.Fatalf("ordinary media events were dropped: %d staged", len(eng.calls))
+	}
+}
+
 // TestARetriedLiveKitDeliveryIsOneRow: the row's identity is the body's digest and never
 // the token, so the same event sent again -- under the same token, as LiveKit's retrying
 // client sends it, or under another -- lands on the row the first made.

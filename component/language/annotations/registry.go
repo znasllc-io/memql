@@ -159,7 +159,7 @@ const (
 	// docRequiresRankOnTool is @requiresRank on a tool, which differs from the
 	// function placements in WHOSE rank it reads and in also deciding what is
 	// listed (memql#5438).
-	docRequiresRankOnTool = "The person-rank FLOOR on a tool: a call is admitted only when the person it is for -- the authenticated user over MCP, or the user an agent acts for in its tool loop -- holds this role or one ranked above it, and a tool above the caller's rank is not listed to them either. VALIDATED AT LOAD against the role ladder in dsl/rbac exactly as on a query, mutation or logic, and resolved at call time through the same ladder, so a custom role is admitted by its rank. It judges the PERSON and never the agent -- @requiresAgentRole is that gate -- and it replaces the person half of the deprecated @allowedRoles."
+	docRequiresRankOnTool = "The person-rank FLOOR on a tool: a call is admitted only when the person it is for -- the authenticated user over UTCP, or the user an agent acts for in its tool loop -- holds this role or one ranked above it, and a tool above the caller's rank is not listed to them either. VALIDATED AT LOAD against the role ladder in dsl/rbac exactly as on a query, mutation or logic, and resolved at call time through the same ladder, so a custom role is admitted by its rank. It judges the PERSON and never the agent -- @requiresAgentRole is that gate -- and it replaces the person half of the deprecated @allowedRoles."
 )
 
 // Keyword key sets, shared by the placement and its docs.
@@ -289,7 +289,7 @@ var placementTable = concat(
 			Example: `@accessGate(deployable="client-desk", gate="dashboard")`},
 		{Receiver: Query, Name: "actor", Forms: FormFlag, Example: "@actor", Doc: docActorOnFunction},
 		{Receiver: Query, Name: "cache", Forms: FormNumber | FormKeywords, Keys: cacheKeys, Example: "@cache(300)"},
-		{Receiver: Query, Name: "mcp", Forms: FormFlag, Example: "@mcp"},
+		{Receiver: Query, Name: "utcp", Forms: FormFlag, Example: "@utcp"},
 		{Receiver: Query, Name: "public", Forms: FormFlag, Example: "@public"},
 		{Receiver: Query, Name: "requiresCapability", Forms: FormString | FormStrings, Example: `@requiresCapability("read", "principal")`},
 		{Receiver: Query, Name: "requiresRank", Forms: FormString, Example: `@requiresRank("developer")`},
@@ -306,7 +306,7 @@ var placementTable = concat(
 		{Receiver: Mutation, Name: "addToSet", Forms: FormString | FormStrings, Example: `@addToSet("disabledDeployables")`, Doc: docAddToSet + "\n\n" + docSetMembershipRules},
 		{Receiver: Mutation, Name: "appendFields", Forms: FormString | FormStrings, Example: `@appendFields("attachmentIds")`},
 		{Receiver: Mutation, Name: "createOnly", Forms: FormString | FormStrings, Example: `@createOnly("status", "attempts")`},
-		{Receiver: Mutation, Name: "mcp", Forms: FormFlag, Example: "@mcp"},
+		{Receiver: Mutation, Name: "utcp", Forms: FormFlag, Example: "@utcp"},
 		{Receiver: Mutation, Name: "mergeFields", Forms: FormString | FormStrings, Example: `@mergeFields("preferences")`},
 		{Receiver: Mutation, Name: "noUnset", Forms: FormString | FormStrings, Example: `@noUnset("bootstrappedAt")`, Doc: docNoUnset + "\n\n" + docNoUnsetEmpty},
 		{Receiver: Mutation, Name: "public", Forms: FormFlag, Example: "@public"},
@@ -336,7 +336,7 @@ var placementTable = concat(
 		{Receiver: Automation, Name: "journalRequired", Forms: FormFlag, Example: "@journalRequired"},
 		{Receiver: Automation, Name: "journalOnWrite", Forms: FormFlag, Example: "@journalOnWrite"},
 		{Receiver: Automation, Name: "loop", Forms: FormKeywords, Keys: loopKeys, Example: `@loop(maxDepth=4, until=row => row.status == "done")`},
-		{Receiver: Automation, Name: "mcp", Forms: FormFlag, Example: "@mcp"},
+		{Receiver: Automation, Name: "utcp", Forms: FormFlag, Example: "@utcp"},
 		{Receiver: Automation, Name: "mode", Forms: FormKeywords, Keys: modeKeys, Example: `@mode(queued, max=10)`},
 		{Receiver: Automation, Name: "template", Forms: FormFlag, Example: "@template"},
 		{Receiver: Automation, Name: "trigger", Forms: FormKeywords, Keys: triggerKeys, Example: `@trigger(event="node.created", concept="v1:cluster:node")`},
@@ -360,7 +360,7 @@ var placementTable = concat(
 		{Receiver: Tool, Name: "destructive", Forms: FormFlag, Example: "@destructive"},
 		{Receiver: Tool, Name: "executionTime", Forms: FormString, Example: `@executionTime("fast")`},
 		{Receiver: Tool, Name: "handler", Forms: FormKeywords, Keys: handlerKeys, Example: `@handler(type="function", name="createTodo")`},
-		{Receiver: Tool, Name: "mcp", Forms: FormFlag, Example: "@mcp"},
+		{Receiver: Tool, Name: "utcp", Forms: FormFlag, Example: "@utcp"},
 		{Receiver: Tool, Name: "requiresAgentRole", Forms: FormString | FormStrings, Example: `@requiresAgentRole("assistant")`},
 		{Receiver: Tool, Name: "requiresConfirmation", Forms: FormFlag, Example: "@requiresConfirmation"},
 		{Receiver: Tool, Name: "requiresRank", Forms: FormString, Example: `@requiresRank("developer")`, Doc: docRequiresRankOnTool},
@@ -555,15 +555,15 @@ var Docs = map[string]string{
 	// Pagination opt-out (epic 5, memql#1965).
 	"unbounded": "On a list-returning query: opt out of the pagination authoring rule and the implicit 50-row runtime cap. Format: @unbounded(\"reason\"). The reason string is REQUIRED -- it documents why this query is a legitimate full-set read (small bounded catalog, sweep job, etc.) and is enumerated by the pagination audit report. A query that paginates/sorts is already bounded and must NOT carry @unbounded; the engine clamps the realized window to MEMQL_MEMORY_ENGINE_MAX_WINDOW regardless. See docs/public/language/authoring-rules.md.",
 	// Temporal-access visibility (core-builtins ADR §2.3, memql#2305).
-	// MCP promotion (epic memql#1529 Phase 4 #1534).
-	"mcp": "Expose this construct on the MCP connector surface. On a query/mutation/automation it promotes the construct into its own first-class MCP tool (otherwise it stays reachable via the generic run_query / run_mutation / run_automation dispatchers). On a tool it opts the tool into the curated connector allowlist: once ANY tool carries @mcp, tools/list reflects only @mcp tools (otherwise -- zero tagged -- the full tool surface is reflected, so the annotation is inert until the curated set is tagged).",
+	// UTCP promotion (epic memql#1529 Phase 4 #1534).
+	"utcp": "Expose this construct on the UTCP connector surface. On a query/mutation/automation it promotes the construct into its own first-class UTCP tool (otherwise it stays reachable via the generic run_query / run_mutation / run_automation dispatchers). On a tool it opts the tool into the curated connector allowlist: once ANY tool carries @utcp, the UTCP discovery manual lists only @utcp tools (otherwise -- zero tagged -- the full tool surface is reflected, so the annotation is inert until the curated set is tagged).",
 	// Tool.
 	"handler":              "Tool handler configuration. Format: @handler(type=\"query\", query=\"...\") / @handler(type=\"function\", name=\"...\").",
 	"executionTime":        "Expected execution time hint: \"fast\", \"medium\", or \"slow\".",
 	"destructive":          "Mark a tool as destructive (mutates/deletes); the tool loop gates it behind a confirmation.",
 	"requiresConfirmation": "Require explicit user confirmation before the tool executes.",
-	"allowedRoles":         "DEPRECATED (rule deprecated_allowed_roles, memql#5438): write @requiresAgentRole for an agent kind and @requiresRank for a person's role -- `memqlmigrate --rewrite=allowed-roles` rewrites it. It compares ONE role string whose meaning depends on who is calling: the acting agent's role (assistant / specialist) in an agent's tool loop, and the person's cluster role over MCP. Two axes in one list is why it is leaving: neither list can be read without knowing which path the call arrives by. Until its window closes it keeps that behaviour, on every path a tool is listed or called by -- read by component/memql/tool_gate.go through Tool.IsAllowedForRole (tool_types.go).",
-	"requiresAgentRole":    "The AGENT-KIND gate on a tool: only an agent whose role is one of the values may be offered the tool or call it -- @requiresAgentRole(\"assistant\") (memql#5438). The values are the v1:agents:agent concept's own `role` enum (assistant, specialist), and the load VALIDATES them against that declaration, so a value no agent can hold refuses boot rather than admitting nobody. It is the axis @requiresRank and @requiresCapability cannot express: they judge the PERSON a call is for, this judges WHICH AGENT is calling. A person calling over MCP is not an agent, so a tool carrying it is neither listed nor callable for them. It replaces the agent half of the deprecated @allowedRoles; a tool with neither gate is callable by every agent and by an authenticated person over MCP.",
+	"allowedRoles":         "DEPRECATED (rule deprecated_allowed_roles, memql#5438): write @requiresAgentRole for an agent kind and @requiresRank for a person's role -- `memqlmigrate --rewrite=allowed-roles` rewrites it. It compares ONE role string whose meaning depends on who is calling: the acting agent's role (assistant / specialist) in an agent's tool loop, and the person's cluster role over UTCP. Two axes in one list is why it is leaving: neither list can be read without knowing which path the call arrives by. Until its window closes it keeps that behaviour, on every path a tool is listed or called by -- read by component/memql/tool_gate.go through Tool.IsAllowedForRole (tool_types.go).",
+	"requiresAgentRole":    "The AGENT-KIND gate on a tool: only an agent whose role is one of the values may be offered the tool or call it -- @requiresAgentRole(\"assistant\") (memql#5438). The values are the v1:agents:agent concept's own `role` enum (assistant, specialist), and the load VALIDATES them against that declaration, so a value no agent can hold refuses boot rather than admitting nobody. It is the axis @requiresRank and @requiresCapability cannot express: they judge the PERSON a call is for, this judges WHICH AGENT is calling. A person calling over UTCP is not an agent, so a tool carrying it is neither listed nor callable for them. It replaces the agent half of the deprecated @allowedRoles; a tool with neither gate is callable by every agent and by an authenticated person over UTCP.",
 	// Builtin.
 	"executor": "Go executor name for builtin functions (integration.X.Y).",
 	"args":     "Parse-time argument contract for builtin functions.",

@@ -368,7 +368,7 @@ func TestUserSiteHostnamePolicy(t *testing.T) {
 
 		{"api.example.com", false, "reserved: the engine's API edge"},
 		{"identity.example.com", false, "reserved: sign-in"},
-		{"mcp.example.com", false, "reserved: the MCP protocol head"},
+		{"utcp.example.com", false, "reserved: the UTCP protocol head"},
 		{"os.example.com", false, "reserved: the platform's OS shell"},
 		{"portal.example.com", false, "reserved: the RETIRED portal's label, kept as a squat label"},
 		{"www.example.com", false, "reserved: reads as the organization's"},

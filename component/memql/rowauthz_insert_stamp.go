@@ -20,7 +20,7 @@ package memql
 // `insert()` literal and DSL-defined named mutations", with six purely
 // mechanical rules and no named audience. Role-gating it would be a
 // breaking change to a published contract rather than a bug fix. The
-// repo also HAS the gating machinery (`allowInline`, MCP Tier-3 #1535)
+// repo also HAS the gating machinery (`allowInline`, UTCP Tier-3 #1535)
 // and deliberately did not apply it here -- the `insert(` short-circuit
 // fires before `origin` is consulted at all. So the surface stays
 // reachable and the ENGINE supplies the field the bypassed template

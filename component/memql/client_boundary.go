@@ -21,7 +21,7 @@ package memql
 //     answers exactly what the engine answered before the boundary. A client's
 //     own people are judged in two cases. One is when their context carries an
 //     operator's role that is no stand-in (a token minted before a demotion, a
-//     pinned MCP role). The other is when their stored role could not be read
+//     pinned UTCP role). The other is when their stored role could not be read
 //     in a context whose role is not provably theirs (a borrow, an actor the
 //     server built, a token's claims). Both fail closed. One who carries the
 //     non-operator role their own sign-in resolved is never judged and costs
@@ -231,7 +231,7 @@ const subscriptionBoundaryMaxAge = 2 * time.Second
 //
 // Why the sign-in's mark counts and not only the flags: the server builds
 // writers and role-less actors for a person with no flag at all (the durable
-// authoring writes, an @mcp automation run, a procedure replay, an MCP app
+// authoring writes, an @utcp automation run, a procedure replay, an UTCP app
 // session). Those must stay judged by the person's stored role (Task B1b), or
 // a primary person's own automation would read a client's records they no
 // longer may.
@@ -527,7 +527,7 @@ func (e *MemQLEngine) contentIdentityRole(ctx context.Context, userID string) (r
 //     over that caller's sign-in, which auth.RequirePersonSession alone
 //     admits;
 //   - a procedure replay holds no role;
-//   - an MCP session takes its role from configuration or a token's claim;
+//   - an UTCP session takes its role from configuration or a token's claim;
 //   - an authenticated HTTP route builds its actor from the token
 //     (FallbackFromClaims);
 //   - a mesh receiver binds an actor built on the origin node;

@@ -15,7 +15,7 @@ import (
 // memql#1681.
 //
 // Background: a dry run of an automation's text reads that text with
-// memql.DSLConstructSource (memql#1663; the MCP run_automation dry run did,
+// memql.DSLConstructSource (memql#1663; the UTCP run_automation dry run did,
 // before it asked by name), which -- like ExtractFunctionSlices -- prepends
 // the file-top `use <ns>.<construct>.{ ... }` imports to the automation slice.
 // The unified-tree load path instead STRIPS those imports, so only the

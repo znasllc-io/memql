@@ -490,7 +490,7 @@ func (a *App) integrationsIdentity() {
 			in.ClientId, in.RedirectURI, in.State,
 			// Bind the PKCE challenge when the SSO short-circuit was
 			// reached via an OAuth 2.1 /authorize flow (e.g. the claude.ai
-			// MCP connector). The client's /oauth/token exchange presents
+			// UTCP connector). The client's /oauth/token exchange presents
 			// the matching code_verifier, which /oauth/token validates
 			// against this stored challenge. Empty on the legacy
 			// product-SPA SSO path (no PKCE) -- mints a non-PKCE code as before

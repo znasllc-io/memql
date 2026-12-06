@@ -13,7 +13,7 @@ import (
 )
 
 func TestSelfStatusWriterRefreshesEveryRoleWithCurrentLifecycle(t *testing.T) {
-	for _, role := range []NodeType{NodeTypeBFF, NodeTypeAgent, NodeTypePlanner, NodeTypeIdentity, NodeTypeWorkbench, NodeTypeEdge, NodeTypeMCP} {
+	for _, role := range []NodeType{NodeTypeBFF, NodeTypeAgent, NodeTypePlanner, NodeTypeIdentity, NodeTypeWorkbench, NodeTypeEdge, NodeTypeUTCP} {
 		t.Run(string(role), func(t *testing.T) {
 			engine := &stubExecutor{}
 			lifecycle := NewNodeLifecycle()
@@ -142,7 +142,7 @@ func TestSelfStatusWriterSteadyHealthyTicksAdvanceBeyondPruneWindow(t *testing.T
 	engine := &stubExecutor{}
 	lifecycle := NewNodeLifecycle()
 	require.NoError(t, lifecycle.MarkReady())
-	writer := newSelfStatusWriter(&Identity{ID: "self", Type: NodeTypeMCP, Address: "self:50059"}, lifecycle, engine, testLogger())
+	writer := newSelfStatusWriter(&Identity{ID: "self", Type: NodeTypeUTCP, Address: "self:50059"}, lifecycle, engine, testLogger())
 	at := time.Now().UTC().Add(-35 * time.Minute)
 	writer.now = func() time.Time { return at }
 	for i := 0; i < 36; i++ {

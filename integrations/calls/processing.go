@@ -223,7 +223,9 @@ func processingWithdrawn(old []processingTrack, authority map[string]seatAuthori
 }
 
 func processingRoomEligible(r roomRow, p callrules.Policy, now time.Time) bool {
-	if !p.ProcessingEnabled || !r.open() || familyRoom(r) || !r.bounded() || fundingRoomAllowed(r, now) != nil {
+	// A PRIVATE CALL IS NEVER PROCESSED (private_visit.go's file note): it is never leased
+	// to the worker, so no sampler is ever let into it or exempted from reconciliation.
+	if !p.ProcessingEnabled || !r.open() || familyRoom(r) || r.private() || !r.bounded() || fundingRoomAllowed(r, now) != nil {
 		return false
 	}
 	c, e := decodeUsageConfig(r.UsageConfig)
@@ -238,7 +240,7 @@ func processingRoomEligible(r roomRow, p callrules.Policy, now time.Time) bool {
 // again: it was valid when the final lease was granted, the room's media is gone, and an
 // allowance that ran out is often exactly why the room ended.
 func processingEndGrace(r roomRow, p callrules.Policy, j *processingJournal, now time.Time) bool {
-	if !p.ProcessingEnabled || r.open() || r.EndedAt.IsZero() || !now.Before(processingCallEnd(r, j).Add(callrules.ProcessingSpeechGrace)) || familyRoom(r) || !r.bounded() {
+	if !p.ProcessingEnabled || r.open() || r.EndedAt.IsZero() || !now.Before(processingCallEnd(r, j).Add(callrules.ProcessingSpeechGrace)) || familyRoom(r) || r.private() || !r.bounded() {
 		return false
 	}
 	c, e := decodeUsageConfig(r.UsageConfig)
@@ -479,6 +481,11 @@ func (s *Service) processingConsent(ctx context.Context, sess callrules.Session,
 	room = r
 	if seat == nil || r == nil || r.ID != q.RoomID || seat.Identity != q.Identity || !seat.occupying() || !r.open() {
 		return accountRefusal("processing_admission_changed")
+	}
+	// A PRIVATE CALL TAKES NO PROCESSING CHOICE, a withdrawal included: nothing in it is
+	// ever processed, so there is nothing to consent to or to withdraw.
+	if r.private() {
+		return privateRefusal()
 	}
 	if e = s.delegatedEffectAllowed(fresh, site, seat.KeyID); e != nil {
 		return e

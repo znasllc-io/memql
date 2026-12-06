@@ -1,4 +1,4 @@
-//go:build agent || mcp
+//go:build agent || utcp
 
 package worker
 
@@ -20,6 +20,7 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 	workerservice "github.com/znasllc-io/memql/component/worker"
 	"github.com/znasllc-io/memql/core/common"
+	permission "github.com/znasllc-io/memql/core/computerpermission"
 	"github.com/znasllc-io/memql/core/id"
 )
 
@@ -646,6 +647,7 @@ func (i *Integration) handleRequestScope(ctx context.Context, args map[string]an
 	// them.
 	requireLabels := LabelsFromArgs(args["requireLabels"])
 	target := ""
+	registrationID := ""
 	if i.dispatcher != nil {
 		plan, err := i.dispatcher.Router().Plan(ctx, ownerUserId, workerservice.CapabilityHeadless, requireLabels, nil)
 		if err != nil {
@@ -664,6 +666,7 @@ func (i *Integration) handleRequestScope(ctx context.Context, args map[string]an
 			requireLabels = map[string]string{}
 		}
 		requireLabels["machineId"] = candidates[0].MachineId
+		registrationID = candidates[0].RegistrationId
 		target = i.dispatcher.ConsentCardTarget(ctx, ownerUserId, workerservice.CapabilityHeadless, requireLabels, nil)
 	}
 	if target != "" && args["operation"] == nil {
@@ -695,6 +698,50 @@ func (i *Integration) handleRequestScope(ctx context.Context, args map[string]an
 		return nil, fmt.Errorf("computer access requires an owned work run with durable approvals")
 	}
 	subject := map[string]any{"agentId": agentId, "scope": scope, "requireLabels": requireLabels, "intent": intent, "summary": summary, "target": target}
+	if i.dispatcher != nil {
+		if checker, ok := i.dispatcher.permissions.(goalMachineChecker); ok {
+			planID, err := checker.GoalMachinePlanID(ctx, ownerUserId, rc.RunId)
+			if err != nil && !errors.Is(err, permission.ErrGoalReviewRequired) {
+				return nil, err
+			}
+			if planID != "" || errors.Is(err, permission.ErrGoalReviewRequired) {
+				// Bind an independent desktop/HTTP session or opaque command review
+				// to this plan revision and exact device. A bounded action instead
+				// uses the plan directly and can only expand via signed revision.
+				subject["goalPlanApprovalId"], subject["registrationId"] = planID, registrationID
+				operation, _ := args["operation"].(map[string]any)
+				req := Request{OwnerUserId: ownerUserId, AgentId: agentId, RunId: rc.RunId, RequireLabels: requireLabels}
+				if operation != nil {
+					req.Tool, req.Action = asString(operation["tool"]), asString(operation["action"])
+					req.Args, _ = operation["args"].(map[string]any)
+					if permission.SupplementalKind(permissionRequest(req)) == "" {
+						return i.goalMachineReviewResult(ctx, req, operation, target, requireLabels)
+					}
+				} else {
+					operation = map[string]any{"sessionKind": sessionKind}
+				}
+				effect, err := i.dispatcher.PrepareGoalMachineEffect(ctx, ownerUserId, operation, requireLabels)
+				if err != nil {
+					return nil, err
+				}
+				reviewer, ok := i.dispatcher.permissions.(goalMachineReviewer)
+				if !ok {
+					return nil, fmt.Errorf("machine plan review is unavailable")
+				}
+				pending, err := reviewer.ReviewGoalEffect(ctx, ownerUserId, rc.RunId, effect)
+				if err != nil {
+					return nil, err
+				}
+				if pending != "" {
+					return goalMachineStatusResult("awaiting_user", pending, rc.RunId, target, requireLabels), nil
+				}
+				if planID == "" {
+					return nil, fmt.Errorf("the signed goal plan changed; retry this machine request")
+				}
+
+			}
+		}
+	}
 	approvalID := ""
 	if raw, supplied := args["operation"]; supplied {
 		operation, typed := raw.(map[string]any)

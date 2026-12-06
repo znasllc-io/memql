@@ -100,7 +100,6 @@ const (
 // misfiled as a tool call is not shown to the person who asked.
 var codexToolItems = map[string]bool{
 	"commandExecution":   true,
-	"mcpToolCall":        true,
 	"dynamicToolCall":    true,
 	"functionCallOutput": true,
 	"fileChange":         true,
@@ -173,22 +172,6 @@ func (e *rpcError) Error() string {
 	return fmt.Sprintf("%s (code %d)", e.Message, e.Code)
 }
 
-// isFrame reports whether a decoded line is a JSON-RPC message at all.
-//
-// THE `jsonrpc` HEADER IS NOT THE TEST, because codex app-server does not
-// send it. Its README says so ("with the "jsonrpc":"2.0" header omitted on
-// the wire"), and the real codex-cli 0.153.4 omits it on every frame
-// (recorded 2026-09-13: `{"id":1,"result":{"userAgent":...}}`,
-// `{"method":"remoteControl/status/changed","params":{...}}`), while the
-// mcp-server fallback does send it. Requiring the header filed the
-// initialize answer as stdout, so every app-server session hung at Start
-// until its deadline -- and the fakes all sent the header, so no test saw
-// it (the #440 session found it by driving the real binary).
-//
-// So a frame is what JSON-RPC 2.0 makes one: the header, a method (a
-// request or a notification), or an id carrying a result or an error (a
-// response). A JSON line that is none of those -- a structured log line
-// the process printed, say -- is still narration and stays on stdout.
 func (m rpcMessage) isFrame() bool {
 	return m.JSONRPC != "" || m.Method != "" || (m.ID != nil && (len(m.Result) > 0 || m.Error != nil))
 }
@@ -198,21 +181,9 @@ func (m rpcMessage) isFrame() bool {
 // Source: JSON-RPC 2.0, section 5.1.
 const rpcMethodNotFound = -32601
 
-// jsonrpcConn is one JSON-RPC 2.0 conversation with a supervised child
-// over its stdio, framed as one JSON value per line.
-//
-// Source for the framing: codex-rs/app-server/README.md, "stdio
-// (default): newline-delimited JSON". The `codex mcp-server` fallback
-// uses the same framing because stdio MCP does, which is why this type
-// is shared rather than written twice.
-//
-// A LINE THAT IS NOT A PROTOCOL MESSAGE IS KEPT, not dropped. That is
-// the StreamStdout contract, and it is the only reason an app that dies
-// while printing a stack trace leaves the stack trace behind. A
-// json.Decoder over the whole stream would have been shorter and would
-// have swallowed the rest of the session on the first such line.
 type jsonrpcConn struct {
-	proc Process
+	toolCall func(json.RawMessage) (any, error)
+	proc     Process
 
 	writeMu sync.Mutex
 
@@ -242,13 +213,16 @@ type jsonrpcConn struct {
 }
 
 // newJSONRPCConn starts reading proc. The caller owns proc's lifetime.
-func newJSONRPCConn(proc Process, notify func(method string, params json.RawMessage, raw []byte)) *jsonrpcConn {
+func newJSONRPCConn(proc Process, notify func(method string, params json.RawMessage, raw []byte), callbacks ...func(json.RawMessage) (any, error)) *jsonrpcConn {
 	c := &jsonrpcConn{
 		proc:       proc,
 		pending:    make(map[int64]chan rpcMessage),
 		notify:     notify,
 		dead:       make(chan struct{}),
 		stderrDone: make(chan struct{}),
+	}
+	if len(callbacks) > 0 {
+		c.toolCall = callbacks[0]
 	}
 	go c.readStdout()
 	go c.readStderr()
@@ -352,7 +326,18 @@ func (c *jsonrpcConn) route(line []byte) {
 	}
 	switch {
 	case msg.ID != nil && msg.Method != "":
-		c.refuseRequest(*msg.ID, msg.Method)
+		if msg.Method == "item/tool/call" && c.toolCall != nil {
+			go func() {
+				result, err := c.toolCall(msg.Params)
+				if err != nil {
+					result = dynamicResult(false, err.Error())
+				}
+				raw, _ := json.Marshal(result)
+				_ = c.write(rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: raw})
+			}()
+		} else {
+			c.refuseRequest(*msg.ID, msg.Method)
+		}
 	case msg.ID != nil:
 		c.deliver(msg)
 	case msg.Method != "":
@@ -573,24 +558,11 @@ func marshalParams(params any) (json.RawMessage, error) {
 
 // --- the app-server client ------------------------------------------
 
-// codexAppServer runs one Codex session over `codex app-server`.
-//
-// ONE PROCESS FOR THE WHOLE SESSION, one request per turn. That is the
-// opposite of the Claude Code harness next door, and it is the app's
-// choice rather than ours: the app-server owns a connection and takes
-// turns on threads it holds, so a process per turn would throw the
-// thread away and re-create it every time.
-//
-// The consequence worth stating is the one about credentials: because
-// the process outlives the turns, a renewed MCP credential does NOT
-// reach a running Codex. Codex reads its MCP servers out of
-// CODEX_HOME/config.toml at startup, and CODEX_HOME arrives here in
-// Spec.Env. That is also why Spec.MCPConfigPath is not passed on any
-// argv below -- there is no flag for it, and inventing one would fail
-// silently as an unknown argument.
 type codexAppServer struct {
-	spec Spec
-	conn *jsonrpcConn
+	toolContext   context.Context
+	seenToolCalls map[string]bool
+	spec          Spec
+	conn          *jsonrpcConn
 	// knobs are the session's level in Codex's words, settled in Start
 	// before the process exists and put on the thread when it opens.
 	knobs Knobs
@@ -652,7 +624,7 @@ func (h *codexAppServer) Start(ctx context.Context, spec Spec) error {
 	if err != nil {
 		return fmt.Errorf("codex app-server: starting %s failed: %w", spec.Binary, err)
 	}
-	h.conn = newJSONRPCConn(proc, h.handleNotification)
+	h.conn = newJSONRPCConn(proc, h.handleNotification, h.callTool)
 
 	if _, err := h.conn.call(ctx, "codex app-server", codexMethodInitialize, codexInitializeParams()); err != nil {
 		return err
@@ -681,7 +653,7 @@ func codexInitializeParams() map[string]any {
 			"title":   "MemQL Cockpit",
 			"version": "1",
 		},
-		"capabilities": map[string]any{},
+		"capabilities": map[string]any{"experimentalApi": true},
 	}
 }
 
@@ -717,10 +689,15 @@ func (h *codexAppServer) Turn(ctx context.Context, prompt string, sink Sink) (Tu
 
 	state := newCodexTurnState()
 	h.mu.Lock()
+	toolCtx, cancelTools := context.WithCancel(ctx)
+	h.toolContext = toolCtx
+	h.seenToolCalls = make(map[string]bool)
 	h.turn = state
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
+		cancelTools()
+		h.toolContext = nil
 		h.turn = nil
 		h.mu.Unlock()
 	}()
@@ -819,19 +796,19 @@ func (h *codexAppServer) ensureThread(ctx context.Context) error {
 
 	method := codexMethodThreadStart
 	params := map[string]any{
-		"cwd": h.spec.Workspace,
-		// NEVER is not a convenience. There is no person on this end of
-		// the pipe, so an approval request can only be refused (see
-		// refuseRequest), and a thread that asks is a thread that
-		// wastes a round trip to be told no. The session's CODEX_HOME
-		// config grants its authenticated MCP tool list and confines
-		// native commands to the approved workspace. Leave the sandbox
-		// unset here so that permission profile remains authoritative.
+		"cwd":            h.spec.Workspace,
 		"approvalPolicy": "never",
 	}
 	if ref := strings.TrimSpace(h.spec.ResumeRef); ref != "" {
 		method = codexMethodThreadResume
 		params = map[string]any{"threadId": ref, "cwd": h.spec.Workspace}
+	}
+	if method == codexMethodThreadStart && h.spec.Tools != nil && !h.spec.InferenceOnly {
+		var dynamic []map[string]any
+		for _, tool := range h.spec.Tools.Tools() {
+			dynamic = append(dynamic, map[string]any{"type": "function", "name": tool.Name, "inputSchema": tool.InputSchema, "description": tool.Description})
+		}
+		params["dynamicTools"] = dynamic
 	}
 	if h.spec.InferenceOnly {
 		// The supplied prompt owns the instructions for this single invocation.
@@ -882,20 +859,6 @@ func (h *codexAppServer) ensureThread(ctx context.Context) error {
 	return nil
 }
 
-// applyKnobs puts the session's level on a thread/start or thread/resume.
-//
-// The model is the typed `model` both methods take. The effort rides
-// `config` as model_reasoning_effort -- the configuration key the design
-// record names, spelled as Codex 0.153.4 reads it from config.toml -- and
-// NOT as turn/start's `effort`, because the THREAD is where the app states
-// what it runs at: its answer carries `reasoningEffort`, and an effort sent
-// per turn would leave that statement describing a setting the turns no
-// longer use. A knob left empty is left out, and Codex decides it exactly
-// as it did before levels existed -- from its OWN defaults, not the
-// operator's ~/.codex/config.toml: the session runs under a per-session
-// CODEX_HOME that holds only MemQL's MCP server and a link to auth.json
-// (appsession/mcpconfig.go, layoutCodex), so "unset" here means the
-// account's default model at that model's default effort.
 func (h *codexAppServer) applyKnobs(params map[string]any) {
 	if h.knobs.Model != "" {
 		params["model"] = h.knobs.Model
@@ -1184,8 +1147,9 @@ type codexMessage struct {
 // facts before it knows which turn it is and reconciles when the id
 // lands.
 type codexTurnState struct {
-	mu     sync.Mutex
-	turnID string
+	identified chan struct{}
+	mu         sync.Mutex
+	turnID     string
 	// idKnown separates "not told yet" from "told, and it was empty".
 	idKnown bool
 
@@ -1216,7 +1180,7 @@ type codexTurnState struct {
 }
 
 func newCodexTurnState() *codexTurnState {
-	return &codexTurnState{deltas: make(map[string]bool), phases: make(map[string]string), answerDeltas: make(map[string]bool), done: make(chan struct{})}
+	return &codexTurnState{identified: make(chan struct{}), deltas: make(map[string]bool), phases: make(map[string]string), answerDeltas: make(map[string]bool), done: make(chan struct{})}
 }
 
 // match reports whether a notification belongs to this turn.
@@ -1240,6 +1204,9 @@ func (t *codexTurnState) matchLocked(turnID string) bool {
 func (t *codexTurnState) setTurnID(id string) {
 	t.mu.Lock()
 	t.turnID = id
+	if !t.idKnown && t.identified != nil {
+		close(t.identified)
+	}
 	t.idKnown = true
 	t.mu.Unlock()
 	t.settle()
@@ -1470,4 +1437,48 @@ func codexJSONValue(text string) ([]byte, bool) {
 		return nil, false
 	}
 	return []byte(trimmed), true
+}
+
+func dynamicResult(success bool, text string) any {
+	return map[string]any{"success": success, "contentItems": []map[string]string{{"type": "inputText", "text": text}}}
+}
+
+// callTool runs on behalf of exactly one active provider turn. The worker
+// selects the address and credential from the authenticated manual.
+func (h *codexAppServer) callTool(params json.RawMessage) (any, error) {
+	var call struct {
+		ThreadID  string          `json:"threadId"`
+		TurnID    string          `json:"turnId"`
+		CallID    string          `json:"callId"`
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(params, &call); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	ctx := h.toolContext
+	if h.spec.Tools == nil || h.spec.InferenceOnly || ctx == nil || h.turn == nil || call.ThreadID != h.threadID || call.TurnID == "" || call.CallID == "" || h.seenToolCalls[call.CallID] {
+		h.mu.Unlock()
+		return nil, errors.New("tool call is outside this session or has already been received")
+	}
+	state := h.turn
+	h.seenToolCalls[call.CallID] = true
+	h.mu.Unlock()
+	select {
+	case <-state.identified:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	state.mu.Lock()
+	valid := state.turnID == call.TurnID
+	state.mu.Unlock()
+	if !valid {
+		return nil, errors.New("tool turn is no longer active")
+	}
+	raw, err := h.spec.Tools.Call(ctx, call.Tool, call.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	return codexToolResult(raw), nil
 }

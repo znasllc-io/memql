@@ -138,7 +138,7 @@ shape appSession workerAppSessionFull {
   appSessionRef
   credentialRef
   credentialExpiresAt
-  mcpEndpoint
+  utcpEndpoint
   errorMessage
   cancelReason
   startedAt

@@ -447,7 +447,7 @@ var lifecycleChecks = map[string]bool{
 
 // procedureTools is the CLOSED set of tools the fixture app speaks. One, and
 // the reason is the learning pipeline's rather than the fixture's:
-// component/procedure drops a pure read (fetch, fs_read, mcp) that no later
+// component/procedure drops a pure read (fetch, fs_read, utcp) that no later
 // step consumes, so a lifecycle made of them would learn nothing, and the fake
 // world has no filesystem for fs_write to reach. A command on the fake machine
 // is performed, recorded, counted and replayable.

@@ -27,7 +27,7 @@ const (
 	// copy that has already travelled 16. It replaced a TTL of 3, which is
 	// shorter than paths that exist in the cloud's own topology once every
 	// stream carries events both ways (an edge on one bff to an edge on the
-	// other is four links; an mcp parented on an edge, five).
+	// other is four links; an utcp parented on an edge, five).
 	//
 	// Sixteen is not tuned to a topology. A node relays a first sighting once,
 	// so every first-sighting path is a simple path and, in a mesh of
@@ -58,7 +58,7 @@ const (
 // peer this node holds a stream to, whichever node opened it: a dialed
 // connection, or the push half of a stream the peer opened to this node
 // (inbound_stream.go). Before that epic events went only along OUTBOUND dials,
-// and a node nobody dialed -- the edge, a product bff, mcp -- heard nothing.
+// and a node nobody dialed -- the edge, a product bff, utcp -- heard nothing.
 // Design record: docs/superpowers/specs/2026-09-22-mesh-event-delivery-design.md.
 type EventBridge struct {
 	*component.Component

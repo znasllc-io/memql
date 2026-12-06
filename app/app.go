@@ -49,11 +49,14 @@ import (
 // Overrides holds injectable factory functions for testing.
 // When a field is nil, the real implementation is used.
 type Overrides struct {
-	NewDatabase       func(args ...database.DatabaseArg) (*memoryNodesDatabase.MemoryNodesDatabase, error)
-	NewHTTPServer     func(args ...server.ServerArg) (*server.Server, error)
-	NewEngine         func(db *bun.DB, args ...component.Arg) (*memql.MemQLEngine, error)
-	FatalWithLogger   func(logger *slog.Logger, msg string, args ...any)
-	LoadServiceEnvOpt func() (service.ServiceEnvOptions, error)
+	// AuthenticatedHTTPRoutes binds trusted carrier handlers behind the same
+	// bearer verification and standing checks as the standard UTCP listener.
+	AuthenticatedHTTPRoutes func(*http.ServeMux, AuthenticatedHTTPRuntime)
+	NewDatabase             func(args ...database.DatabaseArg) (*memoryNodesDatabase.MemoryNodesDatabase, error)
+	NewHTTPServer           func(args ...server.ServerArg) (*server.Server, error)
+	NewEngine               func(db *bun.DB, args ...component.Arg) (*memql.MemQLEngine, error)
+	FatalWithLogger         func(logger *slog.Logger, msg string, args ...any)
+	LoadServiceEnvOpt       func() (service.ServiceEnvOptions, error)
 	// AssertUnauthenticatedSurface is the boot check that every route
 	// reachable without auth middleware is declared (memql#2939). Injectable
 	// so the wiring test can drive its error path without a mutable global or
@@ -68,6 +71,15 @@ type Overrides struct {
 	// it guards opens on verifier-CONSUMING nodes, which is precisely where the
 	// check above does not run.
 	AssertSelfAuthenticatedSurface func() error
+}
+
+// AuthenticatedHTTPRuntime supplies the initialized engine and the existing
+// request and write-coordination pool resolvers to a carrier's routes.
+type AuthenticatedHTTPRuntime struct {
+	Engine    *memql.MemQLEngine
+	RequestDB func() *bun.DB
+	GateDB    func() *sql.DB
+	Logger    *slog.Logger
 }
 
 // App holds the shared state accumulated across bootstrap phases.

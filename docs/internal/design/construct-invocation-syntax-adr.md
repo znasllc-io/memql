@@ -125,7 +125,7 @@ name resolves unambiguously.)
 
 ## Decision 4 -- capabilities are imported; the declaration shape
 
-Capabilities (`fs.*`, `shell.*`, `http.*`, `integration.*`, `mcp.*`) are the most
+Capabilities (`fs.*`, `shell.*`, `http.*`, `integration.*`, `utcp.*`) are the most
 side-effecting things in the system, so they are **never ambient, always
 imported**, at the **verb** level -- consistent with every other `use`:
 
@@ -200,7 +200,7 @@ invoked as `spec("name")`).
 | `capability` | `capability <name>(args)` (only inside an action) | no (declaration: `args` only) |
 | `automation` | `automation <name>(args)` / triggered | no (`step` blocks) |
 | `builtin` | `builtin <name>(args)` | no (Go-backed) |
-| `tool` | invoked by AI / MCP | no (`@handler`) |
+| `tool` | invoked by AI / UTCP | no (`@handler`) |
 | **language** (operators, collection lambdas, control flow) | **bare, no kind prefix** | n/a |
 
 ## Consequences
@@ -237,6 +237,6 @@ rather than blocking the epic:
   carried there (it also adds the semantic "construct call must carry its kind
   prefix" cross-ref check).
 - **Capability catalog + surface resolver** ([#2330](https://github.com/znasllc-io/memql/issues/2330),
-  the original Story 8). The full `fs.*`/`shell.*`/`http.*`/`integration.*`/`mcp.*`
+  the original Story 8). The full `fs.*`/`shell.*`/`http.*`/`integration.*`/`utcp.*`
   vocabulary and the capability->surface coverage/resolver. Capability-arg
   type-checking stays lenient until this lands.

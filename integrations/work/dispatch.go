@@ -793,7 +793,12 @@ func (i *Integration) OpenDirectGoal(ctx context.Context, g DirectGoal) (goalId,
 	if err != nil {
 		return "", "", err
 	}
+	if err := i.enrollHumanGoal(ctx, goalId, owner); err != nil {
+		return "", "", err
+	}
+	parent := delegatingRun(ctx, g.ParentRunID)
 	if err := st.createGoalRow(scoped, goalSeed{
+		ParentRunID:  parent,
 		GoalId:       goalId,
 		Statement:    statement,
 		Origin:       "user",
@@ -818,6 +823,7 @@ func (i *Integration) OpenDirectGoal(ctx context.Context, g DirectGoal) (goalId,
 	}
 
 	if err := st.createRunRow(scoped, runSeed{
+		ParentRunID:        parent,
 		Spine:              spine,
 		ExecutionAuthority: authority,
 		RunId:              runId,

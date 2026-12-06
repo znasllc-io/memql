@@ -125,7 +125,7 @@ func (e *MemQLEngine) askWorkConversationBuiltin(ctx context.Context, args map[s
 		return nil, fmt.Errorf("goal is unavailable")
 	}
 	statement, _ := goals[0]["statement"].(string)
-	title := boundedMemoryText(statement, 100)
+	title := askTurnWorkTitle(run, AskTurn{Prompt: statement})
 	call, _ = parser.RenderCall("createAskConversation", map[string]any{"requestId": "work-" + BareShortId(runID), "title": title})
 	result, err = e.Execute(ctx, "mutation "+call)
 	if err != nil {
@@ -155,7 +155,7 @@ func (e *MemQLEngine) askWorkConversationBuiltin(ctx context.Context, args map[s
 		if !ok {
 			at = time.Now().UTC()
 		}
-		transcript.Turns = []AskTurn{{ID: "work-" + BareShortId(runID), Prompt: statement, RunID: BareShortId(runID), GoalID: BareShortId(fmt.Sprint(run["goalId"])), State: "queued", StartedAt: at, Background: true, Activity: []WorkEvent{}}}
+		transcript.Turns = []AskTurn{{ID: "work-" + BareShortId(runID), Prompt: statement, WorkTitle: title, RunID: BareShortId(runID), GoalID: BareShortId(fmt.Sprint(run["goalId"])), State: "queued", StartedAt: at, Background: true, Activity: []WorkEvent{}}}
 		if err = e.askSave(ctx, id, title, transcript); err != nil {
 			return nil, err
 		}

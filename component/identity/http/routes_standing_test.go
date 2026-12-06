@@ -264,11 +264,11 @@ func TestAnEnrolmentTokenIsNotAskedAboutASession(t *testing.T) {
 // One function is exempt by name, and the exemption is tied to the check it
 // makes instead: remove that check and this fails too.
 func TestEveryBearerRouteAsksWhetherTheSessionStands(t *testing.T) {
-	// callkeyActor asks MORE than sessionStands does: the browser's own
+	// browserPasskeyActor asks MORE than sessionStands does: the browser's own
 	// refresh cookie must name the same unrevoked, unexpired session
 	// (browserSessionMatches), the person must be active, and the token's
 	// counter must equal the row's.
-	exempt := map[string]string{"callkeyActor": "browserSessionMatches"}
+	exempt := map[string]string{"browserPasskeyActor": "browserSessionMatches"}
 
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(".")
@@ -319,5 +319,5 @@ func TestEveryBearerRouteAsksWhetherTheSessionStands(t *testing.T) {
 		"an access token is verified in one place in this package, so that there is one place to ask what follows")
 	// The routes as they stand. A new caller of requireBearer lands here; say
 	// what it is in the comment above the handler, then add it.
-	require.Equal(t, []string{"callkeyActor", "handleBadgeGrant", "requirePasskeyEnroller", "requireStandingBearer"}, askers)
+	require.Equal(t, []string{"browserPasskeyActor", "handleBadgeGrant", "requirePasskeyEnroller", "requireStandingBearer"}, askers)
 }

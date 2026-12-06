@@ -36,7 +36,7 @@ import (
 //     that deliberately ignores row-authz narrowing: a hostname another user's
 //     site holds must still collide even though this caller cannot see that
 //     row. The front-door hosts are in the same check, because api / identity /
-//     mcp / portal / os / the apex are served by rules this cluster ships and a
+//     utcp / portal / os / the apex are served by rules this cluster ships and a
 //     binding claiming one would be a certificate request for the platform's
 //     own sign-in host.
 //

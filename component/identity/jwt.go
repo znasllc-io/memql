@@ -113,7 +113,7 @@ const (
 	// gate (AnalysisTemplate) uses for its authenticated query; PATs stay the
 	// human-CLI credential.
 	ClassServiceAccount = "service_account"
-	// ClassAppSession marks a delegated app run's MCP back-channel
+	// ClassAppSession marks a delegated app run's UTCP back-channel
 	// credential (memql#4857). It is NOT ClassServiceAccount, and the
 	// distinction is the whole point of the class existing.
 	//

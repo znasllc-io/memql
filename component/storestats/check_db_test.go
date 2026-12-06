@@ -558,41 +558,55 @@ func TestAnOrderWhoseRefundsDoNotAddUpToShopifysTotalDisagrees(t *testing.T) {
 	}
 }
 
-// TWO CHECKS AT ONCE LEAVE ONE ANSWER: two calls carry the same store's pass
-// on together; one ends it, the other leaves the store, and the pass counts
-// the one fact deleted by hand once.
+// beforeFirstCheckWrite lets another replica finish after this replica has
+// observed the idle pass, before it acquires the lock to start one.
+type beforeFirstCheckWrite struct {
+	run func()
+}
+
+func (h *beforeFirstCheckWrite) BeforeQuery(ctx context.Context, ev *bun.QueryEvent) context.Context {
+	if h.run != nil && strings.HasPrefix(ev.Query, "LOCK TABLE store_sales_store ") {
+		run := h.run
+		h.run = nil
+		run()
+	}
+	return ctx
+}
+
+func (*beforeFirstCheckWrite) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// Two checks that observed the same idle state leave the first completed
+// result intact. A later call that observed that completion starts a new pass.
 func TestTwoChecksAtOnceLeaveOneAnswer(t *testing.T) {
 	i, id := runStore(t)
 	mirrorThreeLines(t, id)
 	settle(t, i, id)
 	exec(t, `DELETE FROM store_sales_line_fact WHERE store_id = ? AND line_gid = ?`, id, lineOne)
 	at := time.Now().Add(checkAhead)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	ended := 0
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			finished, err := checkStore(checkCtx(t), i, id, at, checkPagesPerRun, wholesaleState{}, nil)
-			if err != nil {
-				t.Error(err)
-			}
-			if finished {
-				mu.Lock()
-				ended++
-				mu.Unlock()
-			}
-		}()
+	other := testIntegration(t)
+	var otherFinished bool
+	var otherErr error
+	hook := &beforeFirstCheckWrite{run: func() {
+		otherFinished, otherErr = checkStore(checkCtx(t), other, id, at.Add(time.Millisecond), checkPagesPerRun, wholesaleState{}, nil)
+	}}
+	db := i.bunDB().WithQueryHook(hook)
+	i.bunDB = func() *bun.DB { return db }
+	finished, err := checkStore(checkCtx(t), i, id, at, checkPagesPerRun, wholesaleState{}, nil)
+	if err != nil || otherErr != nil {
+		t.Fatalf("concurrent check errors: %v, %v", err, otherErr)
 	}
-	wg.Wait()
 	row, _ := checkRowOf(t, id)
-	if ended != 1 || row.PassStartedAt.Valid || row.LastMismatched != 1 || row.LastRepaired != 1 {
-		t.Errorf("two checks at once: %d ended the pass, under way %v, mismatched %d, repaired %d; want one, ended, 1 and 1",
-			ended, row.PassStartedAt.Valid, row.LastMismatched, row.LastRepaired)
+	if finished || !otherFinished || row.PassStartedAt.Valid || row.LastMismatched != 1 || row.LastRepaired != 1 {
+		t.Fatalf("delayed check finished %v, intervening check finished %v, under way %v, mismatched %d, repaired %d; want false, true, false, 1 and 1",
+			finished, otherFinished, row.PassStartedAt.Valid, row.LastMismatched, row.LastRepaired)
 	}
 	if lineFactsOf(t, id)[lineOne] == nil {
-		t.Error("the line deleted by hand was not restored")
+		t.Fatal("the line deleted by hand was not restored")
+	}
+	finished, err = checkStore(checkCtx(t), i, id, at.Add(2*time.Millisecond), checkPagesPerRun, wholesaleState{}, nil)
+	row, _ = checkRowOf(t, id)
+	if err != nil || !finished || row.LastMismatched != 0 || row.LastRepaired != 0 {
+		t.Fatalf("subsequent check: finished %v, error %v, mismatched %d, repaired %d; want a clean completed pass", finished, err, row.LastMismatched, row.LastRepaired)
 	}
 }
 

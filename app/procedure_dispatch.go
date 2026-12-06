@@ -12,8 +12,8 @@ import (
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/language/ast"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
-	"github.com/znasllc-io/memql/component/mcp"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/component/utcp"
 	"github.com/znasllc-io/memql/component/work"
 	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/integrations/planner"
@@ -101,7 +101,7 @@ type procedureHost interface {
 // procedureAgentResolver answers the owner's reasoning agent.
 type procedureAgentResolver func(ctx context.Context, owner string) (planner.ReasoningAgent, error)
 
-// procedureToolCatalog is the MemQL tool registry, narrowed to what an `mcp`
+// procedureToolCatalog is the MemQL tool registry, narrowed to what an `utcp`
 // step needs.
 type procedureToolCatalog interface {
 	// kindOf answers what the named tool's handler calls -- a construct kind
@@ -113,9 +113,9 @@ type procedureToolCatalog interface {
 	execute(ctx context.Context, name string, args map[string]any) (string, error)
 }
 
-// procedureMCPServer is the name a MemQL tool call arrives under when an app
-// spells the server (`mcp__memql__<tool>`, Codex's {server, tool}).
-const procedureMCPServer = "memql"
+// procedureUTCPServer is the name a MemQL tool call arrives under when an app
+// reports the direct tool target.
+const procedureUTCPServer = "memql"
 
 // procedureReadCap bounds a read. It is the workbench's own fs_read ceiling;
 // asking for more is answered with a truncated read, which cannot be digested
@@ -147,10 +147,10 @@ func runProcedureStep(
 		res, err = runProcedureRead(ctx, host, args)
 	case work.StepTypeFetch:
 		res, err = runProcedureFetch(ctx, host, args)
-	case work.StepTypeMCP:
-		res, err = runProcedureMCP(ctx, tools, agents, req, args)
+	case work.StepTypeUTCP:
+		res, err = runProcedureUTCP(ctx, tools, agents, req, args)
 	default:
-		err = fmt.Errorf("%q is not a tool a replay can run (exec, fs_write, fs_read, fetch, mcp)", req.Tool)
+		err = fmt.Errorf("%q is not a tool a replay can run (exec, fs_write, fs_read, fetch, utcp)", req.Tool)
 	}
 	if err != nil {
 		var unavailable *procedureUnavailable
@@ -382,11 +382,11 @@ func runProcedureFetch(ctx context.Context, host procedureHost, args map[string]
 	return procedure.DispatchResult{Observation: obs, Output: out}, nil
 }
 
-// runProcedureMCP runs a recorded call back into MemQL. It runs IN THE
+// runProcedureUTCP runs a recorded call back into MemQL. It runs IN THE
 // CLUSTER whatever the procedure's target, because that is where the app's
-// call ran too: over MCP, as its owner.
+// call ran too: over UTCP, as its owner.
 //
-// A REPLAYED MCP STEP RUNS ONLY A TOOL THAT READS, IN EVERY MODE. Its handler
+// A REPLAYED UTCP STEP RUNS ONLY A TOOL THAT READS, IN EVERY MODE. Its handler
 // must call a query; a mutation, a logic, a builtin, an automation or a webhook
 // could write. The recorded call ran under the app session's credential, which
 // is pinned to the read/query surface, while a replay acts for the owner with
@@ -394,7 +394,7 @@ func runProcedureFetch(ctx context.Context, host procedureHost, args map[string]
 // recording could not have, with more authority than it had. A
 // shadow writes nothing anyway; a canary or trusted replay is held to the
 // recording.
-func runProcedureMCP(
+func runProcedureUTCP(
 	ctx context.Context,
 	tools procedureToolCatalog,
 	agents procedureAgentResolver,
@@ -409,15 +409,15 @@ func runProcedureMCP(
 	if name == "" {
 		return procedure.DispatchResult{}, fmt.Errorf("it names no MemQL tool (its arguments are %s)", procedureKeyList(args))
 	}
-	if server, _ := args["server"].(string); strings.TrimSpace(server) != "" && strings.TrimSpace(server) != procedureMCPServer {
-		return procedure.DispatchResult{}, fmt.Errorf("it called %q on the %q MCP server, and only a call back into MemQL is replayable", name, server)
+	if server, _ := args["server"].(string); strings.TrimSpace(server) != "" && strings.TrimSpace(server) != procedureUTCPServer {
+		return procedure.DispatchResult{}, fmt.Errorf("it called %q on the %q UTCP server, and only a call back into MemQL is replayable", name, server)
 	}
 	kind, registered := tools.kindOf(name)
 	if !registered {
 		return procedure.DispatchResult{}, fmt.Errorf("%q is not a registered MemQL tool, so there is nothing here to call", name)
 	}
 	if kind != "query" {
-		return procedure.DispatchResult{}, fmt.Errorf("%q calls a %s, and a replayed MCP step runs only a tool that reads: the recorded call ran under the app session's credential, pinned to the read/query surface, and a replay asks for no more than the recording had", name, kind)
+		return procedure.DispatchResult{}, fmt.Errorf("%q calls a %s, and a replayed UTCP step runs only a tool that reads: the recorded call ran under the app session's credential, pinned to the read/query surface, and a replay asks for no more than the recording had", name, kind)
 	}
 	if agents == nil {
 		return procedure.DispatchResult{}, fmt.Errorf("this node cannot resolve the owner's reasoning agent, whose id a replayed call carries in place of a recorded one")
@@ -440,9 +440,9 @@ func runProcedureMCP(
 	}
 
 	// AS THE APP'S CALL RAN (memql#5438). Only an app session records
-	// (component/mcp/recording.go), and the MCP surface calls a tool as a
+	// (component/utcp/recording.go), and the UTCP surface calls a tool as a
 	// PERSON: the session's owner, holding the role the session's credential
-	// names, marked WithMCPHumanCaller. The replay used to run as the owner's
+	// names, marked WithUTCPHumanCaller. The replay used to run as the owner's
 	// reasoning AGENT instead, stamped with the agent row's roleSlug
 	// ("assistant", or "system-planner", which is no agent role at all), so
 	// every tool gate was decided on the wrong axis: @requiresAgentRole
@@ -452,7 +452,7 @@ func runProcedureMCP(
 	// So the replay is decided by the actor the surface built for the
 	// recording: the owner, holding NO role -- an app session's credential
 	// carries no role claim and the HTTP head takes a session's role from the
-	// claim (component/mcp's TestAnAppSessionActsAsItsOwnerHoldingNoRole pins
+	// claim (component/utcp's TestAnAppSessionActsAsItsOwnerHoldingNoRole pins
 	// that; if it ever holds a role there, it must hold the same one here).
 	// NOT the owner's own rank, which the principal table would answer for a
 	// stand-in (component/memql tool_gate.go): that would admit a rank-floored
@@ -463,31 +463,31 @@ func runProcedureMCP(
 	//
 	// ContextWithUserActor supplies the claims and TokenInfo an owner's call
 	// carries; the actor that decides is replaced with the recording's. The
-	// MCP marker lets a recorded @autoInjected value stand where the server has
+	// UTCP marker lets a recorded @autoInjected value stand where the server has
 	// none, and the server's own owner and agent still win over recorded ones
 	// as ARGUMENTS -- which values a replay may be handed, not who is calling.
 	callCtx := auth.ContextWithUserActor(ctx, req.OwnerUserId)
 	callCtx = auth.ContextWithAccess(callCtx, &auth.AccessContext{UserId: req.OwnerUserId})
-	callCtx = memql.WithMCPHumanCaller(callCtx, "")
-	callCtx = memql.WithMCPToolExecution(callCtx)
+	callCtx = memql.WithUTCPHumanCaller(callCtx, "")
+	callCtx = memql.WithUTCPToolExecution(callCtx)
 	callCtx = common.ContextWithToolDefaults(callCtx, map[string]any{"ownerUserId": req.OwnerUserId, "agentId": agent.Id})
 
 	raw, err := tools.execute(callCtx, name, callArgs)
 	if err != nil {
 		return procedure.DispatchResult{}, fmt.Errorf("%q did not run: %w", name, err)
 	}
-	isError, resultType := mcp.RecordedToolObservables(raw)
+	isError, resultType := utcp.RecordedToolObservables(raw)
 	return procedure.DispatchResult{
 		Observation: work.StepObservation{IsError: &isError, ResultType: resultType},
 		Output: map[string]any{
-			"action":     "mcp",
+			"action":     "utcp",
 			"tool":       name,
 			"kind":       kind,
 			"isError":    isError,
 			"resultType": resultType,
 			"digest":     procedureDigest(raw),
 		},
-		// A read delivers nothing, and a read is all a replayed MCP step runs.
+		// A read delivers nothing, and a read is all a replayed UTCP step runs.
 		Delivered: false,
 	}, nil
 }

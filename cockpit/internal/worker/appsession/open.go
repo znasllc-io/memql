@@ -38,7 +38,7 @@ const openWatchInterval = 250 * time.Millisecond
 //
 // openCommand resolves the platform's way of showing a window
 // (platformOpenCommand, unless a test says otherwise).
-func launchOpen(ctx context.Context, spec apps.Spec, workspace, prompt string, env []string, configPath, exitFile string,
+func launchOpen(ctx context.Context, spec apps.Spec, workspace, prompt string, env []string, exitFile string,
 	openCommand func(script string) ([]string, string, error)) (*child, string, error) {
 	// Preflight 1: the app itself. `open -a Terminal` succeeds whether
 	// or not the command inside the window exists, so without this the
@@ -53,7 +53,7 @@ func launchOpen(ctx context.Context, spec apps.Spec, workspace, prompt string, e
 	}
 	_ = os.Remove(exitFile)
 
-	script, err := writeOpenLauncher(spec, workspace, prompt, env, configPath, exitFile)
+	script, err := writeOpenLauncher(spec, workspace, prompt, env, exitFile)
 	if err != nil {
 		return nil, "", err
 	}
@@ -174,20 +174,12 @@ func readOpenExitFile(path string) (int, bool) {
 	return int(code), true
 }
 
-// writeOpenLauncher renders the shell script the terminal runs.
-//
-// The environment is exported INSIDE the script rather than inherited: a
-// terminal launched through `open -a` on macOS gets the login
-// environment, not the worker's, so anything the session needs has to be
-// stated here. The session bearer is deliberately not among those things
-// -- it lives in the MCP configuration file and nowhere else, and a
-// script is exactly the kind of file that gets left behind and read.
-func writeOpenLauncher(spec apps.Spec, workspace, prompt string, env []string, configPath, exitFile string) (string, error) {
+func writeOpenLauncher(spec apps.Spec, workspace, prompt string, env []string, exitFile string) (string, error) {
 	args := spec.InteractiveArgs(prompt)
 	if spec.ID == apps.IDClaudeCode {
 		// The interactive door previously discovered the shared project config.
 		// Use the same explicit private path as the automated Claude harness.
-		args = append([]string{"--mcp-config", configPath, "--strict-mcp-config", "--"}, args...)
+		args = append([]string{"--strict-mcp-config", "--"}, args...)
 	}
 
 	var b strings.Builder

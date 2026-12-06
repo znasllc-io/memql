@@ -82,7 +82,8 @@ func TestWorkDBWholePromptSurvivesNestedPermissionResumes(t *testing.T) {
 		require.NoError(t, err)
 		return memql.MaterializeRows(r)
 	}
-	write("createWorkGoal", map[string]any{"goalId": goalID, "statement": "Synthetic whole-prompt instruction through nested waits", "origin": "user"})
+	// A standing responsibility uses the per-command permission waits exercised below.
+	write("createWorkGoal", map[string]any{"goalId": goalID, "statement": "Synthetic whole-prompt instruction through nested waits", "origin": "responsibility"})
 	write("createWorkRun", map[string]any{"runId": runID, "goalId": goalID, "automationName": "parent", "templateFingerprint": triggers[0].template.members["parent"].DefinitionFingerprint(id.New()), "mode": "live", "status": "running", "startedAt": time.Now().UTC().Format(time.RFC3339Nano)})
 	write("updateWorkRun", map[string]any{"runId": runID, "spent": map[string]any{"modelCalls": 3, "tokensLocal": 700, "retries": 2}})
 	decide := func(id, decision string, answer map[string]any) {

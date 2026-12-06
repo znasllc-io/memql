@@ -23,7 +23,7 @@ export function nodeIcon(nodeType: string): ReactNode {
       return <SquareTerminal {...props} />;
     case "edge":
       return <Globe {...props} />;
-    case "mcp":
+    case "utcp":
       return <Plug {...props} />;
     case "identity":
       return <Fingerprint {...props} />;

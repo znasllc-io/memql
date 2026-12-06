@@ -13,7 +13,7 @@ import "testing"
 // POST /register is an UNAUTHENTICATED WRITE that anyone able to reach identity
 // can use to create v1:identity:oauthClient rows, and to choose the client_name
 // a human later sees on the consent screen. Under one-cluster-per-customer
-// (#3700 D1) most clusters never route mcp.<domain> and have no DCR consumer at
+// (#3700 D1) most clusters never route utcp.<domain> and have no DCR consumer at
 // all, so on those it is a standing endpoint serving nothing. It was also one
 // half of the CORS escalation in #3716 -- unauthenticated rows becoming an
 // input to a different trust decision -- which is the durable argument for
@@ -21,7 +21,7 @@ import "testing"
 //
 // It cannot be softened into an approval gate (the point of DCR is completing
 // the flow with no human present) and it cannot be derived from whether the
-// cluster routes MCP (MEMQL_MCP_PUBLIC_URL comes from MEMQL_DOMAIN since #3704,
+// cluster routes UTCP (MEMQL_UTCP_PUBLIC_URL comes from MEMQL_DOMAIN since #3704,
 // so it is set everywhere). So it is a per-cluster binary, and the safe side is
 // the default.
 //
@@ -45,9 +45,9 @@ func TestOAuthDCRDefaultsToDisabled(t *testing.T) {
 		t.Error("OAuthDCREnabled defaults to TRUE.\n" +
 			"RFC 7591 dynamic client registration is an unauthenticated write endpoint: " +
 			"anyone who can reach identity can create v1:identity:oauthClient rows and pick " +
-			"the client_name a human sees on the consent screen. Most clusters route no MCP " +
+			"the client_name a human sees on the consent screen. Most clusters route no UTCP " +
 			"host and have no consumer for it (memql#3719, owner decision). Clusters that " +
-			"expose MCP opt in with MEMQL_IDENTITY_OAUTH_DCR_ENABLED=true.")
+			"expose UTCP opt in with MEMQL_IDENTITY_OAUTH_DCR_ENABLED=true.")
 	}
 }
 
@@ -59,7 +59,7 @@ func TestOAuthDCRDefaultsToDisabled(t *testing.T) {
 // The accepted spellings are envBool's, which deliberately tolerates the
 // yes/no + on/off convention some env systems use as well as strconv.ParseBool's
 // set. All of them are listed here because anything reading this flag OUTSIDE
-// the identity Config loader has to agree with this set -- app/transport_mcp.go's
+// the identity Config loader has to agree with this set -- app/transport_utcp.go's
 // boot warning reads the same variable and would otherwise fire spuriously on a
 // cluster that had correctly enabled DCR with "yes".
 func TestOAuthDCROptInIsHonoured(t *testing.T) {
@@ -73,7 +73,7 @@ func TestOAuthDCROptInIsHonoured(t *testing.T) {
 			}
 			if !cfg.OAuthDCREnabled {
 				t.Errorf("MEMQL_IDENTITY_OAUTH_DCR_ENABLED=%q did not enable DCR. A cluster "+
-					"exposing an MCP surface must be able to turn registration on with one "+
+					"exposing an UTCP surface must be able to turn registration on with one "+
 					"env var (memql#3719).", v)
 			}
 		})

@@ -1,4 +1,4 @@
-//go:build agent || mcp
+//go:build agent || utcp
 
 package app
 

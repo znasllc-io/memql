@@ -19,10 +19,11 @@ import (
 var callsConcepts = []string{
 	"v1:calls:agentAdmissionState", "v1:calls:agentPortrait",
 	"v1:calls:bookingPage",
+	"v1:calls:cameraReportAddress", "v1:calls:cameraViewing",
 	"v1:calls:commerceState",
 	"v1:calls:credential", "v1:calls:delegationState", "v1:calls:familyState", "v1:calls:history", "v1:calls:historyReceipt", "v1:calls:historySync",
 	"v1:calls:invitationBudget", "v1:calls:invitationLink", "v1:calls:invitationReceipt",
-	"v1:calls:key", "v1:calls:mediaServer", "v1:calls:mediaSignalState", "v1:calls:messageRate", "v1:calls:messageReceipt", "v1:calls:observationState", "v1:calls:policy", "v1:calls:processingRate", "v1:calls:processingReceipt", "v1:calls:processingState", "v1:calls:queueEntry",
+	"v1:calls:key", "v1:calls:mediaServer", "v1:calls:mediaSignalState", "v1:calls:messageRate", "v1:calls:messageReceipt", "v1:calls:observationState", "v1:calls:policy", "v1:calls:privateRoom", "v1:calls:processingRate", "v1:calls:processingReceipt", "v1:calls:processingState", "v1:calls:queueEntry",
 	"v1:calls:reportAccessAudit", "v1:calls:reportCase", "v1:calls:resourceState", "v1:calls:room", "v1:calls:scheduledCall", "v1:calls:seat", "v1:calls:session",
 	"v1:calls:simulatedWalletEntry", "v1:calls:transcriptDelivery", "v1:calls:transcriptSegment", "v1:calls:transcriptState", "v1:calls:workflowQuestion", "v1:calls:workflowState",
 }
@@ -123,6 +124,7 @@ func TestCallsHotReadsHaveLookupIndexes(t *testing.T) {
 		{"v1:calls:room", "keyId"}, {"v1:calls:scheduledCall", "keyId"},
 		{"v1:calls:room", "mediaServerId"},
 		{"v1:calls:key", "digest"}, {"v1:calls:session", "tokenDigest"},
+		{"v1:calls:privateRoom", "codeDigest"},
 		{"v1:calls:room", "guestDigest"}, {"v1:calls:room", "hostDigest"},
 		{"v1:calls:scheduledCall", "guestDigest"}, {"v1:calls:scheduledCall", "hostDigest"},
 	} {

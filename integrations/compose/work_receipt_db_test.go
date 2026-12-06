@@ -28,7 +28,7 @@ func (f workReceiptRunner) RunTurn(ctx context.Context, msg *memqlv1.AgentGenera
 }
 
 func TestProduceArtifactDBRequiresAnActualFileReceipt(t *testing.T) {
-	e := materializeDBEngine(t)
+	e, w := materializeWorkEngine(t)
 	materializer := New(e, e.Logger)
 	uploader := &materializeUploader{}
 	materializer.SetUploader(uploader, "files")
@@ -66,7 +66,7 @@ func TestProduceArtifactDBRequiresAnActualFileReceipt(t *testing.T) {
 				}
 				return "Done", nil
 			}))
-			_, runId, err := gatedWork(t, e).OpenDirectGoal(ctx, work.DirectGoal{OwnerUserId: owner, Statement: "Save report", AutomationName: "produceArtifact", Input: map[string]any{"agentId": "agent", "goal": "Save report"}})
+			_, runId, err := w.OpenDirectGoal(ctx, work.DirectGoal{OwnerUserId: owner, Statement: "Save report", AutomationName: "produceArtifact", Input: map[string]any{"agentId": "agent", "goal": "Save report"}})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -51,14 +51,14 @@ var appActionTypes = map[string]bool{
 	"fs_write": true,
 	"fs_read":  true,
 	"fetch":    true,
-	"mcp":      true,
+	"utcp":      true,
 }
 
 // pureReadTypes duplicates component/procedure's set for ONE purpose: deciding
 // which steps need a Consumed verdict. The module drops an unconsumed pure
 // read; only this package can compute Consumed, because it needs the whole
 // run.
-var pureReadTypes = map[string]bool{"fs_read": true, "fetch": true, "mcp": true}
+var pureReadTypes = map[string]bool{"fs_read": true, "fetch": true, "utcp": true}
 
 // replayTriggerPrefix marks a run a learned procedure's REPLAY opened
 // (`procedure:<mode>`). A replay run is never a recording: learning from one
@@ -363,7 +363,7 @@ func observationArgs(o map[string]any) (map[string]any, bool) {
 // step that can never match -- an absent measurement is never a match:
 //
 //	exec          error flag, exit code, result type
-//	fetch, mcp    error flag, result type
+//	fetch, utcp    error flag, result type
 //	fs_write      error flag, the written file's content digest
 //	fs_read       error flag, the read file's content digest
 //
@@ -382,7 +382,7 @@ func (i *Integration) stepEvidenceOf(ctx context.Context, stepType string, o, ar
 	case "exec":
 		ev.Observation.ExitCode = optInt(data, "exitCode")
 		ev.Observation.ResultType = str(data, "resultType")
-	case "fetch", "mcp":
+	case "fetch", "utcp":
 		ev.Observation.ResultType = str(data, "resultType")
 	case "fs_write", "fs_read":
 		op := "write"

@@ -16,7 +16,7 @@ use accounts.concepts.{ account }
 /// Get a single calendar event by node id. Self-scoped: the `row.ownerUserId == actor.userId` predicate
 /// guarantees a caller can only fetch their own events. Backs the calendar tool's update/delete
 /// pre-read and the event detail view.
-@mcp
+@utcp
 @actor
 query calendarEvent calendarEventById {
   args {
@@ -86,7 +86,7 @@ query calendarEvent calendarCopyById {
 /// instant range, in start order. The reactive harness's reminder responsibilities read this for
 /// the 'remind me the day before X' condition (pass windowStart=now, windowEnd=now+lookahead).
 /// Self-scoped via actor.userId -- another user's events are never returned.
-@mcp
+@utcp
 @actor
 query calendarEvent upcomingEvents {
   args {

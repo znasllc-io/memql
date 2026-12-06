@@ -703,11 +703,11 @@ func normalizeStructuredTriggers(file *languageParser.File, registry memoryNodes
 			//
 			// Concepts load in the database phase, before automations, on the
 			// real boot path. They do NOT on every other path that reaches
-			// this loader: `LoadByName` serves MCP `run_automation` at runtime,
+			// this loader: `LoadByName` serves UTCP `run_automation` at runtime,
 			// and several test binaries construct a loader directly. Validating
 			// against a registry this function does not populate made all 13
 			// concept-scoped automations in the shipped tree "unregistered"
-			// under `-tags mcp`, which is how CI caught it.
+			// under `-tags utcp`, which is how CI caught it.
 			//
 			// So the check runs only when there is a registry to check against.
 			// This is the same decidability rule the integration-executor check

@@ -43,7 +43,7 @@ ALL_PKGS    := $(MODULE)/...
 
 ##@ Build
 ##> Deployable images are built on the MemQL native build server, not here (see CLAUDE.md).
-.PHONY: all build build-all bff agent planner workbench mcp edge identity identity-templ identity-tailwind identity-assets identity-build healthcheck
+.PHONY: all build build-all bff agent planner workbench utcp edge identity identity-templ identity-tailwind identity-assets identity-build healthcheck
 
 ## Build all binaries (standalone + healthcheck)
 all: build healthcheck
@@ -71,9 +71,9 @@ planner: identity-tailwind
 workbench: identity-tailwind
 	$(GO) build $(GOFLAGS) -tags workbench -o $(BIN_DIR)/memql-workbench .
 
-## Build mcp node binary (Model Context Protocol server, epic memql#1529)
-mcp: identity-tailwind
-	$(GO) build $(GOFLAGS) -tags mcp -o $(BIN_DIR)/memql-mcp .
+## Build utcp node binary (Universal Tool Calling Protocol server, epic memql#1529)
+utcp: identity-tailwind
+	$(GO) build $(GOFLAGS) -tags utcp -o $(BIN_DIR)/memql-utcp .
 
 ## Build edge node binary (serves hosted sites, the OS shell among them)
 edge: identity-tailwind
@@ -321,7 +321,7 @@ secrets:
 ## #2472.
 ##   make dev                          # rebuild + restart all app node types
 ##   make dev NODE=agent               # one node type
-##   make dev NODE=mcp,agent           # comma-separated list
+##   make dev NODE=utcp,agent           # comma-separated list
 ##   make dev PULL_INFRA=1            # pull + re-import infra images
 dev:
 	@bash scripts/k3d/dev.sh \
@@ -1028,10 +1028,9 @@ env-registry-check:
 install-deps:
 	@bash scripts/dev/install-deps.sh
 
-## Install the agent stack: the GitHub MCP server, the Superpowers plugin,
+## Install the agent stack: the Superpowers plugin,
 ## and the CCPM skill. Idempotent -- every step probes current state first, so
-## a repeat run changes nothing. Needs GITHUB_PAT in the environment or in a
-## gitignored .env at the repo root. See docs/internal/ops/agent-stack.md.
+## a repeat run changes nothing. See docs/internal/ops/agent-stack.md.
 ##   make setup-agents            install what is missing
 ##   make setup-agents ARGS=--update   also refresh what is already installed
 setup-agents:

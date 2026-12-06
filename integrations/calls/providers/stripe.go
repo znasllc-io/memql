@@ -34,6 +34,9 @@ func NewStripe(c StripeConfig) (*Stripe, error) {
 	if h.mode == Sandbox && !(strings.HasPrefix(c.SecretKey, "sk_test_") || strings.HasPrefix(c.SecretKey, "rk_test_")) {
 		return nil, ErrWrongEnvironment
 	}
+	if h.mode == Live && (!(strings.HasPrefix(c.SecretKey, "sk_live_") || strings.HasPrefix(c.SecretKey, "rk_live_")) || !strings.HasPrefix(c.WebhookSecret, "whsec_")) {
+		return nil, ErrWrongEnvironment
+	}
 	return &Stripe{providerHTTP: h, secret: c.SecretKey, webhookSecret: c.WebhookSecret}, nil
 }
 func (s *Stripe) headers(operation string) http.Header {
@@ -74,16 +77,23 @@ type stripeCheckout struct {
 	PaymentIntent *stripePayment    `json:"payment_intent"`
 }
 
-func checkoutResult(v stripeCheckout) (Checkout, error) {
-	if v.Livemode {
+func (s *Stripe) checkoutPrefix() string {
+	if s.mode == Live {
+		return "cs_live_"
+	}
+	return "cs_test_"
+}
+
+func (s *Stripe) checkoutResult(v stripeCheckout) (Checkout, error) {
+	if v.Livemode != (s.mode == Live) {
 		return Checkout{}, ErrWrongEnvironment
 	}
-	if !strings.HasPrefix(v.ID, "cs_test_") {
-		return Checkout{}, errors.New("invalid sandbox checkout")
+	if !strings.HasPrefix(v.ID, s.checkoutPrefix()) {
+		return Checkout{}, errors.New("invalid checkout")
 	}
 	result := Checkout{ID: v.ID, URL: v.URL, Status: v.Status, PaymentStatus: v.PaymentStatus, AmountCents: v.Amount, Currency: v.Currency, AccountID: v.Reference, OperationID: v.Metadata["operation_id"], CustomerID: v.Customer, Paid: v.PaymentStatus == "paid"}
 	if v.PaymentIntent != nil {
-		payment, err := paymentResult(*v.PaymentIntent)
+		payment, err := s.paymentResult(*v.PaymentIntent)
 		if err != nil {
 			return Checkout{}, err
 		}
@@ -94,8 +104,8 @@ func checkoutResult(v stripeCheckout) (Checkout, error) {
 	}
 	return result, nil
 }
-func paymentResult(v stripePayment) (Payment, error) {
-	if v.Livemode {
+func (s *Stripe) paymentResult(v stripePayment) (Payment, error) {
+	if v.Livemode != (s.mode == Live) {
 		return Payment{}, ErrWrongEnvironment
 	}
 	if !strings.HasPrefix(v.ID, "pi_") {
@@ -129,18 +139,18 @@ func (s *Stripe) CreateCheckout(ctx context.Context, r CheckoutRequest) (Checkou
 	if err != nil {
 		return Checkout{}, err
 	}
-	return checkoutResult(v)
+	return s.checkoutResult(v)
 }
 func (s *Stripe) ReadCheckout(ctx context.Context, id string) (Checkout, error) {
-	if !validIdentifier(id) || !strings.HasPrefix(id, "cs_test_") {
-		return Checkout{}, errors.New("invalid sandbox checkout id")
+	if !validIdentifier(id) || !strings.HasPrefix(id, s.checkoutPrefix()) {
+		return Checkout{}, errors.New("invalid checkout id")
 	}
 	var v stripeCheckout
 	_, err := s.request(ctx, http.MethodGet, stripeBase+"/checkout/sessions/"+url.PathEscape(id)+"?expand[]=payment_intent.latest_charge", nil, s.headers(""), &v)
 	if err != nil {
 		return Checkout{}, err
 	}
-	return checkoutResult(v)
+	return s.checkoutResult(v)
 }
 func (s *Stripe) ChargeOffSession(ctx context.Context, r ChargeRequest) (Payment, error) {
 	if err := s.enabled(); err != nil {
@@ -164,7 +174,7 @@ func (s *Stripe) ChargeOffSession(ctx context.Context, r ChargeRequest) (Payment
 				} `json:"error"`
 			}
 			if json.Unmarshal(rejection.body, &envelope) == nil && envelope.Error.PaymentIntent != nil {
-				result, parseErr := paymentResult(*envelope.Error.PaymentIntent)
+				result, parseErr := s.paymentResult(*envelope.Error.PaymentIntent)
 				if parseErr == nil && !result.Paid {
 					return result, nil
 				}
@@ -172,7 +182,7 @@ func (s *Stripe) ChargeOffSession(ctx context.Context, r ChargeRequest) (Payment
 		}
 		return Payment{}, err
 	}
-	return paymentResult(v)
+	return s.paymentResult(v)
 }
 func (s *Stripe) ReadPayment(ctx context.Context, id string) (Payment, error) {
 	if !validIdentifier(id) || !strings.HasPrefix(id, "pi_") {
@@ -183,8 +193,8 @@ func (s *Stripe) ReadPayment(ctx context.Context, id string) (Payment, error) {
 	if err != nil {
 		return Payment{}, err
 	}
-	return paymentResult(v)
+	return s.paymentResult(v)
 }
 func (s *Stripe) VerifyWebhook(body []byte, header string, now time.Time) (Webhook, error) {
-	return VerifyStripeWebhook(body, header, s.webhookSecret, now)
+	return verifyStripeWebhook(body, header, s.webhookSecret, now, s.mode)
 }

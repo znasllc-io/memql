@@ -3,7 +3,7 @@
 //
 // An authored action is the DSL's external-side-effect primitive: it names
 // exactly ONE external capability (shell.* / fs.* / http.* / integration.* /
-// mcp.*), declares a typed input schema (params), and renders an argTemplate
+// utcp.*), declares a typed input schema (params), and renders an argTemplate
 // from those params. It never touches the MemQL graph. At run time an
 // automation `action("name@1")` step binds the step args to the action's
 // params, renders the argTemplate, and invokes the single capability on the

@@ -61,7 +61,7 @@ import (
 // The `allowed == "/"` skip that everyone cites protects the prefix walk. The
 // exact-match branch above it does not, so "/" in PublicPaths() means a request
 // to exactly "/" bypasses bearer verification on EVERY verifier-consuming node --
-// bff, identity, mcp. The effect is nil today only because only the edge
+// bff, identity, utcp. The effect is nil today only because only the edge
 // registers "/" and every other node's mux 404s, and
 // AssertUnauthenticatedSurfaceDeclared -- which refuses "/" as a prefix
 // declaration for this very reason -- does not run on a node that has a verifier

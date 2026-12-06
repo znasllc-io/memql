@@ -139,7 +139,7 @@ func writeDrivers() []driver {
 		AppSessionRef:       "ref-1",
 		CredentialRef:       "cred-1",
 		CredentialExpiresAt: at.Add(8 * time.Hour),
-		MCPEndpoint:         "https://mcp.example.test",
+		UTCPEndpoint:         "https://utcp.example.test",
 		ErrorMessage:        awkwardText,
 		CancelReason:        "",
 		StartedAt:           at,
@@ -429,7 +429,7 @@ func TestEveryWriteMethodIsDriven(t *testing.T) {
 	// a claim that the method renders no mutation; adding one to dodge a
 	// failure is the drift this test exists to stop.
 	readOnly := map[string]string{
-		"ReadSubmittedAppSessionResult": "reads the caller-owned session's MCP-submitted result",
+		"ReadSubmittedAppSessionResult": "reads the caller-owned session's UTCP-submitted result",
 		"WorkerByIdentityId":            "reads a registration by identity id",
 		"WorkersForUser":                "lists an owner's registrations",
 		"IdentityByTokenHash":           "resolves a presented mql_wkr_ token",

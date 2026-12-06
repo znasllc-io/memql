@@ -23,7 +23,7 @@ import {
   type DomainSubscription,
 } from "./types.js";
 import { newShortId } from "./id.js";
-import { readServerPayload } from "./wire.js";
+import { queryFailure, readServerPayload } from "./wire.js";
 
 // ConceptRegistryFollow is the handle returned by subscribeConceptRegistry: call
 // unsubscribe to stop delivery (removes the local listener and, if the snapshot
@@ -150,7 +150,7 @@ export class QueryClient {
     );
     const payload = readServerPayload(resp);
     if (payload?.kind === "queryError") {
-      throw new Error(`${name}: ${payload.value.error?.message ?? "(no message)"}`);
+      throw queryFailure(name, payload.value);
     }
     if (payload?.kind === "queryResult") {
       return resultFromQueryPayload(payload.value);
@@ -282,7 +282,7 @@ export class QueryClient {
     );
     const payload = readServerPayload(resp);
     if (payload?.kind === "queryError") {
-      throw new Error(`my access: ${payload.value.error?.message ?? "(no message)"}`);
+      throw queryFailure("my access", payload.value);
     }
     if (payload?.kind === "myAccessResult") {
       return accessSummaryFromWire(payload.value);

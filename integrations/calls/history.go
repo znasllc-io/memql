@@ -473,6 +473,24 @@ func (s *Service) refreshHistory(ctx context.Context, h keyHolder, row historyRo
 	}
 	return projected, err
 }
+func (s *Service) cameraStillsHistory(ctx context.Context, h keyHolder, row historyRow) *int64 {
+	fresh := memql.ContextWithFreshRead(ctx)
+	room, err := s.historyRoom(fresh, h, row)
+	if err != nil || room == nil {
+		return nil
+	}
+	viewing, err := s.store.cameraViewing(fresh, h.site.OwnerUserID, h.site.AccountID, h.site.SiteID, room.ID)
+	if err != nil || viewing == nil {
+		return nil
+	}
+	clock, err := s.readCameraClock(fresh, viewing.ID)
+	if err != nil {
+		return nil
+	}
+	count := clock.ServedCount
+	return &count
+}
+
 func (s *Service) historyReply(h keyHolder, row historyRow) callrules.HistoryCall {
 	result := callrules.HistoryCall{CostCents: row.CostCents, ID: row.ID, Title: row.Title, Role: row.Role, Status: row.Status, StartedAt: historyStamp(row.StartedAt), EndedAt: historyStamp(row.EndedAt), ArchivedAt: historyStamp(row.ArchivedAt), DeleteAt: historyStamp(row.PurgeAt), CanArchive: row.ArchivedAt.IsZero() && (row.Status == "ended" || row.Status == "cancelled")}
 	// Host role alone is not rename authority. The action checks the operational
@@ -524,6 +542,7 @@ func (s *Service) currentHistoryCall(ctx context.Context, h keyHolder) (*callrul
 			return nil, nil
 		}
 		reply := s.historyReply(h, *current)
+		reply.StillsServed = s.cameraStillsHistory(ctx, h, *current)
 		return &reply, nil
 	}
 	for _, room := range rooms {

@@ -549,6 +549,9 @@ func TestAnUndeclaredKindIsCutForAJudgedReaderOnly(t *testing.T) {
 	member := rootsVisibleTo(t, e, ownSession(t, e, "member", clientOwnerRole), call)
 	require.True(t, member["agent-third"] && member["agent-self"], "a client's own member reads every agent, as on main")
 	require.Equal(t, before, hits(), "the first read fills the entry")
+	// Ristretto admits new entries asynchronously. Exercise a warm cache for
+	// both readers regardless of when its worker runs on the CI host.
+	e.cache.cache.Wait()
 
 	stranger := rootsVisibleTo(t, e, ownSession(t, e, "stranger", clientOwnerRole), call)
 	require.True(t, stranger["agent-third"] && stranger["agent-self"], "so does a stranger")

@@ -13,7 +13,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 // requestlog_test.go -- the edge's per-request record (epic memql#4906).
@@ -694,7 +693,7 @@ func TestAPreviewServedRequestIsNotAPageView(t *testing.T) {
 	visitors, countries := visitFakes()
 	log := &captureRecorder{}
 	h := NewHandler(Options{
-		Resolver:    staticResolver{site: site},
+		Resolver:    destinationResolver(site),
 		Opener:      previewBundles(),
 		PreviewExec: exec,
 		RequestLog:  log,
@@ -705,7 +704,9 @@ func TestAPreviewServedRequestIsNotAPageView(t *testing.T) {
 		req := navigate(visitRequest(http.MethodGet, "/", chromeOnWindows))
 		req.Host = site.Hostname
 		if underGrant {
-			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+			req.Host = sandboxRow(site).Hostname
+			req.Header.Set("Origin", "https://"+req.Host)
+			addSandboxSession(req, token)
 		}
 		return req
 	}

@@ -3,6 +3,8 @@ package router
 import (
 	"testing"
 	"time"
+
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 func zeroTime() time.Time { return time.Time{} }
@@ -63,5 +65,18 @@ func TestANilProviderIsNotAskedWhereItRan(t *testing.T) {
 		0, 0, 0, zeroTime(), zeroTime(), zeroTime(), false, nil, nil)
 	if rec.ExecutionSurface != "" {
 		t.Fatalf("ExecutionSurface = %q, want empty", rec.ExecutionSurface)
+	}
+}
+
+func TestKimiVendorForPinnedAndWildcardCalls(t *testing.T) {
+	const appPin = "app:kimi-code:k3.1-pro"
+	if got := providerVendor(memql.ProviderConfig{Name: appPin, Type: memql.AppProviderType}); got != "moonshot" {
+		t.Fatalf("vendor of %s = %q", appPin, got)
+	}
+	resolved := Resolved{ProviderName: memql.AppWildcard, Vendor: "subscriptionapp"}
+	rec := buildRecord(ResolveRequest{}, resolved, surfaceSayingProvider{surface: "app:kimi-code@laptop"},
+		0, 0, 0, zeroTime(), zeroTime(), zeroTime(), false, nil, nil)
+	if rec.Vendor != "moonshot" || rec.ServedModel != "" {
+		t.Fatalf("a Kimi app surface resolves its vendor without inventing a served model: %+v", rec)
 	}
 }

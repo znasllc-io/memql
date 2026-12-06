@@ -37,7 +37,7 @@ type langpathResult struct {
 // specific message) for the shapes the langparser doesn't handle;
 // genuine parser errors propagate raw.
 //
-// #1558: when allowInline is set (the MCP Tier-3 path, gated server-
+// #1558: when allowInline is set (the UTCP Tier-3 path, gated server-
 // side to the inline tier + owner/developer BEFORE this is reached),
 // the two inline shapes the pre-flight detector lifts are now PARSED
 // here rather than handed to the langparser raw (which cannot express
@@ -376,7 +376,7 @@ func unsupportedQueryShape(query string, allowInline bool) error {
 			continue
 		}
 		if c == '@' {
-			// MCP Tier-3 (#1535): the inline tier + owner/developer lifts the
+			// UTCP Tier-3 (#1535): the inline tier + owner/developer lifts the
 			// pre-rejection so the langparser is given the chance to parse the
 			// shape. (The langparser grammar for trailing @timestamp/@latest is a
 			// tracked follow-up; until then the caller gets the parser's own
@@ -384,14 +384,14 @@ func unsupportedQueryShape(query string, allowInline bool) error {
 			if allowInline {
 				continue
 			}
-			return fmt.Errorf("%w: trailing @timestamp / @latest suffix on a runtime query -- pin the timestamp at the DSL definition site instead (lift via the MCP inline tier)",
+			return fmt.Errorf("%w: trailing @timestamp / @latest suffix on a runtime query -- pin the timestamp at the DSL definition site instead (lift via the UTCP inline tier)",
 				ErrUnsupportedQueryShape)
 		}
 		if c == ':' && i+1 < len(query) && query[i+1] == '=' {
 			if allowInline {
 				continue
 			}
-			return fmt.Errorf("%w: inline spec definition (`name := expr`) in a runtime query -- define the spec in the DSL and reference it by name (lift via the MCP inline tier)",
+			return fmt.Errorf("%w: inline spec definition (`name := expr`) in a runtime query -- define the spec in the DSL and reference it by name (lift via the UTCP inline tier)",
 				ErrUnsupportedQueryShape)
 		}
 	}

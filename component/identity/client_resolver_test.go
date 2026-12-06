@@ -56,22 +56,22 @@ func TestResolveClient_DBFallback(t *testing.T) {
 	cfg := Config{} // no static clients
 	store := &Store{Engine: &resolverFakeEngine{
 		nodes: []*memqlv1.MemoryNode{
-			oauthClientNode("mcp_abc123", `["https://claude.ai/api/mcp/auth_callback"]`),
+			oauthClientNode("utcp_abc123", `["https://claude.ai/api/utcp/auth_callback"]`),
 		},
 	}}
 
-	got := ResolveClient(context.Background(), cfg, store, "mcp_abc123")
-	if got == nil || got.ClientId != "mcp_abc123" {
-		t.Fatalf("ResolveClient(DB) = %+v, want mcp_abc123", got)
+	got := ResolveClient(context.Background(), cfg, store, "utcp_abc123")
+	if got == nil || got.ClientId != "utcp_abc123" {
+		t.Fatalf("ResolveClient(DB) = %+v, want utcp_abc123", got)
 	}
-	if len(got.RedirectURIs) != 1 || got.RedirectURIs[0] != "https://claude.ai/api/mcp/auth_callback" {
+	if len(got.RedirectURIs) != 1 || got.RedirectURIs[0] != "https://claude.ai/api/utcp/auth_callback" {
 		t.Fatalf("ResolveClient(DB) redirect uris = %v, want the registered one", got.RedirectURIs)
 	}
 
-	if !ClientAllowsRedirectURI(context.Background(), cfg, store, "mcp_abc123", "https://claude.ai/api/mcp/auth_callback") {
+	if !ClientAllowsRedirectURI(context.Background(), cfg, store, "utcp_abc123", "https://claude.ai/api/utcp/auth_callback") {
 		t.Fatalf("ClientAllowsRedirectURI should accept the DB-registered redirect")
 	}
-	if ClientAllowsRedirectURI(context.Background(), cfg, store, "mcp_abc123", "https://claude.ai/other") {
+	if ClientAllowsRedirectURI(context.Background(), cfg, store, "utcp_abc123", "https://claude.ai/other") {
 		t.Fatalf("ClientAllowsRedirectURI should reject an unregistered DB redirect")
 	}
 }
@@ -96,11 +96,11 @@ func TestResolveClient_LoopbackAnyPort_DB(t *testing.T) {
 	cfg := Config{}
 	store := &Store{Engine: &resolverFakeEngine{
 		nodes: []*memqlv1.MemoryNode{
-			oauthClientNode("mcp_loop", `["http://127.0.0.1/callback"]`),
+			oauthClientNode("utcp_loop", `["http://127.0.0.1/callback"]`),
 		},
 	}}
 	// RFC 8252: a loopback redirect with no explicit port matches any port.
-	if !ClientAllowsRedirectURI(context.Background(), cfg, store, "mcp_loop", "http://127.0.0.1:51823/callback") {
+	if !ClientAllowsRedirectURI(context.Background(), cfg, store, "utcp_loop", "http://127.0.0.1:51823/callback") {
 		t.Fatalf("ClientAllowsRedirectURI should accept loopback any-port for the DB client")
 	}
 }

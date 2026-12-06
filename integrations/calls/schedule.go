@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	"sort"
 	"strings"
 	"time"
@@ -1223,6 +1224,19 @@ func (s *Store) writeBooking(ctx context.Context, owner, siteAccount string, fen
 // read as its owner and its custom domains as the cluster acting (the file note); both
 // fresh, since the links handed out are the only copies there will be.
 func (s *Store) publicHost(ctx context.Context, owner, siteAccount, siteID string) (string, error) {
+	destinations, err := callrules.InstalledDestinations()
+	if err != nil {
+		return "", err
+	}
+	expected, destination := "", frontdoor.WebServing
+	if destinations.Website != "" {
+		switch siteID {
+		case destinations.Sandbox:
+			siteID, expected, destination = destinations.Website, destinations.SandboxHost, frontdoor.WebSandbox
+		case destinations.Production:
+			siteID, expected = destinations.Website, destinations.ProductionHost
+		}
+	}
 	owned, ok := asOwner(ctx, owner, siteAccount)
 	if !ok {
 		return "", errNoOwner
@@ -1244,9 +1258,24 @@ func (s *Store) publicHost(ctx context.Context, owner, siteAccount, siteID strin
 	var live []string
 	for _, d := range domains {
 		host := linkHost(rowString(d, "hostname"))
-		if rowString(d, "status") == liveDomain && host != "" && memql.BareShortId(rowString(d, "siteId")) == memql.BareShortId(siteID) {
+		if frontdoor.WebDestination(rowString(d, "destination")) == destination && rowString(d, "status") == liveDomain && host != "" && memql.BareShortId(rowString(d, "siteId")) == memql.BareShortId(siteID) {
 			live = append(live, host)
 		}
+	}
+	if expected != "" {
+		canonical := own
+		if destination == frontdoor.WebSandbox {
+			canonical = frontdoor.StorefrontTestingHost(own)
+		}
+		if expected == canonical {
+			return expected, nil
+		}
+		for _, h := range live {
+			if h == expected {
+				return expected, nil
+			}
+		}
+		return "", fmt.Errorf("the configured %s hostname has no active binding", destination)
 	}
 	if len(live) > 0 {
 		sort.Strings(live)

@@ -1,7 +1,9 @@
 package identity
 
 import (
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -85,4 +87,42 @@ func DefaultPostLoginLanding(clusterDomain, identityBaseURL string) string {
 		return u
 	}
 	return "/me"
+}
+
+// PasskeyClientOrigins lists the installed browser clients that can request a
+// passkey for the identity RP. Neither an OAuth registration nor a request
+// header can add an origin to this list.
+func (c Config) PasskeyClientOrigins() []string {
+	osOrigin := strings.TrimSuffix(ShellHomeURL("", c.BaseURL), "/")
+	if osOrigin == "" {
+		return nil
+	}
+	if c.PlanFrameOrigin != "" && c.PlanFrameOrigin != osOrigin {
+		return []string{osOrigin, c.PlanFrameOrigin}
+	}
+	return []string{osOrigin}
+}
+
+// PlanFrameParents contains only the installed parents of the identity-hosted
+// plan button. Additional frame parents do not become general passkey clients.
+func (c Config) PlanFrameParents() []string {
+	var parents []string
+	if c.PlanFrameOrigin != "" {
+		parents = append(parents, c.PlanFrameOrigin)
+	}
+	for _, origin := range c.PlanFrameOrigins {
+		if !slices.Contains(parents, origin) {
+			parents = append(parents, origin)
+		}
+	}
+	return parents
+}
+
+// ValidatePlanFrameOrigin enforces an exact, browser-serializable HTTPS origin.
+func ValidatePlanFrameOrigin(origin string) error {
+	canonical, err := ValidateCORSOrigin(origin)
+	if err != nil || canonical != origin || !strings.HasPrefix(origin, "https://") {
+		return fmt.Errorf("plan frame origin %q must be a canonical HTTPS origin", origin)
+	}
+	return nil
 }

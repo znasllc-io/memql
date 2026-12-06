@@ -123,7 +123,7 @@ func TestOwnedWorkOffersTheEmailCompositionToolsToTheAssistant(t *testing.T) {
 		if err := e.ToolCallRefusal(memql.WithActingAgentRole(ctx, "assistant"), tool); err != nil {
 			t.Fatalf("%s refused the assistant: %v", name, err)
 		}
-		for _, refused := range []context.Context{memql.WithActingAgentRole(ctx, "specialist"), memql.WithMCPHumanCaller(ctx, "owner")} {
+		for _, refused := range []context.Context{memql.WithActingAgentRole(ctx, "specialist"), memql.WithUTCPHumanCaller(ctx, "owner")} {
 			if err := e.ToolCallRefusal(refused, tool); err == nil {
 				t.Fatalf("%s lost its assistant-only gate", name)
 			}

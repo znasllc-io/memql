@@ -204,7 +204,7 @@ func (a *App) wireAuthoredRuntime() {
 	a.rearmActiveAuthoredBundles()
 
 	// Boot re-hydration of durably-promoted PLAIN constructs (memql#1557): the
-	// MCP `promote` op persists a v1:authoring:bundle + construct row pair and
+	// UTCP `promote` op persists a v1:authoring:bundle + construct row pair and
 	// registers the construct into the SHARED engine registry so every session
 	// can call it. That shared registration is in-memory only; this step
 	// recompiles each persisted promoted construct back into e.functions /

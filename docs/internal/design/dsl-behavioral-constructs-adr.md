@@ -74,7 +74,7 @@ We adopt a five-construct behavioral model with a one-line mental model:
 | `query` | Pure read of the graph | queries, read-only builtins | any write |
 | `mutation` | Exactly one atomic graph write (one aggregate boundary) | builtins; a read-modify-write on its own aggregate | write more than one aggregate; carry a trigger |
 | `logic` | Pure decision + composition (control flow, shaping); returns a value | queries, other logic, read-only builtins | mutations, actions, triggers, side effects |
-| `action` | Exactly one **external** capability call on a surface (`shell.*`, `fs.*`, `http.*`, `integration.*`, MCP) | one capability on a resolved surface | call logic / query / mutation / automation; touch the graph |
+| `action` | Exactly one **external** capability call on a surface (`shell.*`, `fs.*`, `http.*`, `integration.*`, UTCP) | one capability on a resolved surface | call logic / query / mutation / automation; touch the graph |
 | `automation` | The only reactive + composing construct | logic, query, mutation, action, sub-automation; branch (`switch` / success-failure), loop (`forEach`), fan-out (`parallel`) | -- |
 
 The five rulings that produce this table, each decided deliberately:
@@ -164,9 +164,9 @@ carries a trigger and is never a standalone entry point. `@entrypoint` is remove
 its two conflated jobs split to where they belong:
 
 - "react to an event" -> an **automation** (triggered).
-- "be callable by name from outside (run_automation / AI / MCP)" -> a **tool**
+- "be callable by name from outside (run_automation / AI / UTCP)" -> a **tool**
   with `@handler(type="function", name="theLogic")` -- the existing governed,
-  arg-schema'd, `@mcp`-exposable surface.
+  arg-schema'd, `@utcp`-exposable surface.
 - "call it from other DSL" -> just call it directly.
 
 This leaves exactly one reactive surface (automation) and one external-invocation
@@ -292,7 +292,7 @@ All decided 2026-06-27; recorded here so implementation has no ambiguity.
   where omitting `on surface(...)` defers to the resolver. Exact tokenization is
   finalized in the Phase 1 parser work, but this is the committed shape.
 - **Capability vocabulary + `sideEffectClass`.** The capability namespaces are
-  `fs.*`, `shell.*`, `http.*`, `integration.*`, `mcp.*`. `sideEffectClass`
+  `fs.*`, `shell.*`, `http.*`, `integration.*`, `utcp.*`. `sideEffectClass`
   (`read` / `write` / `exec`) is declared **on the capability**, never on the
   action, so it cannot be spoofed by an authored or generated action.
 - **Mutation single-write guard.** The validator enforces **exactly one

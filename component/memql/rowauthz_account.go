@@ -1235,3 +1235,8 @@ func accountValueIsTied(value any) bool {
 		return false
 	}
 }
+
+// WithAccountScopeMemo reuses this request's account resolution within a compound read.
+func (e *MemQLEngine) WithAccountScopeMemo(ctx context.Context) context.Context {
+	return contextWithAccountScopeMemo(ctx, e)
+}

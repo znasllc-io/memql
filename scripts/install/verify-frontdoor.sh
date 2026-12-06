@@ -23,7 +23,7 @@
 #   precedence  an exact hostname is not SWALLOWED by the wildcard rule beside
 #               it. The cluster front door (memql#3700) serves `portal.<domain>`,
 #               `*.<domain>` and the apex from the site edge alongside the exact
-#               api. / identity. / mcp. hosts, and the wildcard MATCHES the
+#               api. / identity. / utcp. hosts, and the wildcard MATCHES the
 #               exact names as well. The whole six-host design rests on an
 #               exact host outranking a wildcard (decision D3); if it does not,
 #               api. and identity. are answered by the site edge and every
@@ -34,9 +34,9 @@
 #               wildcard-served name. The check identifies the answering node
 #               from its /healthz body, so it can only establish the property
 #               for a host that answers /healthz through the front door.
-#               `mcp.`'s Ingress routes :8090, the MCP protocol port, while
-#               /healthz is on :8085 (deploy/k8s/base/mcp.yaml), so probing
-#               `mcp.` reports INCONCLUSIVE, never passed. And `--hosts` means
+#               `utcp.`'s Ingress routes :8090, the UTCP protocol port, while
+#               /healthz is on :8085 (deploy/k8s/base/utcp.yaml), so probing
+#               `utcp.` reports INCONCLUSIVE, never passed. And `--hosts` means
 #               the hosts whose exact rule reaches a node OTHER THAN the edge:
 #               `portal.` (its own exact rule since memql#4224, pointing at the
 #               same edge Service the wildcard does) and the apex are served by
@@ -337,7 +337,7 @@ function check_grpc() {
 #=============================================================================
 #
 # THE PROPERTY. The cluster front door (memql#3700) is six hosts: the exact
-# api. / identity. / mcp. names, the portal's exact name (memql#4224), plus
+# api. / identity. / utcp. names, the portal's exact name (memql#4224), plus
 # `*.<domain>` and the apex -- the last three all reach the site edge. The
 # wildcard MATCHES the exact names too, so every one of those doors depends on
 # the Ingress rule that an exact host outranks a wildcard (decision D3). Neither

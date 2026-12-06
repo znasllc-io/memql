@@ -10,7 +10,7 @@ import (
 )
 
 // procedure_step_translation_test.go -- a learned procedure's arguments are
-// the APP'S (Claude Code's, Codex's, the MCP recorder's), and every spelling
+// the APP'S (Claude Code's, Codex's, the UTCP recorder's), and every spelling
 // the replay translates is pinned here, with the observation each tool
 // reports. Pure: no host, no engine.
 

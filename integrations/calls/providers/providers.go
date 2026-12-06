@@ -15,14 +15,17 @@ const (
 	Disabled Mode = "disabled"
 	Mock     Mode = "mock"
 	Sandbox  Mode = "sandbox"
+	Live     Mode = "live"
 )
+
+func (m Mode) Hosted() bool { return m == Sandbox || m == Live }
 
 var (
 	ErrDisabled         = errors.New("provider disabled")
 	ErrMockOperation    = errors.New("local mock lifecycle is owned by the calls service")
 	ErrOutcomeUnknown   = errors.New("provider outcome unknown; reconcile before retry")
 	ErrInvalidSignature = errors.New("invalid provider webhook signature")
-	ErrWrongEnvironment = errors.New("provider environment is not sandbox")
+	ErrWrongEnvironment = errors.New("provider environment does not match the configured mode")
 )
 
 type CheckoutRequest struct {

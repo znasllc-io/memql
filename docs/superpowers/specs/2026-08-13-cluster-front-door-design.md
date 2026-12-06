@@ -1,5 +1,7 @@
 # The cluster front door: five static rules, and sites as data
 
+Historical design. The current protocol and worker behavior are documented in [UTCP connection](../../public/operate/utcp-connect.md) and [local Apps](../../public/operate/local-apps.md).
+
 **Issue:** none yet — this design is brainstorm-first; issues are filed from the
 implementation plan.
 **Status:** design approved, not implemented.

@@ -34,7 +34,7 @@ func newHTTP(mode Mode, client *http.Client) (providerHTTP, error) {
 	if mode == "" {
 		mode = Disabled
 	}
-	if mode != Disabled && mode != Mock && mode != Sandbox {
+	if mode != Disabled && mode != Mock && mode != Sandbox && mode != Live {
 		return providerHTTP{}, ErrWrongEnvironment
 	}
 	if client == nil {
@@ -50,7 +50,7 @@ func newHTTP(mode Mode, client *http.Client) (providerHTTP, error) {
 }
 func (p providerHTTP) enabled() error {
 	switch p.mode {
-	case Sandbox:
+	case Sandbox, Live:
 		return nil
 	case Mock:
 		return ErrMockOperation

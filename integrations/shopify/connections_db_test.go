@@ -18,6 +18,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	identity "github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/component/utcp"
 )
 
 // Begin on A, verified approval and persistence on B, concurrent refresh from
@@ -28,6 +29,12 @@ func TestSharedShopifyConnectionAcrossNodes(t *testing.T) {
 		return
 	}
 	b, dbB := authorityEngine(t)
+	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	a.InstallGrantResolution()
+	t.Cleanup(func() {
+		auth.SetGrantSource(previousGrants)
+		auth.SetMembershipSource(previousMembers)
+	})
 	t.Setenv("MEMQL_MASTER_KEY", strings.Repeat("cd", 32))
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", "https://identity.example.test")
 	suffix := fmt.Sprint(time.Now().UnixNano())
@@ -53,7 +60,7 @@ func TestSharedShopifyConnectionAcrossNodes(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() {
-		for _, concept := range []string{"v1:identity:user", "v1:identity:githubConnectState", "v1:platform:externalConnection", "v1:shopify:store", "v1:platform:globalSecret"} {
+		for _, concept := range []string{"v1:identity:user", "v1:rbac:grant", "v1:identity:githubConnectState", "v1:platform:externalConnection", "v1:shopify:store", "v1:platform:globalSecret"} {
 			_, _ = dbA.Exec(`DELETE FROM "MemoryNodes" WHERE concept=$1 AND (id LIKE $2 OR payload::text LIKE $2)`, concept, "%"+suffix+"%")
 		}
 		_, _ = dbA.Exec(`DELETE FROM "MemoryNodes" WHERE concept IN ('v1:platform:globalSecret','v1:platform:globalVariable') AND payload->>'name' IN ($1,$2,$3)`, managedClientID, managedClientSecret, managedInstallURL)
@@ -142,14 +149,47 @@ func TestSharedShopifyConnectionAcrossNodes(t *testing.T) {
 		t.Fatalf("connection did not cross nodes: %v", rows)
 	}
 	connectionID := mapString(rows[0], "id")
+	// Exercise the actual Meli delivery boundary with this developer's scope.
+	manualServer := utcp.NewServer(nil, "memql", "1", a, utcp.Config{ActingUser: "v1:identity:user:" + user, ActingRole: "developer", Tier: utcp.TierSealed})
+	manual, err := manualServer.Manual(ctx, "https://memql.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var advertised, canRead bool
+	for _, tool := range manual["tools"].([]map[string]any) {
+		switch tool["name"] {
+		case "sitesAll":
+			t.Fatal("a Settings capability exposed sites from the denied Deployables app")
+		case "externalConnectionsMine":
+			canRead = true
+			continue
+		case "disconnectExternalConnection":
+		default:
+			continue
+		}
+		meta := tool["x_memql"].(map[string]any)
+		advertised = meta["directAction"] == "Disconnect" && meta["label"] == "Disconnect an external connection"
+		if tool["description"] != "Remove this saved connection while keeping provider access and deployed sites active." {
+			t.Fatalf("disconnect confirmation description: %q", tool["description"])
+		}
+	}
+	if !advertised || !canRead {
+		t.Fatal("developer's manual did not expose both Settings connection actions")
+	}
+	if _, err := manualServer.Call(ctx, "disconnectExternalConnection", map[string]any{}); err == nil {
+		t.Fatal("direct disconnect without a selected connection was accepted")
+	}
+
 	if _, err := a.Execute(ctx, renderCall("recordExternalConnection", map[string]any{"connectionId": connectionID, "provider": "shopify", "resourceId": "forged", "label": "forged"})); err == nil {
 		t.Fatal("client invoked the provider-only connection writer")
 	}
-	stranger := actorCtx("stranger-"+suffix, auth.RoleDeveloper)
+	other := "stranger-" + suffix
+	seed("v1:identity:user", other, map[string]any{"displayName": "Other developer", "primaryEmail": other + "@example.test", "role": "developer", "active": true})
+	stranger := auth.ContextWithCallAccount(actorCtx("v1:identity:user:"+other, auth.RoleDeveloper), "self")
 	if got := memql.MaterializeRows(must(a, stranger, "query externalConnectionsMine()")); len(got) != 0 {
 		t.Fatal("another user's connection leaked")
 	}
-	if _, err := a.Execute(stranger, renderCall("disconnectExternalConnection", map[string]any{"connectionId": connectionID})); err == nil {
+	if _, err := manualServer.Call(stranger, "disconnectExternalConnection", map[string]any{"connectionId": connectionID}); err == nil {
 		t.Fatal("another user disconnected the connection")
 	}
 	if _, err := a.Execute(ctx, fmt.Sprintf(`insert("v1:platform:externalConnection",id="forged-%s",payload={"ownerUserId":%q,"provider":"shopify","resourceId":"forged","label":"forged","status":"active"})`, suffix, user)); err == nil {
@@ -180,9 +220,26 @@ func TestSharedShopifyConnectionAcrossNodes(t *testing.T) {
 	if refreshes.Load() != 1 {
 		t.Fatalf("replicas rotated refresh token %d times", refreshes.Load())
 	}
-	must(a, ctx, renderCall("disconnectExternalConnection", map[string]any{"connectionId": connectionID}))
+	if _, err := manualServer.Call(ctx, "disconnectExternalConnection", map[string]any{"connectionId": connectionID}); err != nil {
+		t.Fatal(err)
+	}
+	savedConnections := memql.MaterializeRows(must(a, ctx, "query externalConnectionsMine()"))
+	if len(savedConnections) != 1 || mapString(savedConnections[0], "status") != "removed" {
+		t.Fatalf("expected one removed connection, got %v", savedConnections)
+	}
 	remaining, found, err := cb.storeByID(seedCtx(), grant.StoreID)
 	if err != nil || !found || remaining.AdminTokenRef != store.AdminTokenRef || remaining.StorefrontTokenRef != store.StorefrontTokenRef {
 		t.Fatal("disconnect changed deployed store credentials")
+	}
+	// Reuse the previously discovered tool after the settings grant changes.
+	// Each call must consult today's capabilities, regardless of the UI state.
+	const resource = "app:settings/connections"
+	must(a, seedCtx(), renderCall("writeGrant", map[string]any{
+		"grantId":     auth.GrantRowID(auth.SubjectKindUser, user, auth.VerbExecute, resource),
+		"subjectKind": auth.SubjectKindUser, "subjectId": user, "verb": auth.VerbExecute,
+		"resourceType": resource, "effect": auth.GrantDeny, "grantedBy": "test",
+	}))
+	if _, err := manualServer.Call(ctx, "disconnectExternalConnection", map[string]any{"connectionId": connectionID}); err == nil {
+		t.Fatal("a stale direct action still executed after the developer lost permission")
 	}
 }

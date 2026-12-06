@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/core/costestimate"
 
@@ -50,7 +51,7 @@ type AppSessionRow struct {
 	InputArtifactIds []string
 	// SessionRunId names the v1:work:run this session's actions are recorded
 	// into -- the subrun the delegating step's childRunId points at. It is on
-	// the ROW because the MCP node is a different replica and the row is the
+	// the ROW because the UTCP node is a different replica and the row is the
 	// only state both can see.
 	SessionRunId string
 	// TranscriptFileId names the Library file the session's prose went to.
@@ -75,15 +76,15 @@ type AppSessionRow struct {
 	AppSessionRef       string
 	CredentialRef       string
 	CredentialExpiresAt time.Time
-	MCPEndpoint         string
+	UTCPEndpoint        string
 	// ResponseSchema is the JSON Schema the harness was asked to answer
-	// against, kept on the row so an app reaching back over MCP can be told
+	// against, kept on the row so an app reaching back over UTCP can be told
 	// the shape its answer must take -- the wire told the cockpit, and
 	// nothing told the app.
 	ResponseSchema string
 	// Result is the harness's structured final answer, as raw JSON. It does
 	// NOT imply success and is written from EITHER the session's end or a
-	// `submit` the app made over MCP.
+	// `submit` the app made over UTCP.
 	Result       []byte
 	ErrorMessage string
 	CancelReason string
@@ -105,7 +106,7 @@ type AppSessionStore interface {
 	// status and a zero heartbeatAt each mean "do not name this field".
 	RecordAppSessionProgress(ctx context.Context, sessionId string, recordedSteps, droppedActions int, status string, heartbeatAt time.Time) error
 	EndAppSession(ctx context.Context, row AppSessionRow) error
-	// ReadSubmittedAppSessionResult returns the answer submitted over MCP on
+	// ReadSubmittedAppSessionResult returns the answer submitted over UTCP on
 	// another replica. An empty result means no submission, not a failed read.
 	ReadSubmittedAppSessionResult(ctx context.Context, sessionId, ownerUserId string) ([]byte, error)
 	// ClaimRecordingSlot reads where this session's steps go -- its owner and
@@ -113,14 +114,14 @@ type AppSessionStore interface {
 	// shared counter.
 	//
 	// IT IS ON THE ROW BECAUSE TWO REPLICAS WRITE INTO ONE RUN. The replica
-	// holding the session writes its actions; the MCP node writes an `mcp`
+	// holding the session writes its actions; the UTCP node writes an `utcp`
 	// step when the app calls back into MemQL, and the two never speak. A
 	// run's step order is what a client sorts by, so a counter in either
 	// one's memory is a second opinion about that order -- and not a
 	// theoretical one: an app that calls MemQL before its first recorded
 	// action, which is ordinary, would collide on seq 0 every time.
 	// ownerUserId is the actor to borrow for the read. EMPTY means "use the
-	// actor ctx already carries", which is the MCP node's case: an
+	// actor ctx already carries", which is the UTCP node's case: an
 	// app-session credential's subject IS the owning user, so the inbound
 	// actor is already the right one and there is nothing to borrow.
 	ClaimRecordingSlot(ctx context.Context, sessionId, ownerUserId string) (RecordingSlot, error)
@@ -164,7 +165,7 @@ func (s *EngineStore) CreateAppSession(ctx context.Context, row AppSessionRow) e
 		"prompt":           row.Prompt,
 		"inputArtifactIds": stringsOrEmpty(row.InputArtifactIds),
 		"responseSchema":   row.ResponseSchema,
-		"mcpEndpoint":      row.MCPEndpoint,
+		"utcpEndpoint":     row.UTCPEndpoint,
 		"credentialRef":    row.CredentialRef,
 		"startedAt":        row.StartedAt.UTC().Format(time.RFC3339Nano),
 	}
@@ -191,7 +192,7 @@ func (s *EngineStore) CreateAppSession(ctx context.Context, row AppSessionRow) e
 // transcript string onto the row every two seconds. The prose is now one
 // content-addressed Library file written at end, and what a live reader needs
 // from the row is how far the recording has got -- which is also the seq the
-// MCP node allocates its own step from.
+// UTCP node allocates its own step from.
 //
 // No owner to borrow here -- the progress write names only the session -- but
 // the internal-origin stamp is still required: the mutation is @serverOnly and
@@ -216,7 +217,7 @@ func (s *EngineStore) RecordAppSessionProgress(ctx context.Context, sessionId st
 		args["status"] = status
 	}
 	// THE HOLDER'S HEARTBEAT, and only the holder's. The stale sweep judges a
-	// live row by it; the MCP node's allocation below writes this row too,
+	// live row by it; the UTCP node's allocation below writes this row too,
 	// from another replica, and naming a heartbeat there would keep a session
 	// looking held for as long as its app kept calling MemQL after the replica
 	// running it had died.
@@ -244,7 +245,7 @@ func (s *EngineStore) EndAppSession(ctx context.Context, row AppSessionRow) erro
 			"outputTokens": row.Usage.OutputTokens,
 			"costUSD":      row.Usage.CostUSD,
 			"servedModel":  row.Model, "servedEffort": row.Effort,
-			"apiEquivalent": costestimate.EstimateTokens(sessionVendor(row.App), row.Model, costestimate.Usage{Input: row.Usage.InputTokens, Output: row.Usage.OutputTokens, Known: row.Usage.Known, Aggregate: true}, time.Now()),
+			"apiEquivalent": costestimate.EstimateTokens(airoute.AppVendor(row.App), row.Model, costestimate.Usage{Input: row.Usage.InputTokens, Output: row.Usage.OutputTokens, Known: row.Usage.Known, Aggregate: true}, time.Now()),
 			"actualBilling": map[string]any{"status": "unavailable", "reason": "No invoice or charge receipt."},
 			"known":         row.Usage.Known,
 		},
@@ -279,7 +280,7 @@ func (s *EngineStore) EndAppSession(ctx context.Context, row AppSessionRow) erro
 // ClaimRecordingSlot implements the shared allocator.
 //
 // ONE READ FOR ALL THREE ANSWERS. Both writers need the step position; the
-// MCP node also needs the owner and the run, which it cannot know any other
+// UTCP node also needs the owner and the run, which it cannot know any other
 // way -- its credential names a session and nothing else. A second reader for
 // those would be a second read of the same row on the same call.
 //
@@ -317,14 +318,14 @@ func (s *EngineStore) ClaimRecordingSlot(ctx context.Context, sessionId, ownerUs
 	if !found {
 		return RecordingSlot{}, fmt.Errorf("worker.store: no session row is readable for %s", sessionId)
 	}
-	// No status and no heartbeat: this is the MCP node, not the holder.
+	// No status and no heartbeat: this is the UTCP node, not the holder.
 	if err := s.RecordAppSessionProgress(ctx, sessionId, slot.Seq+1, -1, "", time.Time{}); err != nil {
 		return slot, err
 	}
 	return slot, nil
 }
 
-// ReadSubmittedAppSessionResult reads through the shared database, since MCP
+// ReadSubmittedAppSessionResult reads through the shared database, since UTCP
 // submits on a different replica from the one holding the worker stream.
 func (s *EngineStore) ReadSubmittedAppSessionResult(ctx context.Context, sessionId, ownerUserId string) ([]byte, error) {
 	if s == nil || s.Engine == nil || strings.TrimSpace(ownerUserId) == "" {
@@ -630,14 +631,4 @@ func (s *EngineStore) stampProducedArtifact(ctx context.Context, owner, artifact
 	}
 	args["artifactId"] = artifactId
 	return s.executeMutation(writeCtx, "stampArtifactProvenance", args)
-}
-
-func sessionVendor(app string) string {
-	if app == AppIdClaudeCode {
-		return "anthropic"
-	}
-	if app == AppIdCodex {
-		return "openai"
-	}
-	return "unknown"
 }

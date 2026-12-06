@@ -47,7 +47,7 @@ func actorFromContext(ctx context.Context) Actor {
 		// auth.CanAuthor IS this decision, already named, with the policy in
 		// its own doc comment: "Engineering power: owner or developer only --
 		// admin does NOT gain authoring (#1529 section 4)". Five other sites
-		// call it (the MCP define surface, the MCP tool tiers, arming an
+		// call it (the UTCP define surface, the UTCP tool tiers, arming an
 		// event-email rule, arming a routing rule), and a sixth hand-rolled
 		// copy of its body is how those five come to disagree.
 		//

@@ -14,12 +14,12 @@ import (
 //
 // RFC 7591 dynamic client registration exists so an application NOBODY
 // configured can obtain a client_id on its own. That is the right shape for a
-// third-party MCP connector, and the wrong shape for software that ships with
+// third-party UTCP connector, and the wrong shape for software that ships with
 // this product: POST /register is an unauthenticated write that mints a
 // v1:identity:oauthClient row whose client_name -- the string a human is then
 // shown when asked to approve access -- is chosen by the caller. memql#3719
 // therefore defaults MEMQL_IDENTITY_OAUTH_DCR_ENABLED to FALSE and pins that
-// default with a test, so a cluster that exposes no MCP surface never opens it.
+// default with a test, so a cluster that exposes no UTCP surface never opens it.
 //
 // The VS Code extension was reaching for that door anyway, so on every cluster
 // in its default posture sign-in ended at
@@ -202,7 +202,7 @@ const AuditActionRoleFloorRefused = "editor_signin_refused_role"
 // ClientDeclaresRoleFloor reports whether clientId is a built-in that declares
 // a role floor at all. Call sites use it to skip the user-role lookup entirely
 // for the clients that have no floor -- which is every client but the editor,
-// so the portal and every MCP connector pay nothing for this feature.
+// so the portal and every UTCP connector pay nothing for this feature.
 func ClientDeclaresRoleFloor(clientId string) bool {
 	b := findBuiltinClient(clientId)
 	return b != nil && strings.TrimSpace(string(b.MinRole)) != ""
@@ -217,7 +217,7 @@ func ClientDeclaresRoleFloor(clientId string) bool {
 //   - clientId names no built-in, or names one that declares no floor. Static
 //     MEMQL_IDENTITY_REGISTERED_CLIENTS clients and DCR-store clients are
 //     therefore untouched, which is why nothing changes for the portal or for
-//     an MCP connector.
+//     an UTCP connector.
 //   - the role meets the floor.
 //
 // Otherwise it returns the refusal to render, redirect and audit.

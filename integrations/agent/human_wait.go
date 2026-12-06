@@ -142,32 +142,30 @@ func feedbackReceipt(tool, result, status string) map[string]any {
 	return find(value)
 }
 
-// A batch may contain calls after the question. Record them as unexecuted so
-// every tool-call ID has a result and a resumed model can plan the remaining work.
 func closePendingCalls(messages []common.ChatMessage) []common.ChatMessage {
-	out := append([]common.ChatMessage(nil), messages...)
-	answered := map[string]bool{}
-	for _, m := range out {
-		if m.Role == "tool" {
-			answered[m.ToolCallId] = true
-		}
-	}
-	for _, m := range messages {
-		for _, c := range m.ToolCalls {
-			if !answered[c.ID] {
-				out = append(out, common.ChatMessage{Role: "tool", Name: c.Name, ToolCallId: c.ID, Content: common.UnexecutedWorkToolResult})
-				answered[c.ID] = true
-			}
-		}
-	}
-	return out
+	return common.ClosePendingWorkCalls(messages)
 }
 
+// Only the reviewed human-goal lane may park before an arbitrary tool. Other
+// executions keep their existing progress cadence around explicit questions.
 func (r *Replier) saveBeforeQuestion(ctx context.Context, name string, messages []common.ChatMessage) error {
-	if !isOwnedWorkExecution(ctx) || (name != "requestUserFeedback" && name != "requestComputerUseScope" && !strings.HasSuffix(name, ".requestUserFeedback") && !strings.HasSuffix(name, ".requestComputerUseScope")) {
-		return nil
+	if !memql.UnderReviewedGoalExecution(ctx) {
+		short := name[strings.LastIndexByte(name, '.')+1:]
+		if short != "requestUserFeedback" && short != "requestComputerUseScope" {
+			return nil
+		}
 	}
 	return r.saveWorkProgress(ctx, messages)
+}
+
+// A native wait names a durable pending decision. Treating it as an ordinary
+// tool failure would let the model choose and run a different action meanwhile.
+func pendingToolDecision(err error) *work.HumanWait {
+	var wait *work.HumanWait
+	if errors.As(err, &wait) {
+		return wait
+	}
+	return nil
 }
 
 // Persist completed tool receipts before another model call can fail. A

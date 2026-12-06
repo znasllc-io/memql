@@ -616,7 +616,7 @@
         "result": "0.276s"
       },
       {
-        "package": "github.com/znasllc-io/memql/component/mcp",
+        "package": "github.com/znasllc-io/memql/component/utcp",
         "status": "passed",
         "result": "0.959s"
       },

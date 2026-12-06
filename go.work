@@ -59,7 +59,6 @@ use (
 	./component/language/annotations
 	./component/language/ast
 	./component/language/dslclause
-	./component/mcp
 	./component/memql
 	./component/metadata
 	./component/metrics
@@ -78,6 +77,7 @@ use (
 	./component/server
 	./component/service
 	./component/skills
+	./component/utcp
 	./component/work
 	./component/worker
 	./component/workjournal

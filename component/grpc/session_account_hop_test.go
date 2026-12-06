@@ -86,7 +86,7 @@ func TestASwitchThroughOneReplicaClosesTheSessionsStreamOnAnother(t *testing.T) 
 	meshCtx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	a := newHopReplica(t, meshCtx, "bff-a", node.NodeTypeBFF)
-	b := newHopReplica(t, meshCtx, "mcp-b", node.NodeTypeMCP)
+	b := newHopReplica(t, meshCtx, "utcp-b", node.NodeTypeUTCP)
 	wd := node.NewWorkerDialer(a.identity, a.pm, nil, nil,
 		[]node.WorkerTarget{{NodeType: b.identity.Type, Address: b.identity.Address}}, hopLogger())
 	wd.Start(meshCtx)

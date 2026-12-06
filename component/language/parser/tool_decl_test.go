@@ -247,11 +247,11 @@ tool uiClick {
 	}
 }
 
-// TestParseToolDecl_MCPExposed locks @mcp as a flag annotation on a tool
-// that flips ToolDecl.MCPExposed -- the opt-in for the curated MCP
+// TestParseToolDecl_UTCPExposed locks @utcp as a flag annotation on a tool
+// that flips ToolDecl.UTCPExposed -- the opt-in for the curated UTCP
 // connector surface (memql#1596).
-func TestParseToolDecl_MCPExposed(t *testing.T) {
-	source := `@mcp
+func TestParseToolDecl_UTCPExposed(t *testing.T) {
+	source := `@utcp
 @description("Create a note")
 tool notesCreate {
   body  string  @required
@@ -261,11 +261,11 @@ tool notesCreate {
 	if err != nil {
 		t.Fatalf("ParseToolDecl: %v", err)
 	}
-	if !got.MCPExposed {
-		t.Error("MCPExposed = false, want true")
+	if !got.UTCPExposed {
+		t.Error("UTCPExposed = false, want true")
 	}
 
-	// Absent @mcp -> MCPExposed stays false (untagged tools are excluded
+	// Absent @utcp -> UTCPExposed stays false (untagged tools are excluded
 	// once any tool is curated).
 	plain, err := ParseToolDecl(`@description("x")
 tool plainTool {
@@ -274,8 +274,8 @@ tool plainTool {
 	if err != nil {
 		t.Fatalf("ParseToolDecl(plain): %v", err)
 	}
-	if plain.MCPExposed {
-		t.Error("MCPExposed = true for untagged tool, want false")
+	if plain.UTCPExposed {
+		t.Error("UTCPExposed = true for untagged tool, want false")
 	}
 }
 

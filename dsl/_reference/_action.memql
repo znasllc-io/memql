@@ -14,7 +14,7 @@
 //     queries read, automations orchestrate and react.
 //
 // An action performs EXACTLY ONE external capability call on a surface
-// (shell.* / fs.* / http.* / integration.* / mcp.*) and NEVER touches the
+// (shell.* / fs.* / http.* / integration.* / utcp.*) and NEVER touches the
 // MemQL graph. The dividing line is "what does it touch?": the outside world
 // -> action; our graph -> mutation; read/compute -> query / logic. Because an
 // action's effect is reproducible from its inputs, it can be replayed and

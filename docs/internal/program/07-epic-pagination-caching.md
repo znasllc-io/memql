@@ -95,7 +95,7 @@ invalidation, `TestCacheTTLForBundle_DefaultOn*`, `TestActorCacheKeyComponent_*`
 semantic-cache eval.
 
 **Regression found and fixed (memql#1975).** With a live DB,
-`TestSearchUsers_ActiveAndLimitApplied` failed: the `searchUsers` MCP tool
+`TestSearchUsers_ActiveAndLimitApplied` failed: the `searchUsers` UTCP tool
 errored `multiple paginate() directives are not supported` on **every** call.
 Root cause: the 5.3 backfill (commit `8874f917`) added `sort` + `paginate 50`
 to the `searchUsers` **query**, but the same-named tool handler in

@@ -11,13 +11,15 @@ owner: znas
 
 Delegating a planner Task to an app the user **already pays for**, running on
 a machine they own, with MemQL's tools reachable from inside that app over
-MCP. Epic [memql#4358](https://github.com/znasllc-io/memql/issues/4358);
+UTCP. Epic [memql#4358](https://github.com/znasllc-io/memql/issues/4358);
 design record
 `docs/superpowers/specs/2026-08-22-local-apps-as-execution-surfaces-design.md`.
 
-The engine drives exactly two apps today — **Claude Code** (`claude-code`) and
-**Codex** (`codex`) — and that set is closed in the engine on purpose. See
-[Why the app set is closed](#why-the-app-set-is-closed).
+**Claude Code** (`claude-code`) and **Codex** (`codex`) can run a delegated
+step. **Kimi Code** (`kimi-code`) handles tool-free text and structured
+inference. To request K3.1 Pro at standard speed, use
+`app:kimi-code:k3.1-pro`. The CLI uses the sign-in on the enrolled machine.
+See [Why the app set is closed](#why-the-app-set-is-closed).
 
 ---
 
@@ -32,7 +34,7 @@ The engine drives exactly two apps today — **Claude Code** (`claude-code`) and
    cockpit-app backend  ────── app gate ───────►  refused, with a reason
    (agent node)                                    naming which gate
         │
-        │  AppSessionStart {credential, mcpEndpoint, workspace, prompt}
+        │  AppSessionStart {credential, utcpEndpoint, workspace, prompt}
         ▼
    WorkerService.Stream  ═══════════════════════►  memql (the Cockpit)
         │                                              │
@@ -40,15 +42,15 @@ The engine drives exactly two apps today — **Claude Code** (`claude-code`) and
         │  ═══ AppSessionControl (cancel / renew) ════► │
         │  ◄══ AppSessionEnd {exitCode, usage, ...} ═══ │
         ▼                                              │
-   v1:worker:appSession                                │  MCP over HTTPS
+   v1:worker:appSession                                │  UTCP over HTTPS
    v1:router:call (billing=subscription)               ▼
-                                          mcp.<domain>/mcp  ◄── the app,
+                                          utcp.<domain>/utcp  ◄── Cockpit,
                                                              acting as the user
 ```
 
 **The engine cannot dial the machine.** It is behind NAT. The stream the
-cockpit opened *outward* is the only channel, so it is the transport, and MCP
-is the back-channel the app uses to reach back in.
+cockpit opened *outward* is the only channel, so it is the transport, and UTCP
+carries native tool calls from Cockpit to the cluster.
 
 > The cockpit installs as the **`memql`** command (memql#4553). The engine
 > builds a `bin/memql` too, but that one only ever runs inside a pod; these
@@ -58,16 +60,17 @@ is the back-channel the app uses to reach back in.
 
 ## Why the app set is closed
 
-`claude-code` and `codex` are the only ids the engine will open a session for.
+The engine accepts the app IDs declared in `core/airoute/apps.go`. Kimi Code
+requires a registered `kimi-print` harness with `inferenceOnly` enabled.
+A delegated step, image, or file needs a different harness.
 A cockpit may report others — they are stored on
 `v1:worker:registration.apps` and are never given a routing label, so they are
 visible in the console and unroutable.
 
 This is the direction that fails safe. A cockpit ships on its own cadence; if
-an unknown id could be driven, a newer cockpit reporting a third app would make
+an unknown id could be driven, a newer cockpit reporting another app would make
 the engine attempt a protocol it does not have, at dispatch time, inside
-somebody's plan. Growing the set is a value change in
-`component/worker/apps.go` — not a wire change.
+somebody's plan. A new app needs a recognized ID and harness, and the session schema must accept its ID.
 
 ## Why a machine must be BOTH allowed and signed in
 
@@ -295,7 +298,7 @@ is a **session**:
 
 | Message | Direction | Carries |
 |---|---|---|
-| `AppSessionStart` | server → worker | app, kind, prompt, inputs, workspace, credential, mcpEndpoint, limits, responseSchema, **level** |
+| `AppSessionStart` | server → worker | app, kind, prompt, inputs, workspace, credential, utcpEndpoint, limits, responseSchema, **level** |
 | `AppSessionChunk` | worker → server | stream (`stdout` / `stderr` / `event`), data, seq |
 | `AppSessionControl` | server → worker | `cancel` or `renew_credential` |
 | `AppSessionEnd` | worker → server | exitCode, usage, appSessionRef, producedArtifactIds, result, **model**, **effort** |
@@ -329,7 +332,7 @@ Three kinds:
 > and an app is an agent that drives itself, so the app could not serve the TURN --
 > which meant that on a cluster whose only open door is a signed-in Claude Code, Ask
 > stayed dark. The app does not serve the turn; it takes the whole STEP, drives its
-> own loop, reaches MemQL's tools back over MCP, and answers once. The step records
+> own loop, reaches MemQL's tools back over UTCP, and answers once. The step records
 > a `childRunId` naming the subrun, and a call carrying no step is REFUSED at
 > resolution rather than falling through to the vendor behind it. A call made
 > inside a run takes its run and step KEY from the run context when it did not
@@ -370,7 +373,7 @@ Three things an operator reads off that:
   file referenced twice, so a later branch from a recorded step costs no copy.
   A content above the per-file cap is referenced BY DIGEST with
   `contentOmitted` recorded, and a Library failure never fails the session.
-- **An app's MCP calls are recorded by the MCP node**, not by the replica
+- **An app's UTCP calls are recorded by the UTCP node**, not by the replica
   running the session -- the harness sees an opaque result and the session's
   replica never sees the call at all. `submit` and `next_task` are excluded:
   they are the session's protocol rather than its work.
@@ -395,7 +398,7 @@ the sweep has failed stays failed until the holder's own terminal write.
 fails a `starting` or `running` row whose heartbeat is older than 90 seconds
 (the holder is gone), or whose session started more than 4.5 hours ago (longer
 than any session may run). It writes only the status, exit code, error and end
-time: no `result`, so an answer the app submitted over MCP survives the close,
+time: no `result`, so an answer the app submitted over UTCP survives the close,
 and no usage or billing, so a holder that ended the row first keeps its
 account. The machine being online is not the
 test: after a pod restart it re-registers on another replica within seconds,
@@ -415,11 +418,10 @@ over the session's own outcome.
 ## The back-channel credential
 
 At session start the engine mints a `class="app_session"` JWT and sends it
-with `mcpEndpoint = https://mcp.<domain>/mcp`. The cockpit writes the app's MCP
-configuration naming both, runs the app, and **deletes that file at end**.
+with `utcpEndpoint = https://utcp.<domain>/utcp`. Cockpit holds the bearer in memory, authenticates discovery with `GET /utcp`, and calls each admitted tool via its same-origin HTTP template.
 
 **Its `sub` is the owning user's id.** That single choice is the security
-story: the app reads over MCP *as that user*, so row authz applies to it
+story: the app reads over UTCP *as that user*, so row authz applies to it
 exactly as it does to their browser. The machine-credential interceptor pins
 the surface to read/query and stamps `role=system` rather than `owner`, so the
 credential reaches no credential mutation and no cluster-owner gate.
@@ -462,8 +464,7 @@ Three things stand in for revocation:
 
 1. The lifetime is short and **hard-capped at 8 hours** by the identity
    service, whatever the delegation policy asks for.
-2. The cockpit deletes the MCP configuration file at session end, which is
-   where the bearer actually lives.
+2. Cockpit holds the credential in its supervised UTCP and Library clients. A provider receives tool schemas and results. Ending the session releases those clients.
 3. A run that outlives its credential is handed a **replacement**
    (`AppSessionControl{renew_credential}`) rather than a longer-lived bearer up
    front, so no single bearer is ever long-lived.
@@ -675,7 +676,7 @@ kubectl logs -n memql deploy/agent | grep 'cockpit-app container executor instal
 | What you see | What it means |
 |---|---|
 | `cockpit-app: the backend is registered but not wired on this node` | the Task reached a node with no WorkerService. Only an agent node serves one |
-| `cockpit-app: no credential minter configured` | `MEMQL_IDENTITY_VERIFIER_BASE_URL` or `MEMQL_NODE_BOOTSTRAP_TOKEN` is unset on the agent. The run is REFUSED rather than started with a blank bearer — an app with no credential reaches nothing over MCP and reports that as "MemQL's tools are broken" |
+| `cockpit-app: no credential minter configured` | `MEMQL_IDENTITY_VERIFIER_BASE_URL` or `MEMQL_NODE_BOOTSTRAP_TOKEN` is unset on the agent. The run is REFUSED rather than started with a blank bearer — an app with no credential reaches nothing over UTCP and reports that as "MemQL's tools are broken" |
 | `no machine online with claude-code allowed and signed in` | check Fleet -> Machines page; the badge says which half is missing |
 | `Failed to authenticate: OAuth session expired`, `Not logged in`, `401 Unauthorized` | the app's login on that machine is missing or expired, even though Fleet may show it signed in. Press **Sign in** on that machine's Apps page in Fleet, or run `claude auth login` or `codex login` on the machine. The call has already moved on where another app could take it |
 | `You've hit your usage limit` | that app's plan is out of usage. It is skipped until the reset it names, and the call moved on where another app could take it |
@@ -689,7 +690,7 @@ kubectl logs -n memql deploy/agent | grep 'cockpit-app container executor instal
 ### Environment
 
 No new variables. The path reuses `MEMQL_IDENTITY_VERIFIER_BASE_URL`,
-`MEMQL_NODE_BOOTSTRAP_TOKEN` and `MEMQL_MCP_PUBLIC_URL`.
+`MEMQL_NODE_BOOTSTRAP_TOKEN` and `MEMQL_UTCP_PUBLIC_URL`.
 
 ---
 
@@ -699,14 +700,13 @@ Implemented in the monorepo's
 [`cockpit/` module](https://github.com/znasllc-io/memql/tree/main/cockpit)
 for memql#4364: app detection (`claude` / `codex` on PATH, versions, auth state),
 `apps.allow` in `policy.yaml`, the session runner (process supervision,
-streaming, cancel, resume by app session id), the MCP config writer and its
-cleanup, the Library pull/push with the session credential, and the `open` kind
+streaming, cancel, resume by app session id), the native UTCP discovery and invocation client, the Library pull/push with the session credential, and the `open` kind
 per platform.
 
 ## Related
 
 - [Workers runbook](workers-runbook.md) — the tool surface, whose computer-use gates app sessions do not take
-- [MCP connect](mcp-connect.md) — the endpoint the back-channel dials
+- [UTCP connect](utcp-connect.md) — the endpoint the back-channel dials
 - [LLM cost control](../ai/llm-cost-control.md) — the layered spend guardrails
 - [Service-account JWTs](auth/service-account-jwt.md) — the credential class
 

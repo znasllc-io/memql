@@ -909,7 +909,7 @@ func builtinConceptMetadata(name string) *memorynodes.Concept {
 		return &memorynodes.Concept{
 			Name:        "memql:tools",
 			NodeType:    memorynodes.NodeTypeCollection,
-			Description: "MCP-compatible tool metadata exposed via tools().",
+			Description: "UTCP-compatible tool metadata exposed via tools().",
 		}
 	case "memql:help":
 		return &memorynodes.Concept{

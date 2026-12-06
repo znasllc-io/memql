@@ -56,7 +56,7 @@ func TestApplicationReactionCatalogDigestMatchesDiscovery(t *testing.T) {
 	require.NoError(t, e)
 	digest := sha256.Sum256(data)
 	require.Equal(t, ReactionCatalogDigest, hex.EncodeToString(digest[:]))
-	meta := UTCPManual("https://example.invalid/_memql/calls/agent")["application_messages"].(map[string]any)
+	meta := AgentPolicyDocument()["application_messages"].(map[string]any)
 	require.Equal(t, MessageProtocol, meta["protocol"])
 	require.Equal(t, ReactionCatalogDigest, meta["reactionCatalog"].(map[string]any)["sha256"])
 }

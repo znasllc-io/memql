@@ -310,6 +310,7 @@ mutation step reassertWorkStepVersion {
 @actor
 mutation goal createWorkGoal {
   args {
+    parentRunId       string
     goalId            string!
     statement         string!
     origin            string!
@@ -322,7 +323,7 @@ mutation goal createWorkGoal {
     requestFingerprint string
   }
   insert {
-    accept { statement, origin, responsibilityId, accountIds, input, ceilings, routing, requestFingerprint }
+    accept { statement, origin, responsibilityId, parentRunId, accountIds, input, ceilings, routing, requestFingerprint }
     stamp {
       id: args.goalId
       ownerUserId: actor.userId

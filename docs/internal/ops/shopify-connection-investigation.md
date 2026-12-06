@@ -523,12 +523,15 @@ storefront's actual API use is from memql-fylo `clients/storefront` at main
 | Catalog, collections, search, predictive search (storefront) | `unauthenticated_read_product_listings` | yes | required | none |
 | Cart and the checkout hand-off (`cartCreate`, `cartLines*`, `cartBuyerIdentityUpdate`) | `unauthenticated_read_checkouts`, `unauthenticated_write_checkouts` | yes | required | none |
 | Trade (B2B) buyer context with a Customer Account API token | `unauthenticated_read_customers` | yes | conditional: B2B stores only; Q9 | none stated |
+| Subscription plans on the storefront (`sellingPlanGroups`) | `unauthenticated_read_selling_plans` | yes | wanted, not required: a grant without it still connects, and the storefront reads no plans (`sellingPlansScope`, `connect.go`) | none stated |
 | Inventory counts on the storefront (`quantityAvailable`) | `unauthenticated_read_product_inventory` [S11] | no | not needed; the storefront reads `availableForSale` | none |
 | Product content delivery (MemQL writes product metafields, namespace `memql`) | `write_products` (implies `read_products` [S11]) | yes, since 0.23.7 (`53b46ece8`) | required for content delivery | none |
 | Inventory and location mirror | `read_inventory`, `read_locations` | yes | optional: no storefront call needs them | none |
 | Order synchronization, last 60 days | `read_orders` | yes | optional: decide (Q10) | protected customer data, Level 1; Level 2 for names, emails, phones and addresses [S10] |
 | Orders older than 60 days | `read_all_orders` | no | not requested | Shopify approval, plus requirement 3.2.x scrutiny [S9] [S11] |
-| Customer records mirror | `read_customers` | no (full mirror only) | not part of storefront setup | protected customer data |
+| Customer records mirror | `read_customers` | yes, since `6d64350fd` | optional: the commerce set | protected customer data |
+| Wholesale pack's customer tag, and creating a customer | `write_customers` | yes, since `6d64350fd` | optional: asked for so a store approves once rather than twice | protected customer data |
+| Discounts and returns mirror | `read_discounts`, `read_returns` | yes, since `6d64350fd` | optional: the commerce set | none stated |
 | Publishing products to the app | `read_publications`, `write_publications` [S23] | no | not requested; the merchant manages availability (Q3) | none |
 | Compliance webhooks, `app/uninstalled` | none stated; declared in the app configuration | n/a | required | none |
 | Webhook topics of the mirror | follow each topic's scope [S34] | all 163 topics registered | must follow the grant (G3) | as the topic's scope |
@@ -563,7 +566,7 @@ scope list.
 | Subscribe only to topics the grant covers | S34 | only the topics the store's grant covers; the rest are reported as `subscriptions.notGranted` | meets (G3 fixed) |
 | Handle `app/uninstalled` | S34, S35 | app-level endpoint, bound by the signed shop domain and the store's `appClientId`; marks the store uninstalled | meets (G1 fixed) |
 | Protected customer data for orders | S10 | not requested | approval pending, or defer `read_orders` |
-| Storefront token without a manual step | S18, S19 | minted on first connect; re-checked on reconnect and re-minted when Shopify refuses it | meets (G5 fixed) |
+| Storefront token without a manual step | S18, S19 | minted on first connect; re-checked on reconnect and re-minted when Shopify refuses it, or when the grant holds a Storefront scope the token was not minted with (`storefrontKeyLacks`, from `storefrontTokenScopes` on the store's health; a token with no record is taken to carry the four original Storefront scopes) | meets (G5 fixed) |
 | Products available to the app | S21 to S26 | MemQL cannot publish (no publications scopes) | **open: Q3** |
 
 ---
@@ -747,7 +750,7 @@ embedded = false
 
 [access_scopes]
 # Shopify managed installation: these scopes are requested when a store installs the app.
-scopes = "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts,unauthenticated_read_customers,write_products,read_inventory,read_locations,read_orders"
+scopes = "unauthenticated_read_product_listings,unauthenticated_read_checkouts,unauthenticated_write_checkouts,unauthenticated_read_customers,unauthenticated_read_selling_plans,write_products,read_inventory,read_locations,read_orders,read_customers,write_customers,read_discounts,read_returns"
 use_legacy_install_flow = false
 
 [auth]

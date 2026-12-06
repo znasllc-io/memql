@@ -44,7 +44,7 @@ func testComputerPermissionDBFullSubjectAcrossReplicas(t *testing.T, first, seco
 	for _, mode := range []string{"once", "always"} {
 		t.Run(mode, func(t *testing.T) {
 			a, peer := freshActsDBPair(t, first, second)
-			run := a.openRun(t, nil)
+			run := a.openResponsibilityRun(t, nil)
 			b := peer.i
 			person := actorCtx(a.owner)
 			ctx := common.ContextWithRun(person, common.RunContext{RunId: run, OwnerUserId: a.owner, StepKey: "read"})
@@ -68,7 +68,7 @@ func testComputerPermissionDBFullSubjectAcrossReplicas(t *testing.T, first, seco
 			req.MachineID = "machine"
 			if mode == "always" {
 				b.SetNow(func() time.Time { return time.Now().Add(24 * 365 * time.Hour) })
-				req.RunID = a.openRun(t, nil) // a later conversation still has the same saved scope
+				req.RunID = a.openResponsibilityRun(t, nil) // a later conversation still has the same saved scope
 			}
 			grant, err := b.Find(person, req)
 			require.NoError(t, err)
@@ -134,7 +134,7 @@ func (e *interruptedComputerResume) Execute(ctx context.Context, q string) (*mem
 }
 
 func testComputerPermissionDBRecoverInterruptedResume(t *testing.T, a, b actsDB) {
-	run := a.openRun(t, nil)
+	run := a.openResponsibilityRun(t, nil)
 	a.writeVersion(t, run, run, "read", 0, 1, nil, "", map[string]any{"status": "running"})
 	person := actorCtx(a.owner)
 	ctx := common.ContextWithRun(person, common.RunContext{RunId: run, OwnerUserId: a.owner, StepKey: "read"})
@@ -155,7 +155,7 @@ func testComputerPermissionDBRecoverInterruptedResume(t *testing.T, a, b actsDB)
 	require.Error(t, err)
 }
 func testComputerPermissionDBRepairStuckRequestAndExpiry(t *testing.T, a, b actsDB) {
-	run := a.openRun(t, nil)
+	run := a.openResponsibilityRun(t, nil)
 	a.writeVersion(t, run, run, "read", 0, 1, nil, "", map[string]any{"status": "running"})
 	s := fullComputerSubject()
 	id := newRowId(approvalConcept)
@@ -218,7 +218,7 @@ func testComputerPermissionDBRenewalRequiresFreshReview(t *testing.T, first, sec
 		t.Run(scenario, func(t *testing.T) {
 			a, b := freshActsDBPair(t, first, second)
 			person := actorCtx(a.owner)
-			run := a.openRun(t, nil)
+			run := a.openResponsibilityRun(t, nil)
 			a.writeVersion(t, run, run, "read", 0, 1, nil, "", map[string]any{"status": "running"})
 			ctx := common.ContextWithRun(person, common.RunContext{RunId: run, OwnerUserId: a.owner, StepKey: "read"})
 			id, err := a.i.AskComputerScope(ctx, a.owner, run, fullComputerSubject())

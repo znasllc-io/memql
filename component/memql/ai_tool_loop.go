@@ -3,18 +3,20 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/znasllc-io/memql/component/work"
 	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/common"
 )
 
 // InvokeAIChatWithTools renders the prompt template and runs a bounded tool-calling loop
 // using the resolved provider for the prompt. This is intended for interactive agents
-// (e.g., cognition) where the model may need to call MCP tools/functions on demand.
+// (e.g., cognition) where the model may need to call UTCP tools/functions on demand.
 //
 // If the resolved provider does not support tool calling, this falls back to InvokeAI().
 func (e *MemQLEngine) InvokeAIChatWithTools(ctx context.Context, templateId string, data map[string]any) (string, error) {
@@ -96,6 +98,13 @@ func (e *MemQLEngine) InvokeAIChatWithTools(ctx context.Context, templateId stri
 		{Role: "system", Content: systemText},
 	})
 
+	run, _ := common.RunFromContext(ctx)
+	if run.Continuation != nil {
+		messages, err = e.RestoreWorkContinuation(ctx, messages)
+		if err != nil {
+			return "", err
+		}
+	}
 	maxIterations := defaultAIToolLoopMaxIterations
 	maxToolCallsPerIt := defaultAIToolLoopMaxToolCallsPerIt
 	if e.config.AIToolLoopMaxIterations > 0 {
@@ -171,8 +180,15 @@ func (e *MemQLEngine) InvokeAIChatWithTools(ctx context.Context, templateId stri
 				toolResultStr = newStructuredToolError(ToolErrorNotFound,
 					fmt.Sprintf("tool %q not found", toolName), nil).JSON()
 			} else {
+				if err := e.saveGoalToolCheckpoint(ctx, messages, nil); err != nil {
+					return "", err
+				}
 				toolResult, execErr := e.ExecuteTool(ctx, tool, args)
 				if execErr != nil {
+					var wait *work.HumanWait
+					if errors.As(execErr, &wait) {
+						return "", wait
+					}
 					se := ClassifyToolError(execErr)
 					toolResultStr = se.JSON()
 				} else {
@@ -349,6 +365,13 @@ func (e *MemQLEngine) InvokeAIChatWithFilteredToolsOpts(ctx context.Context, tem
 	// follow the conversation (epic memql#5414, design D20).
 	messages = withStepOverrideMessages(ctx, messages)
 
+	run, _ := common.RunFromContext(ctx)
+	if run.Continuation != nil {
+		messages, err = e.RestoreWorkContinuation(ctx, messages)
+		if err != nil {
+			return "", err
+		}
+	}
 	maxIterations := defaultAIToolLoopMaxIterations
 	maxToolCallsPerIt := defaultAIToolLoopMaxToolCallsPerIt
 	if e.config.AIToolLoopMaxIterations > 0 {
@@ -611,9 +634,16 @@ func (e *MemQLEngine) InvokeAIChatWithFilteredToolsOpts(ctx context.Context, tem
 			}
 			results := make([]execResult, len(pending))
 			var wg sync.WaitGroup
-			wg.Add(len(pending))
 
+			var interrupted *work.HumanWait
+			goalBatch := run.GoalId != "" && run.StepKey != ""
 			for ri, pc := range pending {
+				if goalBatch {
+					if err := e.saveGoalToolCheckpoint(ctx, messages, resultMessages); err != nil {
+						return "", err
+					}
+				}
+				wg.Add(1)
 				run := func(resultIdx int, p pendingCall) {
 					defer wg.Done()
 
@@ -643,6 +673,9 @@ func (e *MemQLEngine) InvokeAIChatWithFilteredToolsOpts(ctx context.Context, tem
 						result, se, attempts := retryPolicy.ExecuteWithRetry(ctx,
 							func(callCtx context.Context) (string, error) {
 								tr, err := e.ExecuteTool(callCtx, tool, p.args)
+								if goalBatch && errors.As(err, &interrupted) {
+									return "", err
+								}
 								if err != nil {
 									return "", err
 								}
@@ -698,8 +731,14 @@ func (e *MemQLEngine) InvokeAIChatWithFilteredToolsOpts(ctx context.Context, tem
 						isError: isError,
 					}
 				}
-				if opts != nil && opts.Sequential {
+				if goalBatch || opts != nil && opts.Sequential {
 					run(ri, pc)
+					if interrupted != nil {
+						return "", interrupted
+					}
+					if goalBatch {
+						resultMessages[pc.index] = results[ri].msg
+					}
 				} else {
 					go run(ri, pc)
 				}

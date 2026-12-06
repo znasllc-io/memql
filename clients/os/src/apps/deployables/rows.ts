@@ -135,6 +135,7 @@ export interface SiteRow {
    * cannot be saved back.
    */
   settings: Record<string, string>;
+  sandboxSettings?: Record<string, string>;
   /**
    * The values that belong to ONE STORE rather than to the site (memql#5602):
    * a BARE store id to that store's own key-values. The edge merges the entry
@@ -187,6 +188,7 @@ export function siteFromRow(raw: Row): SiteRow {
     candidateRef: rowString(row, "candidateRef"),
     previewBinding: objectOf(row, "previewBinding"),
     settings: stringMapOf(row, "settings"),
+    sandboxSettings: stringMapOf(row, "sandboxSettings"),
     storeSettings: storeMapOf(row, "storeSettings"),
     accountId: rowString(row, "accountId"),
     packageId: rowString(row, "packageId"),

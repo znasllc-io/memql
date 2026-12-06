@@ -30,38 +30,9 @@ func (e *MemQLEngine) LibraryDirectoryRows(ctx context.Context, name string, arg
 	if err != nil {
 		return nil, err
 	}
-	if err := e.refuseUnauthorizedStagedScope(ctx); err != nil {
-		return nil, err
-	}
-	plan, err := e.parseWithFunctionsAmbient("query "+call, e.functions, nil, false, auth.OriginFromContext(ctx), buildAmbientEnvelope(ctx, e), e.stagedScopeFor(ctx))
+	ctx, plan, filter, err := e.directorySourceFilter(ctx, "query "+call)
 	if err != nil {
 		return nil, err
-	}
-	if err := e.refusePlanBelowRequiredRank(ctx, plan); err != nil {
-		return nil, err
-	}
-	if err := e.refusePlanBelowRequiredCapability(ctx, plan); err != nil {
-		return nil, err
-	}
-	if err := refuseRowAuthzWithoutActor(ctx, plan); err != nil {
-		return nil, err
-	}
-	ctx = contextWithRowAuthzBinding(ctx, plan.BoundConcept)
-	ctx = contextWithRankScopeMemo(ctx, e)
-	ctx = contextWithAccountScopeMemo(ctx, e)
-	expr, err := resolveActorReferences(ctx, plan.Root)
-	if err != nil {
-		return nil, err
-	}
-	expr = e.resolveCanonicalIdComparisons(ctx, expr)
-	expr = e.canonicalizeRelationshipComparisons(ctx, expr, plan.BoundConcept)
-	expr = e.lowerAccountScope(ctx, e.lowerRankScope(ctx, expr))
-	filter, ok := e.tryCompileCombinedFilter(ctx, expr, plan.BoundConcept)
-	if !ok {
-		return nil, fmt.Errorf("library directory filter cannot be executed in SQL")
-	}
-	if plan.Refine != nil {
-		return nil, fmt.Errorf("library directory source cannot refine a bounded page")
 	}
 	if plan.BoundConcept != "v1:library:artifact" && plan.BoundConcept != "v1:library:file" {
 		return nil, fmt.Errorf("library directory source has an invalid concept")
@@ -102,4 +73,43 @@ func (e *MemQLEngine) LibraryDirectoryRows(ctx context.Context, name string, arg
 		return nil, err
 	}
 	return MaterializeRows(shaped), nil
+}
+
+// directorySourceFilter compiles a fixed directory source through the ordinary
+// actor, staged data and capability checks before storage limits its results.
+func (e *MemQLEngine) directorySourceFilter(ctx context.Context, source string) (context.Context, *QueryPlan, compiledExpression, error) {
+	if err := e.refuseUnauthorizedStagedScope(ctx); err != nil {
+		return ctx, nil, compiledExpression{}, err
+	}
+	plan, err := e.parseWithFunctionsAmbient(source, e.functions, nil, false, auth.OriginFromContext(ctx), buildAmbientEnvelope(ctx, e), e.stagedScopeFor(ctx))
+	if err != nil {
+		return ctx, nil, compiledExpression{}, err
+	}
+	if err := e.refusePlanBelowRequiredRank(ctx, plan); err != nil {
+		return ctx, nil, compiledExpression{}, err
+	}
+	if err := e.refusePlanBelowRequiredCapability(ctx, plan); err != nil {
+		return ctx, nil, compiledExpression{}, err
+	}
+	if err := refuseRowAuthzWithoutActor(ctx, plan); err != nil {
+		return ctx, nil, compiledExpression{}, err
+	}
+	ctx = contextWithRowAuthzBinding(ctx, plan.BoundConcept)
+	ctx = contextWithRankScopeMemo(ctx, e)
+	ctx = contextWithAccountScopeMemo(ctx, e)
+	expr, err := resolveActorReferences(ctx, plan.Root)
+	if err != nil {
+		return ctx, nil, compiledExpression{}, err
+	}
+	expr = e.resolveCanonicalIdComparisons(ctx, expr)
+	expr = e.canonicalizeRelationshipComparisons(ctx, expr, plan.BoundConcept)
+	expr = e.lowerAccountScope(ctx, e.lowerRankScope(ctx, expr))
+	filter, ok := e.tryCompileCombinedFilter(ctx, expr, plan.BoundConcept)
+	if !ok {
+		return ctx, nil, compiledExpression{}, fmt.Errorf("library directory filter cannot be executed in SQL")
+	}
+	if plan.Refine != nil {
+		return ctx, nil, compiledExpression{}, fmt.Errorf("library directory source cannot refine a bounded page")
+	}
+	return ctx, plan, filter, nil
 }

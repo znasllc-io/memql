@@ -123,7 +123,7 @@ describe("actsFor -- acts follow the state, in one place", () => {
     // own state" below, which is the bug this qualification fixes.
     const fresh = site({ status: "draft", bundleRef: "" });
     const reading = actsFor({ ...BASE, site: fresh, pkg: pkg(), run: run("awaiting_confirm") });
-    expect(reading.acts.map((a) => a.name)).toEqual(["Cancel", "Deploy"]);
+    expect(reading.acts.map((a) => a.name)).toEqual(["Cancel", "Deploy to sandbox"]);
     expect(reading.state).toBe("Ready to deploy");
   });
 
@@ -354,7 +354,7 @@ describe("every act names its part, and a missing part withholds it (epic memql#
 
   it("a parked run's Cancel and Deploy are both deploy", () => {
     const parked = run("awaiting_confirm");
-    expect(names({ site: site({ status: "draft" }), pkg: pkg(), run: parked, can: partsWithout("publish", "retire") })).toEqual(["Cancel", "Deploy"]);
+    expect(names({ site: site({ status: "draft" }), pkg: pkg(), run: parked, can: partsWithout("publish", "retire") })).toEqual(["Cancel", "Deploy to sandbox"]);
     expect(names({ site: site({ status: "draft" }), pkg: pkg(), run: parked, can: partsWithout("deploy") })).toEqual([]);
   });
 

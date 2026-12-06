@@ -51,10 +51,11 @@ import (
 // began the store. A rebuild that lands meanwhile answers errRebuilt: the
 // call leaves the store, and the rebuild has deleted the check row.
 //
-// TWO CHECKS AT ONCE carry on one pass. Every transaction of a pass names the
-// pass's start and the cursor it read; when the stored ones differ another
-// call has moved the pass, and this one leaves the store (errPassMoved), so
-// one call's counts are the pass's.
+// Two checks that observe an idle store may start one pass. The first write
+// names the last completed pass it observed, so a replica delayed until after
+// another finishes leaves its result intact. Once under way every write names
+// the pass and the cursor it read. A later call that observes the completion
+// may start the next pass.
 //
 // # What is compared
 //
@@ -261,9 +262,10 @@ func (i *Integration) checkTookUp(id string) {
 
 // checkPass is a pass as the store's check row holds it.
 type checkPass struct {
-	started time.Time         // zero: no pass under way
-	cursor  map[string]string // by source
-	width   map[string]int64  // by source, in seconds
+	started     time.Time         // zero: no pass under way
+	lastStarted sql.NullTime      // identity of the most recently completed pass
+	cursor      map[string]string // by source
+	width       map[string]int64  // by source, in seconds
 }
 
 // window is where the pass stands in a source, as the walk reads it.
@@ -331,7 +333,7 @@ func checkStore(ctx context.Context, i *Integration, storeID string, now time.Ti
 	if pass.started.IsZero() {
 		if err := writeTx(ctx, db, storeID, generation, func(ctx context.Context, tx bun.Tx) error {
 			var err error
-			pass, err = startCheckPass(ctx, tx, storeID, now)
+			pass, err = startCheckPass(ctx, tx, storeID, now, pass.lastStarted)
 			return err
 		}); err != nil {
 			return false, leaves(err)
@@ -508,8 +510,9 @@ func readPass(ctx context.Context, tx bun.Tx, storeID string) (checkPass, error)
 		return checkPass{}, err
 	}
 	p := checkPass{
-		cursor: map[string]string{sourceOrder: row.OrderCursor, sourceLine: row.LineCursor, sourceRefund: row.RefundCursor},
-		width:  map[string]int64{sourceOrder: row.OrderWindowSeconds, sourceLine: row.LineWindowSeconds, sourceRefund: row.RefundWindowSeconds},
+		lastStarted: row.LastStartedAt,
+		cursor:      map[string]string{sourceOrder: row.OrderCursor, sourceLine: row.LineCursor, sourceRefund: row.RefundCursor},
+		width:       map[string]int64{sourceOrder: row.OrderWindowSeconds, sourceLine: row.LineWindowSeconds, sourceRefund: row.RefundWindowSeconds},
 	}
 	if row.PassStartedAt.Valid {
 		p.started = row.PassStartedAt.Time.UTC()
@@ -1033,17 +1036,26 @@ func refundAgrees(r foldedRefund, s refundFactRow, lines []refundLineFactRow) (b
 }
 
 // startCheckPass begins a pass of the store inside tx, unless one is under
-// way -- another call's, begun meanwhile -- and answers the pass that stands.
-func startCheckPass(ctx context.Context, tx bun.Tx, storeID string, now time.Time) (checkPass, error) {
+// way. Another replica may have completed a whole pass since checkable read
+// the idle state. Match the observed completion before resetting any counters.
+func startCheckPass(ctx context.Context, tx bun.Tx, storeID string, now time.Time, lastStarted sql.NullTime) (checkPass, error) {
 	day := seconds(defaultWindow)
 	if _, err := tx.NewRaw(`INSERT INTO store_sales_check AS c (store_id, pass_started_at) VALUES (?, ?)
 		ON CONFLICT (store_id) DO UPDATE SET pass_started_at = EXCLUDED.pass_started_at,
 			order_cursor = '', order_window_seconds = ?, line_cursor = '', line_window_seconds = ?,
 			refund_cursor = '', refund_window_seconds = ?, compared = 0, mismatched = 0, repaired = 0
-		WHERE c.pass_started_at IS NULL`, storeID, now.UTC(), day, day, day).Exec(ctx); err != nil {
+		WHERE c.pass_started_at IS NULL AND c.last_started_at IS NOT DISTINCT FROM ?::timestamptz`,
+		storeID, now.UTC(), day, day, day, lastStarted).Exec(ctx); err != nil {
 		return checkPass{}, fmt.Errorf("begin the check's pass: %w", err)
 	}
-	return readPass(ctx, tx, storeID)
+	pass, err := readPass(ctx, tx, storeID)
+	if err != nil {
+		return checkPass{}, err
+	}
+	if pass.started.IsZero() || !pass.lastStarted.Time.Equal(lastStarted.Time) {
+		return checkPass{}, errPassMoved
+	}
+	return pass, nil
 }
 
 func instantOrZero(at *time.Time) time.Time {

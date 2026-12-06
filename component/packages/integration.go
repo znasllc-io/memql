@@ -335,9 +335,10 @@ func (i *Integration) handleDeploy(ctx context.Context, args map[string]any, _ i
 		}
 	}
 	out, derr := deploy(ctx, deps, DeployRequest{
-		PackageId: strings.TrimSpace(stringArg(args, "packageId")),
-		Actor:     actorFromContext(ctx),
-		Confirmed: boolArg(args, "confirm"),
+		SandboxWeb: true,
+		PackageId:  strings.TrimSpace(stringArg(args, "packageId")),
+		Actor:      actorFromContext(ctx),
+		Confirmed:  boolArg(args, "confirm"),
 		// THE RUN THIS CALL IS ABOUT, when it is about one already open
 		// (memql#4954). It was never read, and Deploy mints an id whenever
 		// this is empty, so every call was a new run -- the confirm of a

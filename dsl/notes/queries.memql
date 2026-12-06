@@ -20,7 +20,7 @@ query note notes {
 /// Fetch a single note by id, gated to the caller. Owned: `row.ownerUserId == actor.userId` is the
 /// load-bearing guard, so a caller can never read another user's note even with its id. Used by the
 /// update tool to confirm the row exists before re-inserting a new version.
-@mcp
+@utcp
 @unbounded("note by id (guarded) gated to the caller -- bounded to a single row")
 @actor
 query note noteById {

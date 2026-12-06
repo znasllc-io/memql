@@ -23,6 +23,7 @@ import { routeLabel } from "./routeLabels";
 import { AskWait } from "./AskWait";
 import { AskWorkLink } from "./AskWorkLink";
 import { AskQuestion } from "./AskQuestion";
+import { AskGoalPlanReviews } from "./AskGoalPlanReviews";
 import { AskWorkQueue } from "./AskWorkQueue";
 import { AskActivityLog } from "./AskActivityLog";
 import { AskConversations } from "./AskConversations";
@@ -413,6 +414,7 @@ export function AskSurface({
               {turn.error ? <div className="os-ask-error"><p role="alert">{askErrorSummary(turn.error, access)}</p>{askErrorSummary(turn.error, access) !== turn.error ? <details><summary>Details</summary><p>{turn.error}</p></details> : null}{!busy ? <button type="button" className="os-ask-retry" onClick={() => { void editFailedTurn(turn); }}>{turn.approvalId && turn.advisor ? "Edit and ask another agent" : "Edit and try again"}</button> : null}{onOpenFleet && askFailure(turn.error, access).fleet ? <button type="button" className="os-ask-retry" onClick={onOpenFleet}>Open Fleet</button> : null}</div> : null}
             </AskMessageRow> : null}
           </div>)}
+          <AskGoalPlanReviews key={state.selectedId} turns={exchanges} discussionRunId={state.discussion?.approval.runId} />
         </div>
       </div>
       }

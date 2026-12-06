@@ -208,6 +208,9 @@ func appSessionTarget(req planner.ExecutorRequest) (ownerUserId, appId string, e
 			"cockpit-app: %q is not an app this engine drives (known: %s)",
 			appId, strings.Join(workerservice.KnownAppIds(), ", "))
 	}
+	if appId == workerservice.AppIdKimiCode {
+		return "", "", errors.New("cockpit-app: Kimi Code only supports tool-free text and structured inference")
+	}
 	return ownerUserId, appId, nil
 }
 
@@ -287,7 +290,7 @@ func (e *CockpitAppExecutor) runAdmitted(ctx context.Context, req planner.Execut
 			"model":  result.Model,
 			"effort": result.Effort,
 			// The structured answer, when the harness produced one -- from
-			// the session's end or from a `submit` the app made over MCP.
+			// the session's end or from a `submit` the app made over UTCP.
 			// ABSENT rather than empty when there is none: a caller that
 			// parses this can tell "no structured answer" from "an empty
 			// one", and those are different outcomes.

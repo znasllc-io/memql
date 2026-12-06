@@ -43,7 +43,7 @@ func TestCommerceAccountingInventoryTraversesActualEngineCapAndRefusesOverflow(t
 	// The previous first-500 result would admit this account and understate paid
 	// liabilities. The actual complete inventory must enforce existing limits.
 	c.MaxAccounts = baseline + 550
-	require.Equal(t, "registration_capacity", callrules.ReasonOf(cw.svc.commerceRegistrationAllowed(ctx)))
+	require.Equal(t, "registration_capacity", callrules.ReasonOf(cw.svc.commerceRegistrationAllowed(ctx, "")))
 	c.AvailableCashCents = c.ProtectedCents + c.FixedCents + 550*500
 	require.Equal(t, "business_reserve", callrules.ReasonOf(cw.svc.commerceCapacity(ctx, *c, 0, 0, 0, 0)))
 	for range 400 {

@@ -34,7 +34,7 @@ func TestEveryFormTheDispatchersRunIsReplayable(t *testing.T) {
 		"a Claude Code Read":            stepOf(t, "fs_read", map[string]any{"file_path": "./a.txt"}),
 		"a Codex image view":            stepOf(t, "fs_read", map[string]any{"path": "./a.png"}),
 		"a fetch of a URL":              stepOf(t, "fetch", map[string]any{"url": "https://example.test/x", "prompt": "summarise"}),
-		"a MemQL tool named by the MCP": stepOf(t, "mcp", map[string]any{"tool": "runQuery", "arguments": map[string]any{"q": "x"}}),
+		"a MemQL tool named by the UTCP": stepOf(t, "utcp", map[string]any{"tool": "runQuery", "arguments": map[string]any{"q": "x"}}),
 	} {
 		if ok, why := replayable(s); !ok {
 			t.Errorf("%s is refused: %s", name, why)
@@ -66,7 +66,7 @@ func TestAStepNoDispatcherRunsIsNotReplayable(t *testing.T) {
 		"a write with no content":    {stepOf(t, "fs_write", map[string]any{"file_path": "./a", "mode": "0644"}), "form no dispatcher applies"},
 		"a Glob listing":             {stepOf(t, "fs_read", map[string]any{"pattern": "**/*.go", "path": "."}), "listing"},
 		"a web search":               {stepOf(t, "fetch", map[string]any{"query": "weather"}), "no URL"},
-		"an mcp call with no tool":   {stepOf(t, "mcp", map[string]any{"q": "x"}), "does not name the MemQL tool"},
+		"an utcp call with no tool":   {stepOf(t, "utcp", map[string]any{"q": "x"}), "does not name the MemQL tool"},
 	} {
 		ok, why := replayable(tc.step)
 		if ok {

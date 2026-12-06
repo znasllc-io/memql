@@ -123,7 +123,7 @@ logic deployGatePassed {
 
 /// The engine cluster node types the deployment bundle manages.
 logic engineNodeTypes {
-  return ["identity", "bff", "agent", "planner", "workbench", "mcp", "edge"]
+  return ["identity", "bff", "agent", "planner", "workbench", "utcp", "edge"]
 }
 
 // A value that depends on a condition is `p ? a : b`, or a name each branch of

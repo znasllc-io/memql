@@ -130,7 +130,7 @@ func contains(h, n string) bool {
 // recording writes (epic memql#5396, design D2).
 //
 // THE SPLIT IS THE POINT, and it is what epic C rests on. A shell command, a
-// file read or write, a fetch and an MCP call back into MemQL all reach NO
+// file read or write, a fetch and an UTCP call back into MemQL all reach NO
 // prompt -- they are deterministic, which is exactly why a recurring sequence
 // of them can later replay without a model. `app_answer` is the one that
 // cannot: it is the app's own structured answer, so the intelligence IS the
@@ -153,7 +153,7 @@ func TestDeriveKind_AppSessionActions(t *testing.T) {
 		{"fs_write", KindDeterministic},
 		{"fs_read", KindDeterministic},
 		{"fetch", KindDeterministic},
-		{"mcp", KindDeterministic},
+		{"utcp", KindDeterministic},
 		{"app_answer", KindReasoning},
 	} {
 		got, err := DeriveKind(tc.stepType, "", r)

@@ -43,7 +43,7 @@ export interface AddDomainState {
   /** The server's own sentence, verbatim. "" when the last attempt succeeded. */
   error: string;
   outcome: AddDomainOutcome | null;
-  add: (siteId: string, hostname: string) => Promise<boolean>;
+  add: (siteId: string, hostname: string, destination?: "sandbox" | "production") => Promise<boolean>;
   reset: () => void;
 }
 
@@ -54,7 +54,7 @@ export function useAddDomain(): AddDomainState {
   const [outcome, setOutcome] = useState<AddDomainOutcome | null>(null);
 
   const add = useCallback(
-    async (siteId: string, hostname: string): Promise<boolean> => {
+    async (siteId: string, hostname: string, destination: "sandbox" | "production" = "production"): Promise<boolean> => {
       const query = connection?.query ?? null;
       if (query === null) {
         setError("Not connected to the cluster, so nothing was written.");
@@ -75,7 +75,7 @@ export function useAddDomain(): AddDomainState {
         // published under a thousand domains would verify all of them. It is
         // minted server-side, which is why `createCustomDomain` is @serverOnly
         // and this is the only way in.
-        const result = await query.customDomainAdd({ siteId, hostname: host });
+        const result = await query.customDomainAdd({ siteId, hostname: host, ...(destination === "sandbox" ? {destination} : {}) });
         const row = result.rows()[0] ?? null;
         setOutcome({
           domainId: rowString(row, "domainId"),

@@ -44,13 +44,13 @@ const (
 	// that endpoint on itself (see EnsureBearerToken). memql#570.
 	NodeTypeIdentity NodeType = "identity"
 
-	// NodeTypeMCP is the MCP (Model Context Protocol) server -- the protocol
-	// head that exposes a deployment's tool surface to external MCP hosts
+	// NodeTypeUTCP is the UTCP (Universal Tool Calling Protocol) server -- the protocol
+	// head that exposes a deployment's tool surface to external UTCP hosts
 	// (Claude Desktop / Claude Code). A first-class node role selected by the
-	// `mcp` build tag (epic memql#1529). It shares the cluster database and
+	// `utcp` build tag (epic memql#1529). It shares the cluster database and
 	// joins the mesh like any other role; the tool surface it serves over the
 	// wire lands in later phases (#1531+).
-	NodeTypeMCP NodeType = "mcp"
+	NodeTypeUTCP NodeType = "utcp"
 
 	// NodeTypeEdge serves this cluster's hosted web surfaces, resolving a
 	// request Host to a v1:platform:site row (epic memql#3700). Like
@@ -212,7 +212,7 @@ func resolveNodeType(compiled NodeType, tagged bool, envType NodeType) (NodeType
 
 // NewIdentity creates a node Identity from environment variables.
 //
-// For tagged binaries (built with -tags agent/planner/bff/workbench/mcp/
+// For tagged binaries (built with -tags agent/planner/bff/workbench/utcp/
 // identity/edge) the compiled node type takes precedence over
 // MEMQL_NODE_TYPE, which is reported and ignored when the two disagree.
 // MEMQL_NODE_TYPE selects the type for untagged builds only. See

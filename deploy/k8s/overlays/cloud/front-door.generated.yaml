@@ -8,7 +8,7 @@
 #
 #   api          api.memql.localhost
 #   identity     identity.memql.localhost
-#   mcp          mcp.memql.localhost
+#   utcp         utcp.memql.localhost
 #   sites        os.memql.localhost
 #   sites        vscode.memql.localhost
 #   sites        *.memql.localhost
@@ -45,12 +45,12 @@
 # before its domain is set fails visibly rather than half-working.
 #
 # THE ERROR PAGES. Every Ingress below whose proxy speaks plain HTTP to its backend, bar
-# mcp-front-door, carries nginx.ingress.kubernetes.io/default-backend: error-pages,
+# utcp-front-door, carries nginx.ingress.kubernetes.io/default-backend: error-pages,
 # so that when the Service it routes to has no ready endpoints ingress-nginx answers with the
 # maintenance page (`memql error-pages`, deploy/k8s/components/error-pages) instead of its own
 # bare 503. Identity uses error-pages-tls because its backend protocol is HTTPS.
 # api-front-door-grpc remains excluded: a gRPC client cannot read a page.
-# mcp-front-door remains excluded because it can be intentionally disabled. Nothing sets
+# utcp-front-door remains excluded because its clients consume protocol responses. Nothing sets
 # custom-http-errors, which would replace the application's own error responses.
 # cmd/frontdoorhosts/manifest.go has the reasoning and
 # deploy/k8s/overlays/frontdoor_error_pages_test.go holds the rule.
@@ -90,7 +90,7 @@ spec:
   dnsNames:
     - "api.memql.localhost"
     - "identity.memql.localhost"
-    - "mcp.memql.localhost"
+    - "utcp.memql.localhost"
     - "os.memql.localhost"
     - "vscode.memql.localhost"
     - "memql.localhost"
@@ -401,10 +401,8 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-send-timeout: "14400"
     # STICKY TO THE HOLDER POD. Agent runs 2 replicas; without affinity a
     # reconnect after drain can land on the other pod and flap
-    # connectedNodeId. Cookie stickiness is the MCP prior art
-    # (deploy/k8s/base/mcp.yaml); for gRPC we also pin the agent Service
-    # with ClientIP sessionAffinity. upstream-hash-by remote address is
-    # belt-and-suspenders for clients that do not echo cookies.
+    # connectedNodeId. Pin the gRPC agent Service by ClientIP and the
+    # ingress upstream by client address for the lifetime of the stream.
     nginx.ingress.kubernetes.io/upstream-hash-by: "$binary_remote_addr"
     # AZURE LOAD BALANCER IDLE (DevOps). Public IP / Standard LB defaults
     # idle timeout to 4 minutes. Raise the frontend idle timeout to >=
@@ -471,35 +469,35 @@ spec:
                 port:
                   number: 8085
 ---
-# The MCP Streamable HTTP protocol head.
+# The UTCP HTTP protocol head.
 #
 # Its own host rather than a path under the api host, for the constraint that shapes
-# this whole file: the mcp node is a different Service on a different port (8090)
+# this whole file: the utcp node is a different Service on a different port (8090)
 # speaking plain HTTP, and backend protocol is not a per-path setting. Not proxied
-# through the edge either -- MCP clients configure a URL, they are not browsers, and an
+# through the edge either -- UTCP clients configure a URL, they are not browsers, and an
 # extra hop on a tool-calling path buys nothing.
 #
-# NO default-backend (see the top of this file): entry installs run mcp at 0 replicas; MCP is for machines.
+# NO default-backend (see the top of this file): UTCP clients read HTTP status codes and protocol responses.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: mcp-front-door
+  name: utcp-front-door
   namespace: memql
 spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - "mcp.memql.localhost"
+        - "utcp.memql.localhost"
       secretName: memql-front-door-tls
   rules:
-    - host: mcp.memql.localhost
+    - host: utcp.memql.localhost
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: mcp
+                name: utcp
                 port:
                   number: 8090
 ---

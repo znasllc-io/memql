@@ -33,8 +33,11 @@ func NewDidit(c DiditConfig) (*Didit, error) {
 	if err != nil {
 		return nil, err
 	}
-	if h.mode == Sandbox && (c.APIKey == "" || !validIdentifier(c.WorkflowID) || c.WorkflowVersion < 1) {
-		return nil, errors.New("Didit sandbox requires key and pinned workflow version")
+	if (h.mode == Live || h.mode == Sandbox) && (c.APIKey == "" || !validIdentifier(c.WorkflowID) || c.WorkflowVersion < 1) {
+		return nil, errors.New("Didit requires an API key and a pinned workflow version")
+	}
+	if h.mode == Live && c.WebhookSecret == "" {
+		return nil, ErrWrongEnvironment
 	}
 	return &Didit{providerHTTP: h, key: c.APIKey, webhookSecret: c.WebhookSecret, workflow: c.WorkflowID, version: c.WorkflowVersion}, nil
 }
@@ -71,7 +74,7 @@ func (d *Didit) result(v diditDecision, created bool) (Verification, error) {
 	if !validIdentifier(v.ID) || v.WorkflowID != d.workflow {
 		return Verification{}, errors.New("Didit session does not match the configured workflow")
 	}
-	if v.Environment != "" && v.Environment != "sandbox" {
+	if v.Environment != "" && v.Environment != string(d.mode) {
 		return Verification{}, ErrWrongEnvironment
 	}
 	if v.WorkflowVersion != d.version {
@@ -144,17 +147,20 @@ func (d *Didit) CreateVerification(ctx context.Context, r VerificationRequest) (
 	if !validIdentifier(r.OperationID) || !validIdentifier(r.AccountID) || !validReturnURL(r.CallbackURL) {
 		return Verification{}, errors.New("invalid verification request")
 	}
-	scenario := r.Scenario
-	if scenario == "" {
-		scenario = "approve"
+	payload := map[string]any{"workflow_id": d.workflow, "vendor_data": r.AccountID, "callback": r.CallbackURL, "callback_method": "both", "metadata": map[string]string{"operation_id": r.OperationID}}
+	if d.mode == Sandbox {
+		scenario := r.Scenario
+		if scenario == "" {
+			scenario = "approve"
+		}
+		if !validIdentifier(scenario) {
+			return Verification{}, errors.New("invalid sandbox scenario")
+		}
+		payload["sandbox_scenario"] = scenario
+	} else if r.Scenario != "" {
+		return Verification{}, ErrWrongEnvironment
 	}
-	if !validIdentifier(scenario) {
-		return Verification{}, errors.New("invalid sandbox scenario")
-	}
-	// This is deliberately always supplied. Didit rejects sandbox_scenario on a
-	// live application, so even an accidentally supplied live key cannot start a
-	// billable production capture through this sandbox adapter.
-	data, _ := json.Marshal(map[string]any{"workflow_id": d.workflow, "vendor_data": r.AccountID, "callback": r.CallbackURL, "callback_method": "both", "metadata": map[string]string{"operation_id": r.OperationID}, "sandbox_scenario": scenario})
+	data, _ := json.Marshal(payload)
 	var v diditDecision
 	_, err := d.request(ctx, http.MethodPost, diditBase+"/session/", bytes.NewReader(data), d.headers(), &v)
 	if err != nil {
@@ -174,5 +180,5 @@ func (d *Didit) ReadVerification(ctx context.Context, id string) (Verification, 
 	return d.result(v, false)
 }
 func (d *Didit) VerifyWebhook(body []byte, headers http.Header, now time.Time) (Webhook, error) {
-	return VerifyDiditWebhook(body, headers, d.webhookSecret, now)
+	return verifyDiditWebhook(body, headers, d.webhookSecret, now, d.mode)
 }

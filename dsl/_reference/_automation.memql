@@ -56,7 +56,7 @@
 //   @template               A work-spine template: invoked by the run that
 //                           names it; it carries no @trigger.
 //   @actor                  The body reads actor.*.
-//   @mcp                    Promote the automation to the MCP surface.
+//   @utcp                    Promote the automation to the UTCP surface.
 //
 // Trigger forms:
 //   @trigger(event="node.created", concept="v1:<ns>:<concept>")

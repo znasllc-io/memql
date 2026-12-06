@@ -42,38 +42,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/znasllc-io/memql/cockpit/internal/worker/utcp"
 	"io"
 )
 
-// Harness names, mirrored on the wire as AppDescriptor.harness so the
-// engine never attempts a protocol this machine cannot speak.
-//
-// Two of them are Codex. That is deliberate and is the reason the engine
-// must read the harness word rather than infer it from the app id: a
-// Codex old enough to lack `app-server` is still perfectly drivable
-// through `codex mcp-server`, with a thread id instead of usage, and the
-// cockpit is the only side that can tell which one it has.
 const (
 	// HarnessClaudeHeadless is `claude -p` with --resume, one process
 	// per turn.
 	HarnessClaudeHeadless = "claude-headless"
 	// HarnessCodexAppServer is `codex app-server`, JSON-RPC over stdio.
 	HarnessCodexAppServer = "codex-app-server"
-	// HarnessCodexMCP is `codex mcp-server`, the codex / codex-reply
-	// tool pair over stdio MCP. The fallback.
-	HarnessCodexMCP = "codex-mcp"
+	HarnessKimiPrint      = "kimi-print"
 )
-
-// MCPServerName is what MemQL calls itself in every app's MCP
-// configuration.
-//
-// It lives here rather than beside the configuration writer
-// (appsession/mcpconfig.go) because a harness now reads it too: Claude
-// Code's permission grant names the server (`mcp__memql`) and its init
-// event reports the server's status by that name. Two spellings of one
-// name are two things a rename can pull apart in silence, and the
-// symptom would be a session whose MemQL tools are all refused.
-const MCPServerName = "memql"
 
 // Chunk streams a harness emits. The first three are new here; stdout and
 // stderr keep the meaning they had, so an operator reading a transcript
@@ -209,7 +189,6 @@ type TurnResult struct {
 
 // Spec is everything a harness needs to run a session's turns.
 type Spec struct {
-	// InferenceOnly executes a prompt without coding tools or MCP.
 	InferenceOnly bool
 	// Binary is the app's name on PATH.
 	Binary string
@@ -218,10 +197,8 @@ type Spec struct {
 	// Env is added to the worker's environment for every process --
 	// CODEX_HOME for Codex, nothing for Claude Code today.
 	Env []string
-	// MCPConfigPath is the file the cockpit already wrote with the
-	// per-run bearer in it. Harnesses pass it to the app; none of them
-	// reads it, and none of them ever logs its contents.
-	MCPConfigPath string
+	// Tools is the authenticated session manual, held by the worker.
+	Tools *utcp.Client
 	// ResponseSchema is a JSON Schema, as text, for the structured final
 	// answer. Empty means the engine asked for none, and a harness must
 	// then not invent one -- a schema the caller did not ask for changes
@@ -327,8 +304,8 @@ func New(word string) (Harness, error) {
 		return &claudeHeadless{}, nil
 	case HarnessCodexAppServer:
 		return &codexAppServer{}, nil
-	case HarnessCodexMCP:
-		return &codexMCP{}, nil
+	case HarnessKimiPrint:
+		return &kimiPrint{}, nil
 	}
 	return nil, errors.New("harness: no client for harness " + word)
 }

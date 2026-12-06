@@ -110,6 +110,27 @@ func TestWorkflowCatalogCurrentVersionsAreFiledUnderAShelf(t *testing.T) {
 // way forward while that speaker has no microphone published, so a built-in using
 // it could strand a facilitator; built-ins carry the same act as the option a
 // facilitator arms on a timed turn.
+func TestCameraWatchSkillsPublishV2BesideTheirApprovedV1(t *testing.T) {
+	catalog, err := workflowCatalog()
+	require.NoError(t, err)
+	versions := map[string][]callrules.WorkflowDefinition{}
+	for _, definition := range catalog {
+		versions[definition.ID] = append(versions[definition.ID], definition)
+	}
+	for _, id := range []string{"watch-shift", "camera-patrol", "alarm-check"} {
+		records := versions[id]
+		require.Len(t, records, 2, id)
+		require.Equal(t, 1, records[0].Version)
+		require.Equal(t, 2, records[1].Version)
+		current := records[1]
+		require.Empty(t, callrules.ValidateWorkflow(current))
+		require.Contains(t, current.Instructions, "callkey_view")
+		require.Contains(t, current.Instructions, "callkey_frame")
+		require.Contains(t, current.Instructions, "callkey_notify")
+		require.Contains(t, current.Instructions, "renew")
+	}
+}
+
 func TestWorkflowCatalogCurrentVersionsUseTheWholeVocabulary(t *testing.T) {
 	used := map[string]bool{}
 	for _, d := range workflowCatalogLatest(t) {

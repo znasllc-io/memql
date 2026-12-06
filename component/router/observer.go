@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/common"
 )
 
@@ -245,6 +247,16 @@ func buildRecord(
 	}
 
 	servedModel, servedEffort := servedModelOf(inner)
+	surface := surfaceOf(inner)
+	vendor := resolved.Vendor
+	if resolved.ProviderName == memql.AppWildcard {
+		// A wildcard's account belongs to the app that actually answered.
+		source, _, _ := strings.Cut(surface, "@")
+		prefix, appID, _ := strings.Cut(source, ":")
+		if (prefix == "app" || prefix == "cockpit-app") && airoute.IsRunnableApp(appID) {
+			vendor = airoute.AppVendor(appID)
+		}
+	}
 
 	// A FAILED ATTEMPT SAYS SO ON ITS OWN LINE OF THE WALK, where the
 	// Decisions list reads it (failure_reason.go). A cancelled one does not:
@@ -261,7 +273,7 @@ func buildRecord(
 		UserId:             req.UserId,
 		CallerKind:         req.CallerKind,
 		PromptName:         req.PromptName,
-		Vendor:             resolved.Vendor,
+		Vendor:             vendor,
 		Model:              resolved.Model,
 		ProviderName:       resolved.ProviderName,
 		InputTokens:        inputTokens,
@@ -318,7 +330,7 @@ func buildRecord(
 		// both predate this line, and nothing ever assigned it -- so every
 		// decision row carried "" and the sharing ledger, which folds the
 		// calls that ran on ONE machine, had nothing to fold on.
-		ExecutionSurface: surfaceOf(inner),
+		ExecutionSurface: surface,
 
 		// WHAT ACTUALLY SERVED IT (design D9). Asked of the provider rather
 		// than copied off the resolution: `resolved.Model` is what the chain

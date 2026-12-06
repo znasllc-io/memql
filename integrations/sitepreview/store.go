@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -63,6 +64,17 @@ type Site struct {
 }
 
 // HasCandidate reports whether there is a version to exercise.
+func (s Site) sandboxVersion() string {
+	if s.HasCandidate() {
+		return s.CandidateRef
+	}
+	return s.BundleRef
+}
+
+func (s Site) sandboxAvailable(address string) bool {
+	return address != "" && strings.TrimSpace(s.sandboxVersion()) != "" && !s.SystemOwned && (s.Status == "draft" || s.Status == "live")
+}
+
 func (s Site) HasCandidate() bool { return strings.TrimSpace(s.CandidateRef) != "" }
 
 // Store is the projection of v1:shopify:store the guard and the probe need.
@@ -77,15 +89,17 @@ type Store struct {
 
 // Grant is one v1:platform:sitePreviewGrant row.
 type Grant struct {
-	ID             string
-	SiteID         string
-	OwnerUserID    string
-	CandidateRef   string
-	PreviewStoreID string
-	IssuedAt       time.Time
-	ExpiresAt      time.Time
-	RevokedAt      string
-	LastSeenAt     string
+	IdentitySessionID string
+	IdentityEpoch     int64
+	ID                string
+	SiteID            string
+	OwnerUserID       string
+	CandidateRef      string
+	PreviewStoreID    string
+	IssuedAt          time.Time
+	ExpiresAt         time.Time
+	RevokedAt         string
+	LastSeenAt        string
 }
 
 // Observation is one v1:platform:sitePreviewObservation row.
@@ -117,6 +131,49 @@ type GraphStore struct{ engine Engine }
 
 // NewGraphStore wraps an engine.
 func NewGraphStore(engine Engine) *GraphStore { return &GraphStore{engine: engine} }
+
+// A verified custom domain takes precedence over the generated address. Inspect
+// the inventory only after the caller has been authorized to read the site.
+func (s *GraphStore) destinationHosts(ctx context.Context, site Site) (sandbox, production string, err error) {
+	return s.destinationHostsFor(ctx, site, "")
+}
+
+func (s *GraphStore) destinationHostsFor(ctx context.Context, site Site, requested string) (sandbox, production string, err error) {
+	if !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
+		return "", site.Hostname, nil
+	}
+	read := sandboxConfigurationContext(ctx)
+	rows, err := s.rows(read, fmt.Sprintf("query customDomainsForSite(siteId: %s)", langparser.QuoteString(site.ID)))
+	if err != nil {
+		return "", "", err
+	}
+	for _, row := range rows {
+		if memql.BareShortId(rowString(row, "siteId")) != site.ID || rowString(row, "status") != "live" {
+			continue
+		}
+		host := rowString(row, "hostname")
+		if host == "" {
+			continue
+		}
+		switch frontdoor.WebDestination(rowString(row, "destination")) {
+		case frontdoor.WebSandbox:
+			if (requested == "" || requested == host) && (sandbox == "" || host < sandbox) {
+				sandbox = host
+			}
+		case frontdoor.WebServing:
+			if production == "" || host < production {
+				production = host
+			}
+		}
+	}
+	if sandbox == "" {
+		sandbox = frontdoor.StorefrontTestingHost(site.Hostname)
+	}
+	if production == "" {
+		production = site.Hostname
+	}
+	return sandbox, production, nil
+}
 
 // SiteByID resolves a deployable UNDER THE CALLER. A miss is (Site{}, false,
 // nil): a site this caller cannot read and a site that does not exist are the
@@ -194,6 +251,9 @@ func (s *GraphStore) CreateGrant(ctx context.Context, g Grant, tokenDigest strin
 	q.WriteString(langparser.QuoteString(g.SiteID))
 	q.WriteString(", tokenHash: ")
 	q.WriteString(langparser.QuoteString(tokenDigest))
+	if g.IdentitySessionID != "" {
+		fmt.Fprintf(&q, ", identitySessionId: %s, identityEpoch: %d", langparser.QuoteString(g.IdentitySessionID), g.IdentityEpoch)
+	}
 	q.WriteString(", candidateRef: ")
 	q.WriteString(langparser.QuoteString(g.CandidateRef))
 	q.WriteString(", previewStoreId: ")
@@ -348,4 +408,13 @@ func objectString(m map[string]any, field, key string) string {
 		return v
 	}
 	return ""
+}
+
+func sandboxConfigurationContext(ctx context.Context) context.Context {
+	const actor = "system:site-preview"
+	claims := map[string]any{"sub": actor, "role": "owner"}
+	read := auth.ContextWithClaims(ctx, claims)
+	read = auth.ContextWithToken(read, auth.BuildTokenInfo(claims))
+	read = auth.ContextWithAccess(read, &auth.AccessContext{UserId: actor, Role: auth.RoleOwner})
+	return read
 }

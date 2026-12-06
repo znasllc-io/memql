@@ -15,7 +15,7 @@ import (
 // concrete surfaces the engine ships with and (b) decide the policy default for
 // an authored action so deploy actions resolve OUTSIDE the target cluster.
 //
-// Carrier/operator surfaces (workbench, computer-use:<machineId>, mcp:<server>)
+// Carrier/operator surfaces (workbench, computer-use:<machineId>, utcp:<server>)
 // are NOT hardcoded here -- they register as v1:actions:surface rows and are
 // supplied to the resolver alongside these builtins. Capability coverage is
 // DATA (a surface lists the verbs it serves), so new surfaces need no engine
@@ -42,7 +42,7 @@ var cockpitRunnerCapabilities = []string{
 
 // BuiltinSurfaces returns the engine's built-in execution-surface registry as
 // surfaceresolver.Surface projections. Today this is the single cockpit/runner
-// control surface; carrier-supplied surfaces (workbench, computer-use, mcp) are
+// control surface; carrier-supplied surfaces (workbench, computer-use, utcp) are
 // merged in by the caller from v1:actions:surface rows. It is pure + allocates
 // fresh slices so a caller may safely append registered surfaces.
 func BuiltinSurfaces() []surfaceresolver.Surface {

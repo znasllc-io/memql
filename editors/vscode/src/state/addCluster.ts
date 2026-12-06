@@ -344,7 +344,7 @@ export function connectDomainProblem(domain: string): string | undefined {
   // begins with one of them cannot be registered through this composition
   // anyway, so naming the mistake is strictly better than composing a host
   // that cannot answer.
-  const frontDoorLabels = ["api", "identity", "mcp", "portal"];
+  const frontDoorLabels = ["api", "identity", "utcp", "portal"];
   const firstLabel = bare.split(".")[0] ?? "";
   if (bare.includes(".") && frontDoorLabels.includes(firstLabel)) {
     const suggested = bare.slice(firstLabel.length + 1);

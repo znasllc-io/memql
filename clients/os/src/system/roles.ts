@@ -376,6 +376,16 @@ export function decidedPerOrganization(verb: string, resource: string): boolean 
 }
 
 /** The whole set, resource then verb, for a surface that RENDERS it (the permissions self-view). */
+/** Stable across focus rereads. Retained, account-sensitive results must be
+ * discarded when authority changes without losing a session on every focus. */
+export function effectiveAccessScope(): string {
+  const rows = [
+    ...Array.from(effective.values(), e => ["", e.verb, e.resource, e.effect]),
+    ...organizationEffective.map(e => [e.accountId, e.verb, e.resource, e.effect]),
+  ];
+  return JSON.stringify(rows.map(row => JSON.stringify(row)).sort());
+}
+
 export function effectiveCapabilities(): EffectiveCapability[] {
   return [...effective.values()].sort(
     (a, b) => a.resource.localeCompare(b.resource) || a.verb.localeCompare(b.verb),

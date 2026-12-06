@@ -218,7 +218,7 @@ func TestRunRelay_UnknownAutomationRefused(t *testing.T) {
 }
 
 // A @disabled automation is not runnable on the invoke path either -- the
-// same rule the MCP run path applies (memql#2681).
+// same rule the UTCP run path applies (memql#2681).
 func TestRunRelay_DisabledAutomationRefused(t *testing.T) {
 	off := false
 	auto := &Automation{Name: "retired", Schedule: "0 * * * * *", Enabled: &off}

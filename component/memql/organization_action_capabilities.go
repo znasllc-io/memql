@@ -258,10 +258,10 @@ var siteFieldParts = []struct {
 }{
 	{"status", nil}, {"deleted", nil}, {"bundleRef", nil}, {"candidateRef", nil}, {"binding", nil}, {"previewBinding", nil},
 	{"title", nil}, {"notes", nil}, {"accountId", nil},
-	{"artifactId", []string{"deploy", "publish"}}, {"packageId", []string{"deploy", "publish"}}, {"packageDeployableName", []string{"deploy", "publish"}},
+	{"artifactId", []string{"deploy", "publish"}}, {"candidateArtifactId", []string{"deploy", "preview"}}, {"packageId", []string{"deploy", "publish"}}, {"packageDeployableName", []string{"deploy", "publish"}},
 	{"hostname", []string{"publish"}}, {"kind", []string{"publish"}}, {"resolutionTail", []string{"publish"}},
 	{"apiProxy", []string{"publish"}}, {"shopperForms", []string{"publish"}}, {"calls", nil}, {"systemOwned", []string{"publish"}},
-	{"extensionRuntimePath", []string{"publish"}}, {"settings", []string{"publish"}}, {"storeSettings", []string{"publish"}},
+	{"extensionRuntimePath", []string{"publish"}}, {"settings", []string{"publish"}}, {"sandboxSettings", []string{"preview"}}, {"storeSettings", []string{"publish"}},
 	{"ownerUserId", []string{"publish"}},
 }
 
@@ -341,7 +341,7 @@ func (e *MemQLEngine) validateOrganizationSensitiveChanges(ctx context.Context, 
 		if !creating {
 			for _, f := range siteFieldParts {
 				moved := changed(f.field)
-				if f.field == "ownerUserId" || f.field == "artifactId" || f.field == "packageId" {
+				if f.field == "ownerUserId" || f.field == "artifactId" || f.field == "candidateArtifactId" || f.field == "packageId" {
 					// An id is stored canonical and often written bare: the same
 					// person or row either way, as the bindings above compare.
 					// TestAccountGrantAdmitsAWriteToATiedRow writes the owner bare.

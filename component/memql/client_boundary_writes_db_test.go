@@ -341,6 +341,7 @@ func TestAPersonEditsTheirOwnRowWhereverItIsRecorded(t *testing.T) {
 // and decides nothing about a new row that is filed nowhere or under the
 // primary account.
 func TestRowsWithNoRecordedAccountAreWrittenAsBefore(t *testing.T) {
+	t.Setenv(memqlDomainEnv, "memql.localhost")
 	e := boundaryCast(t)
 	seedRowIn(t, e, "v1:library:folder", "folder-none", "ownerUserId", userRef("member"), "", map[string]any{"name": "Untied"})
 

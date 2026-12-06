@@ -60,7 +60,7 @@ export type ActName =
   | "Delete"
   | "Deactivate"
   | "Deploy"
-  | "Deploy as candidate"
+  | "Deploy to sandbox"
   | "Deploy the update"
   | "Redeploy"
   | "Retry the deploy"
@@ -140,9 +140,8 @@ export interface ActsInput {
     hasCandidate: boolean;
     canPromote: boolean;
     /**
-     * Whether the engine would take this deployable live (Connect Shopify,
-     * D5): a storefront with no store, or a store with no Storefront token,
-     * or a development store, is refused -- and the refusal is below.
+     * Whether the engine would take this deployable live. A storefront can
+     * open for design review with no store or a readable development store.
      */
     canGoLive: boolean;
     goLiveRefusal: PreviewRefusal;
@@ -239,7 +238,7 @@ const PART_OF: Readonly<Record<ActName, DeployablePart>> = {
   // (component/packages/production.go), and one act names one part -- so
   // `candidateTargetOffered` is where the second is asked, before the act
   // can exist at all.
-  "Deploy as candidate": "deploy",
+  "Deploy to sandbox": "deploy",
   "Deploy the update": "deploy",
   Redeploy: "deploy",
   "Retry the deploy": "deploy",
@@ -270,7 +269,7 @@ function heldOnly(acts: ActSpec[], can: PartsHeld): ActSpec[] {
  * deactivating, discarding -- and none of them touches the source's pointer,
  * so none of them has to wait for a deploy of a different app to finish.
  */
-const STARTS_A_RUN = new Set<ActName>(["Deploy", "Deploy as candidate", "Deploy the update", "Redeploy", "Retry the deploy"]);
+const STARTS_A_RUN = new Set<ActName>(["Deploy", "Deploy to sandbox", "Deploy the update", "Redeploy", "Retry the deploy"]);
 
 /**
  * The line a busy source's other apps show INSTEAD of their own detail.
@@ -334,7 +333,7 @@ function gateIsAboutThisApp(run: DeploymentRow, site: SiteRow): boolean {
 export function candidateTargetOffered(input: Pick<ActsInput, "site" | "pkg" | "run" | "can">): boolean {
   const { site, pkg, run, can } = input;
   if (run === null || run.status !== "awaiting_confirm" || !gateIsAboutThisApp(run, site)) return false;
-  if (site.status !== "live" || site.kind === "shopify_storefront" || site.systemOwned) return false;
+  if (!["live", "draft"].includes(site.status) || site.systemOwned || !["spa","static","shopify_storefront"].includes(site.kind)) return false;
   if (!fromSource(site, pkg)) return false;
   return can.deploy && can.preview;
 }
@@ -520,12 +519,9 @@ function reading(input: ActsInput): BarReading {
       // the button rather than only in a control somewhere above it.
       acts: [
         spec("Cancel", "danger"),
-        spec(
-          input.deployTarget === "candidate" && candidateTargetOffered(input) && candidateBlockedReason(run) === ""
-            ? "Deploy as candidate"
-            : "Deploy",
-          "primary",
-        ),
+        ...(site.systemOwned || !["spa", "static", "shopify_storefront"].includes(site.kind)
+          ? [spec("Deploy", "primary")]
+          : input.can.preview && candidateBlockedReason(run) === "" ? [spec("Deploy to sandbox", "primary")] : []),
       ],
     };
   }

@@ -81,7 +81,7 @@ func TestPasskeyRoleFloor_SkipsTheLookupForANonFlooredClient(t *testing.T) {
 	// floor must not pay a database read -- which is every client but the
 	// editor.
 	s := floorServer("", errors.New("the store must not be consulted"))
-	if r := s.passkeyRoleFloorRefusal(context.Background(), "mcp_abc123", "v1:identity:user:u1"); r != nil {
+	if r := s.passkeyRoleFloorRefusal(context.Background(), "utcp_abc123", "v1:identity:user:u1"); r != nil {
 		t.Fatalf("a non-floored client was refused: %v", r)
 	}
 }

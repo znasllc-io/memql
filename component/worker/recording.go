@@ -105,6 +105,10 @@ type ActionEvent struct {
 	Seq uint64 `json:"seq"`
 	// Tool is the normalized name. StepTypeForTool maps it to a step type.
 	Tool string `json:"tool"`
+	// AppTool preserves the vendor's event name. UTCP names the native operation
+	// separately from its arguments so recorded calls can be replayed.
+	AppTool string            `json:"appTool,omitempty"`
+	UTCP    *UTCPActionTarget `json:"utcp,omitempty"`
 	// Args are the call's arguments, WHOLE. D5: an action is only reproducible
 	// from its arguments, and a shortened one reproduces a different call.
 	Args map[string]any `json:"args"`
@@ -129,6 +133,11 @@ type ActionEvent struct {
 }
 
 // ActionContent is one file's bytes as the harness reported them.
+type UTCPActionTarget struct {
+	Server string `json:"server"`
+	Tool   string `json:"tool"`
+}
+
 type ActionContent struct {
 	Path     string `json:"path"`
 	MimeType string `json:"mimeType"`
@@ -196,12 +205,8 @@ func DecodeSessionEvent(data []byte) (SessionEvent, bool) {
 // spine that DeriveKind has no answer for and that no later lift can replay.
 func StepTypeForTool(tool string) string {
 	name := strings.ToLower(strings.TrimSpace(tool))
-	// An MCP call is recognised by its PREFIX: Claude Code spells a MemQL tool
-	// `mcp__memql__runQuery` and Codex reports `mcp_tool_call`. Both are the
-	// same act, and the engine's own MCP recording writes `mcp` for it -- so a
-	// prefix match is what keeps the two accounts of one call agreeing.
-	if strings.HasPrefix(name, "mcp") {
-		return StepTypeMCP
+	if name == "utcp" {
+		return StepTypeUTCP
 	}
 	switch name {
 	// MultiEdit is an Edit applied several times to one file: a write. Were it
@@ -230,7 +235,7 @@ const (
 	StepTypeFSWrite   = "fs_write"
 	StepTypeFSRead    = "fs_read"
 	StepTypeFetch     = "fetch"
-	StepTypeMCP       = "mcp"
+	StepTypeUTCP      = "utcp"
 	StepTypeAppAnswer = "app_answer"
 )
 
@@ -330,7 +335,7 @@ type RecordedAction struct {
 	// Seq is the step's position in the recording run. Allocated by the
 	// CALLER, because the two writers into one run know different things: the
 	// replica holding the session is the only writer of ACTIONS and can count
-	// them in memory, while the MCP node must read the count off the session
+	// them in memory, while the UTCP node must read the count off the session
 	// row.
 	Seq    int
 	Action ActionEvent

@@ -1,5 +1,7 @@
 # Agent-Role Axis for Tools -- Design
 
+Historical design. The current protocol and worker behavior are documented in [UTCP connection](../../public/operate/utcp-connect.md) and [local Apps](../../public/operate/local-apps.md).
+
 - **Date:** 2026-09-26
 - **Status:** approved by the owner ("split into two gates"); implemented for
   memql#5438 in the dsl-v1-followups epic, and revised by its review round

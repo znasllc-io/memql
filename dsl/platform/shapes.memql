@@ -126,6 +126,7 @@ shape site siteFull {
   binding
   candidateRef
   previewBinding
+  sandboxSettings
   settings
   storeSettings
   packageId
@@ -145,6 +146,7 @@ shape site siteFull {
 @row
 shape customDomain customDomainFull {
   row.id
+  destination
   siteId
   hostname
   frontedBy
@@ -440,6 +442,20 @@ shape sitePreviewGrant sitePreviewGrantFull {
   revokedAt
   lastSeenAt
   row.createdAt
+}
+
+/// Only the edge reads the source sign-in session when authorizing this browser.
+@row
+shape sitePreviewGrant sitePreviewGrantSession {
+  row.id
+  siteId
+  ownerUserId
+  identitySessionId
+  identityEpoch
+  candidateRef
+  expiresAt
+  revokedAt
+  lastSeenAt
 }
 
 /// One of the four things the engine can observe of a preview.

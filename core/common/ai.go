@@ -30,6 +30,14 @@ type ChatAIProvider interface {
 	CallChat(ctx context.Context, messages []ChatMessage) (string, error)
 }
 
+// InferenceOnlyLayoutSchema marks a text-only visual design request on the
+// Fleet wire. Keep its identifier stable so older peers also require a
+// tool-free harness at admission and dispatch.
+const InferenceOnlyLayoutSchema = "meli_visual_layout"
+
+// Deprecated: use InferenceOnlyLayoutSchema.
+const MeliLayoutSchema = InferenceOnlyLayoutSchema
+
 // StructuredSchema describes a JSON schema that the provider enforces on
 // the model's output. Used by ChatStructuredProvider for all "logic"
 // prompts (routing, classification, prediction, config suggestion) --
@@ -97,7 +105,7 @@ type ChatStructuredUsageProvider interface {
 }
 
 // ToolDefinition is a minimal tool schema used for tool-calling providers.
-// It intentionally mirrors the MCP surface: name + description + JSON Schema input.
+// It intentionally mirrors the UTCP surface: name + description + JSON Schema input.
 type ToolDefinition struct {
 	Name        string
 	Description string

@@ -27,7 +27,7 @@ In the default build (no tags), BFF code is included.
 ## Node Types
 
 The role set is DATA: `roles.go` holds one `NodeRole{Type, Description, Mesh}`
-per role -- identity, bff, mcp, agent, planner, workbench, edge -- and every
+per role -- identity, bff, utcp, agent, planner, workbench, edge -- and every
 other spelling of the set is held to it. `ValidNodeTypes` is derived from the
 `Mesh` column; `roles_test.go` pins identity and edge as the non-mesh pair and
 holds `app/build_<type>.go`, `ENGINE_NODE_TYPES` and the root `arch.yaml` to
@@ -67,7 +67,7 @@ component/node/
 │                          #   shortest route each event arrived by (memql#5341)
 ├── bootstrap.go           # NodeBootstrap interface, BootstrapFor() factory, DiscoverPeerAddress()
 │                          #   bootstrap_{bff,voice,cognition,agent,planner,
-│                          #   mcp,workbench,token}.go -- per-type bootstraps
+│                          #   utcp,workbench,token}.go -- per-type bootstraps
 ├── capability_router.go   # Route capability lookups across the mesh
 ├── parent_connector.go    # ParentConnector -- child dials its MEMQL_PARENT_ADDRESS
 ├── worker_dialer.go       # WorkerDialer -- BFF opens outbound streams to workers
@@ -79,7 +79,7 @@ component/node/
 ├── client_tool_rpc.go     # Client-tool relay RPC plumbing
 ├── compiled_*.go          # Build-tag-selected compiled node type + its
 │                          #   `tagged` flag, one file per node type
-│                          #   (agent/bff/edge/identity/mcp/planner/
+│                          #   (agent/bff/edge/identity/utcp/planner/
 │                          #   workbench) + compiled_default.go fallback.
 │                          #   The set is gated against app/build_<type>.go
 │                          #   by scripts/ci/node_type_lists_test.go
@@ -234,7 +234,7 @@ with fallback to direct publish if the channel is full.
 (epic memql#5338; rulings in
 [the design record](../../docs/superpowers/specs/2026-09-22-mesh-event-delivery-design.md)).
 Before it, forwarding followed only the OUTBOUND dials, and the nodes nobody
-dialed -- the product bff, the edge, the mcp -- heard nothing, ever. Now:
+dialed -- the product bff, the edge, the utcp -- heard nothing, ever. Now:
 
 - **Every stream carries events both ways.** `nodeService.Stream` attaches an
   `inboundStream` to the PeerManager once the handshake completes, and pushes

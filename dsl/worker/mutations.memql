@@ -825,22 +825,22 @@ mutation appSession createAppSession {
     toolScope object
     sessionId      string!
     workerId       string!
-    app            enum("claude-code", "codex")!
+    app            enum("claude-code", "codex", "kimi-code")!
     kind           enum("run", "open", "attach")!
     runId          string
     stepId         string
     /// v1:work:run.id this session's actions are recorded into. It is the subrun the delegating
-    /// step's childRunId points at; the MCP node reads it off this row to write an `mcp` step into
+    /// step's childRunId points at; the UTCP node reads it off this row to write an `utcp` step into
     /// the same run from a different replica.
     sessionRunId   string
     workspace      string
     prompt         string
     inputArtifactIds  array
     /// The JSON Schema the harness is asked to answer against. Empty means
-    /// none was asked for. Kept on the row so an app reaching back over MCP
+    /// none was asked for. Kept on the row so an app reaching back over UTCP
     /// can be told the shape its answer must take.
     responseSchema  string
-    mcpEndpoint    string
+    utcpEndpoint    string
     credentialRef  string
     credentialExpiresAt   string
     startedAt      string!
@@ -873,7 +873,7 @@ mutation appSession createAppSession {
     droppedActions: 0
     usage: {}
     billing: "unknown"
-    mcpEndpoint: args.mcpEndpoint ?? ""
+    utcpEndpoint: args.utcpEndpoint ?? ""
     credentialRef: args.credentialRef ?? ""
     credentialExpiresAt: args.credentialExpiresAt ?? ""
     args.startedAt
@@ -896,7 +896,7 @@ mutation appSession createAppSession {
 // needs from the row is how far the recording has got.
 //
 // IT IS ALSO THE SEQ ALLOCATOR. Two writers put steps into one recording
-// run -- the replica holding the session, and the MCP node when the app
+// run -- the replica holding the session, and the UTCP node when the app
 // calls back into MemQL -- and a run's step order is what a client sorts
 // by. Each writer reads `recordedSteps`, takes it as its step's seq, and
 // writes it back incremented through here. The session row is the only
@@ -910,7 +910,7 @@ mutation appSession createAppSession {
 // as if it were complete.
 //
 // `status` and `heartbeatAt` are the HOLDER's, and both are written only
-// when named. The MCP node allocates a step through here too, from a
+// when named. The UTCP node allocates a step through here too, from a
 // different replica and possibly after the session ended -- an app that
 // calls `submit` and exits races its own end -- so a default here would
 // resurrect a finished row to `running`, or keep an orphaned one looking
@@ -934,7 +934,7 @@ mutation appSession recordAppSessionProgress {
     droppedActions  int
     status         enum("starting", "running")
     /// When the replica holding the session wrote this. Named only by the holder's drain; see the
-    /// concept's heartbeatAt for why the MCP node's allocation must not name it.
+    /// concept's heartbeatAt for why the UTCP node's allocation must not name it.
     heartbeatAt    string
   }
   update {
@@ -945,7 +945,7 @@ mutation appSession recordAppSessionProgress {
     args.recordedSteps
     args.droppedActions
     // NOT `?? "running"`, for the same reason and a sharper one: this used
-    // to default, and the MCP node's allocation -- which names no status --
+    // to default, and the UTCP node's allocation -- which names no status --
     // flipped a session that had already ended back to `running`.
     args.status
     args.heartbeatAt
@@ -1050,8 +1050,8 @@ mutation appSession endAppSession {
 // submitAppSessionResult
 // ======================
 //
-// The `submit` MCP tool's write (epic memql#5096, design D7): an app that
-// reached back over MCP hands the engine its structured answer for the
+// The `submit` UTCP tool's write (epic memql#5096, design D7): an app that
+// reached back over UTCP hands the engine its structured answer for the
 // session its own credential names.
 //
 // IT IS CALLER-SCOPED, not @serverOnly, and that is the point of the app
@@ -1060,14 +1060,14 @@ mutation appSession endAppSession {
 // an app can write a result onto its owner's session and onto nothing else.
 // A @serverOnly form would need a second, wider authority to do the same work.
 //
-// THE SESSION ID COMES FROM THE CREDENTIAL, never from the call. The MCP
+// THE SESSION ID COMES FROM THE CREDENTIAL, never from the call. The UTCP
 // surface reads it off the bearer's own label and passes it here; an app
 // naming somebody else's session id would be writing to a row it does not own,
 // which the tier refuses -- but the surface does not offer the argument at all,
 // so the refusal is a backstop rather than the mechanism.
 
 @actor
-/// Record the structured answer an app submitted over MCP for its own session.
+/// Record the structured answer an app submitted over UTCP for its own session.
 mutation appSession submitAppSessionResult {
   args {
     sessionId  string!
@@ -1255,7 +1255,7 @@ mutation appSignIn createAppSignIn {
   args {
     signInId      string!
     workerId      string!
-    app           enum("claude-code", "codex")!
+    app           enum("claude-code", "codex", "kimi-code")!
     targetNodeId  string
     requestedAt   string!
     expiresAt     string!

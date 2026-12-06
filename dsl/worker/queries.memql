@@ -576,7 +576,7 @@ query modelPull openModelPulls {
 /// TWO CUTOFFS, and they are not the pull sweep's two. A live row is judged by heartbeatAt, which
 /// the replica HOLDING the session re-writes every couple of seconds from the drain's flush -- so
 /// one stale heartbeat is the evidence that the holder has gone, whatever else still writes the
-/// row. The MCP node's step allocation and an app's `submit` write it too, from a different
+/// row. The UTCP node's step allocation and an app's `submit` write it too, from a different
 /// replica, and deliberately leave heartbeatAt alone: an app that keeps calling MemQL after the
 /// replica running its session died is exactly the orphan this finds. A registration's hold is
 /// NOT a usable signal: after a pod restart the machine re-registers on another replica within

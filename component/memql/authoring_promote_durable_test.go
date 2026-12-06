@@ -93,7 +93,7 @@ func authorOneSpec(t *testing.T, reg *AuthoredRuntimeRegistry, owner string) *Au
 	if _, err := AuthorSessionBundle(reg, owner, sessionSpecSrc, "trainingns/concepts.memql"); err != nil {
 		t.Fatalf("author session spec: %v", err)
 	}
-	c, ok := reg.Lookup(owner, "spec", "mcpSessSpec")
+	c, ok := reg.Lookup(owner, "spec", "utcpSessSpec")
 	if !ok {
 		t.Fatal("session spec not registered")
 	}
@@ -125,12 +125,12 @@ func TestPromoteConstructDurable_PersistsAndRegisters(t *testing.T) {
 		t.Fatalf("expected 1 persisted construct, got %d", len(store.constructs))
 	}
 	row := store.constructs[0]
-	if row.Kind != "spec" || row.Name != "mcpSessSpec" || strings.TrimSpace(row.Source) == "" {
+	if row.Kind != "spec" || row.Name != "utcpSessSpec" || strings.TrimSpace(row.Source) == "" {
 		t.Errorf("persisted construct row not captured correctly: %+v", row)
 	}
 
 	// Registered into the shared registry: callable by all sessions.
-	if _, ok := e.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); !ok {
 		t.Error("promoted spec not in the shared spec registry")
 	}
 }
@@ -175,7 +175,7 @@ func TestPromoteConstructDurable_RejectsNonOwner(t *testing.T) {
 	if len(store.bundles) != 0 || len(store.constructs) != 0 {
 		t.Error("a refused promote must persist nothing")
 	}
-	if _, ok := e.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); ok {
 		t.Error("a refused promote must register nothing")
 	}
 }
@@ -238,7 +238,7 @@ func TestRehydratePromotedConstructs_RestoresCallabilityAfterRestart(t *testing.
 	// 2. Simulate a restart: a fresh engine with EMPTY registries, fed the
 	// persisted rows. The construct is gone until re-hydration runs.
 	fresh := &MemQLEngine{specs: newSpecRegistry(), shapes: coreShapesForTest(t)}
-	if _, ok := fresh.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := fresh.specs.Lookup("utcpSessSpec"); ok {
 		t.Fatal("fresh engine should not have the promoted construct before re-hydration")
 	}
 
@@ -260,7 +260,7 @@ func TestRehydratePromotedConstructs_RestoresCallabilityAfterRestart(t *testing.
 	}
 
 	// 3. Callable again on the fresh engine (shared spec registry).
-	if _, ok := fresh.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := fresh.specs.Lookup("utcpSessSpec"); !ok {
 		t.Error("promoted construct not restored after restart re-hydration")
 	}
 }
@@ -274,7 +274,7 @@ func TestRehydratePromotedConstructs_Idempotent(t *testing.T) {
 		constructs: map[string][]AuthoringConstructRow{
 			durablePromoteBundlePrefix + "b1": {{
 				Id: "c1", OwnerUserId: "owner-1", BundleId: durablePromoteBundlePrefix + "b1",
-				Kind: "spec", Name: "mcpSessSpec", Source: sessionSpecSrc,
+				Kind: "spec", Name: "utcpSessSpec", Source: sessionSpecSrc,
 			}},
 		},
 	}
@@ -284,7 +284,7 @@ func TestRehydratePromotedConstructs_Idempotent(t *testing.T) {
 	if _, err := e.rehydratePromotedNow(context.Background(), store); err != nil {
 		t.Fatalf("second re-hydrate (should be idempotent): %v", err)
 	}
-	if _, ok := e.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); !ok {
 		t.Error("idempotent re-hydrate lost the construct")
 	}
 }

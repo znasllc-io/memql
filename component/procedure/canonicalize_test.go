@@ -63,7 +63,7 @@ func TestCanonicalize_ArgvHonoursQuotes(t *testing.T) {
 }
 
 func TestCanonicalize_AJSONStringArgumentBecomesATree(t *testing.T) {
-	a := Canonicalize([]Step{{StepType: "mcp", Input: map[string]any{"payload": `{"b":2,"a":1}`}, Consumed: true}})
+	a := Canonicalize([]Step{{StepType: "utcp", Input: map[string]any{"payload": `{"b":2,"a":1}`}, Consumed: true}})
 	n, ok := a[0].Args.At([]string{"payload", "a"})
 	if !ok || n.Lit != "1" {
 		t.Fatalf("a JSON string argument must be parsed into a tree; At(payload.a) = %v, %v", n, ok)
@@ -214,7 +214,7 @@ func TestCanonicalizeKeepsEveryEmptySegmentButTheRoot(t *testing.T) {
 // replay that wrote "" where the recording sent null would change what the
 // call means.
 func TestCanonicalizeRecordsANullAsNull(t *testing.T) {
-	got := Canonicalize([]Step{{StepType: "mcp", Consumed: true, Input: map[string]any{"cursor": nil}}})
+	got := Canonicalize([]Step{{StepType: "utcp", Consumed: true, Input: map[string]any{"cursor": nil}}})
 	n, _ := got[0].Args.At([]string{"cursor"})
 	if n.Kind != KindLit || n.LitType != "null" {
 		t.Fatalf("a null must be recorded as a null literal; got %+v", n)

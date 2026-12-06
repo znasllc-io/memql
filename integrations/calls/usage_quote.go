@@ -18,13 +18,19 @@ type usageQuotePayload struct {
 	KeyID         string                      `json:"key"`
 	Configuration callrules.CallConfiguration `json:"configuration"`
 	ExpiresAt     time.Time                   `json:"expires"`
+	// PrivateRoomID and PrivateRoomRevision are there only on a quote made for a saved
+	// private room (private_visit.go quotePrivateRoom): the room it prices a visit of,
+	// and the revision of the room its configuration was worked out from. Absent on every
+	// other quote, so an ordinary quote seals exactly what it did before.
+	PrivateRoomID       string `json:"privateRoom,omitempty"`
+	PrivateRoomRevision int    `json:"privateRoomRevision,omitempty"`
 }
 
 func validQuoteRequest(r callrules.AccountRequest) bool {
 	return r.AccountID != "" && len(r.AccountID) <= 128 && r.Key == "" && r.ChallengeID == "" && len(r.Credential) == 0 && r.CredentialID == "" && r.Label == "" && r.AmountCents == 0 && r.Plan == "" && r.IdempotencyKey == "" && r.ParticipantLimit >= 1 && r.ParticipantLimit <= 100 && (r.DurationMinutes == 10 || r.DurationMinutes >= 15 && r.DurationMinutes <= 1440 && r.DurationMinutes%15 == 0)
 }
 func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
-	if (req.Insights || req.Resources) && s.commerceConfig().admission(s.now()) != nil {
+	if (req.Insights || req.Resources) && s.commerceConfig(site.SiteID).admission(s.now()) != nil {
 		return callrules.AccountResult{}, callrules.Refuse(callrules.ErrInvalid, "insights_unavailable", "Insights guidance requires a fresh funded service envelope")
 	}
 	h, err := s.fundingHolder(ctx, site, token, req.AccountID)
@@ -66,7 +72,7 @@ func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token s
 		return out, err
 	}
 	expires := s.now().Add(usageQuoteLifetime).UTC()
-	data, _ := json.Marshal(usageQuotePayload{site.SiteID, h.row.KeyID, c, expires})
+	data, _ := json.Marshal(usageQuotePayload{SiteID: site.SiteID, KeyID: h.row.KeyID, Configuration: c, ExpiresAt: expires})
 	out.Quote = &callrules.CallQuote{CallConfiguration: c, QuoteID: callrules.SealHistoryToken(h.pepper, "call-quote", data), RateMicroDollarsPerMinute: callrules.ConfigurationRate(c, c.ParticipantLimit), MaxCostCents: callrules.PreviewReservation(c), ExpiresAt: expires, ExpiresInMs: usageQuoteLifetime.Milliseconds()}
 	return out, nil
 }
@@ -97,6 +103,14 @@ func (s *Service) readCallQuote(h keyHolder, token string, expiredOK bool) (call
 	data, ok := callrules.OpenHistoryToken(h.pepper, "call-quote", token)
 	if !ok || json.Unmarshal(data, &p) != nil || p.SiteID != h.site.SiteID || p.KeyID != h.row.KeyID || !callrules.ValidCallConfiguration(p.Configuration) {
 		return callrules.CallConfiguration{}, callrules.Refuse(callrules.ErrInvalid, "invalid_quote", "request a new call quote")
+	}
+	// A QUOTE MADE FOR A PRIVATE ROOM STARTS A VISIT OF THAT ROOM AND NOTHING ELSE. Every
+	// reader of a quote but the private start comes through here (a configured start, a
+	// booking, a move, an agent's start or booking), so none of them can use one: a
+	// private room is never booked, never put on a booking page and never started by an
+	// agent in this step. The private start reads its quote with readPrivateQuote.
+	if p.PrivateRoomID != "" {
+		return callrules.CallConfiguration{}, privateRefusal()
 	}
 	if !expiredOK && !s.now().Before(p.ExpiresAt) {
 		return callrules.CallConfiguration{}, callrules.Refuse(callrules.ErrConflict, "quote_expired", "review a fresh quote before starting or scheduling")
@@ -174,7 +188,7 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 // Resource capacity is explicitly quoted before any publisher may consume it.
 // Existing rooms and stale operator envelopes cannot acquire this new authority.
 func (s *Service) resourceBudgetAllowed(room roomRow) error {
-	if err := s.commerceConfig().admission(s.now()); err != nil {
+	if err := s.commerceConfig(room.SiteID).admission(s.now()); err != nil {
 		return err
 	}
 	c, err := decodeUsageConfig(room.UsageConfig)

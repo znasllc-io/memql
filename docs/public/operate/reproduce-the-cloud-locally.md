@@ -41,7 +41,7 @@ only after a deploy.
 |---|---|---|---|
 | Orchestrator | ArgoCD (k3d) | ArgoCD (AKS) | identical |
 | Manifests | `deploy/k8s/overlays/local/` | `deploy/k8s/overlays/cloud/` | same base, values differ |
-| Node-type split | identity / bff / mcp / agent / planner / workbench / edge | same node roles | same engine; product DSL and clients come from downstream repositories |
+| Node-type split | identity / bff / utcp / agent / planner / workbench / edge | same node roles | same engine; product DSL and clients come from downstream repositories |
 | Build model | engine (`Dockerfile`) for ALL node types (`memql-<type>:local`), product-agnostic | same product-agnostic engine images | identical -- a product's DSL mounts at runtime via `MEMQL_DSL_PATH` (the `dsl-bundle` component), not a per-product image; see [downstream-stacks.md](downstream-stacks.md) |
 | Replicas per mesh node (default) | **1** (scale to 2 with `make scale N=2`) | **2**; scaled to 0 when idle | equivalent once scaled -- the saving is the idle time, not the width |
 | Per-replica node id | `fieldRef: metadata.name` (downward API, same as the cloud) | `fieldRef: metadata.name` | **identical** |
@@ -53,7 +53,7 @@ only after a deploy.
 | Blob storage | Azurite emulator | Azure Blob | config only |
 | Secrets / keys | dev defaults (seeded by `make secrets`) | Key Vault via ESO | config only |
 | ExternalSecrets | deleted by `$patch: delete` in local overlay | present | config only |
-| Ingress | k3s-bundled traefik front door (`identity`, `api`, `mcp`, and `os` under `memql.localhost`, mkcert TLS) | ingress-nginx | divergent -- traefik vs nginx |
+| Ingress | k3s-bundled traefik front door (`identity`, `api`, `utcp`, and `os` under `memql.localhost`, mkcert TLS) | ingress-nginx | divergent -- traefik vs nginx |
 | Digest-pinning gate | skipped for the `local` overlay in `scripts/deploy/drift-check.sh` (`check_rendered`'s `ENV=local` branch, which still asserts the overlay renders) | enforced | divergent -- justified |
 
 ## Prerequisites
@@ -343,7 +343,7 @@ CORS origins and OAuth redirect URIs from it at boot
 (`component/envregistry/domain.go`). When the domain differs from the overlay's
 committed default, `k3d.up` also emits `spec.source.kustomize.patches` entries
 on the ArgoCD Application that repoint every front door the overlay commits:
-`api`, `identity`, `mcp`, `os`, `vscode` and `voice`, the TURN route, and the
+`api`, `identity`, `utcp`, `os`, `vscode` and `voice`, the TURN route, and the
 sites front door's wildcard and apex, so MemQL OS and every hosted site follow
 the domain too. No file under `deploy/` names a domain.
 
@@ -351,7 +351,7 @@ the domain too. No file under `deploy/` names a domain.
 
 The installer points the front-door hostnames at 127.0.0.1 -- unless they
 already resolve there. If your own DNS answers 127.0.0.1 for
-`api.<domain>`, `identity.<domain>`, `mcp.<domain>`, `os.<domain>` and the
+`api.<domain>`, `identity.<domain>`, `utcp.<domain>`, `os.<domain>` and the
 apex, the hosts block is skipped entirely and no elevation prompt appears. A
 hostname resolving to some OTHER address is refused rather than shadowed,
 naming the address it answered.
@@ -790,7 +790,7 @@ with its justification.
 
 ### Invariants -- MUST stay identical
 
-- **Service set:** identity / bff / mcp / agent / planner / workbench / edge.
+- **Service set:** identity / bff / utcp / agent / planner / workbench / edge.
   The bff is product-neutral; product DSL bundles and clients are downstream.
   MemQL OS is the platform client included with the engine.
 - **Build source per node:** every node is the same **product-agnostic engine
@@ -810,7 +810,7 @@ with its justification.
 | # | Divergence | Local | Cloud | Why acceptable |
 |---|---|---|---|---|
 | 1 | **Replicas (default)** | 1 per Deployment | 2 per Deployment (0 when idle) | Resource-constrained laptops locally; cost in the cloud, which parks at zero between uses. Multi-node is opt-in in BOTH via `make scale N=2`. The fieldRef mechanism is identical everywhere, so the multi-node path fully reproduces wherever you scale it up. |
-| 2 | **Ingress** | k3s-bundled **traefik** HTTPS front doors for identity, API, MCP, and OS (mkcert TLS) | ingress-nginx on AKS | Same hostname-based ingress topology as cloud; traefik ships with k3s. Raw port-forwards are available for debugging, not normal client connection. |
+| 2 | **Ingress** | k3s-bundled **traefik** HTTPS front doors for identity, API, UTCP, and OS (mkcert TLS) | ingress-nginx on AKS | Same hostname-based ingress topology as cloud; traefik ships with k3s. Raw port-forwards are available for debugging, not normal client connection. |
 | 3 | **Digest-pinning gate** | skipped for `ENV=local` in `scripts/deploy/drift-check.sh` | enforced | Local images are built by `make dev` with a stable `:local` tag; they have no ACR digest. `check_rendered` special-cases `ENV=local`: it skips the digest-pin assertion but still fails if the overlay does not render. As of this writing no Go test asserts this exemption specifically -- `scripts/deploy/drift_check_test.go` covers image-ref normalization, not the local-skip branch -- so the behaviour is enforced by the script alone. |
 | 4 | **ExternalSecrets / Key Vault** | deleted by `$patch: delete` in local overlay | ESO syncs from Key Vault | Dev secrets are seeded directly by `make secrets`. |
 | 5 | **Connection pooler** | direct Postgres connection | direct Postgres connection (a PgBouncer `Pooler` ships ready but not enabled, `cnpg-db/optional/pooler`) | Single-node dev without a pool is safe; the cloud runs without one today too, and the optional pooler can be enabled on either side if a connection-count ceiling ever demands it. |
@@ -859,7 +859,7 @@ seeded by `make secrets` at `~/.memql/certs/dev.{crt,key}` -- see
 [Front-door TLS](#front-door-tls); its absence fails the bring-up rather than
 degrading silently). This mirrors the cloud ingress topology. The **gRPC** heads
 are still reached via kubectl port-forward -- identity is not exposed on gRPC
-externally, and the `mcp` engine gRPC head `:50051` is forwarded on demand.
+externally, and the `utcp` engine gRPC head `:50051` is forwarded on demand.
 Postgres `:5432` is likewise port-forwarded; the product SPA + the product
 `bff` (a plain engine node fronting the product's DSL bundle) are
 engine-external and absent locally (#2204).

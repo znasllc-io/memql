@@ -397,7 +397,7 @@ func TestReloadIsAtomicUnderConcurrentReads(t *testing.T) {
 // away from these five (epic memql#4440).
 //
 // WHY IT IS WORTH A TEST OF ITS OWN. registerFunctionTools already skips every
-// builtin -- "the MCP connector surface is a curated @mcp opt-in on TOOLS", and
+// builtin -- "the UTCP connector surface is a curated @utcp opt-in on TOOLS", and
 // its comment says so. That exclusion is general and it is not new. What IS
 // new is the consequence of it lapsing: `the retired key-sealing builtin` seals a vendor
 // credential into the graph and `providersReload` rotates what an entire fleet

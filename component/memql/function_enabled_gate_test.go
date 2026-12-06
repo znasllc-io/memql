@@ -11,7 +11,7 @@ import (
 // #2605: @disabled must gate query EXECUTION, not just discovery. Mutations
 // and logic hard-fail on a disabled function (engine.go), but query expansion
 // historically never consulted fn.Enabled -- a @disabled query was hidden
-// from functions() and MCP yet still expanded and executed when called
+// from functions() and UTCP yet still expanded and executed when called
 // directly. Zero @disabled queries ship, so the gate lands breaking nobody.
 func TestExpandFunctionCall_DisabledQueryRejected(t *testing.T) {
 	reg := newFunctionRegistry()
@@ -103,7 +103,7 @@ func TestExpandFunctionCall_BuiltinLifecycleGated(t *testing.T) {
 // the pin that catches a Type-discriminator or loader drift that would
 // mass-reject builtins in production while unit fixtures stay green --
 // exactly how the first cut of #2605 shipped green and broke
-// mcp-conformance. Arg-validation errors are tolerated; only the gate's
+// utcp-conformance. Arg-validation errors are tolerated; only the gate's
 // error fails the test.
 func TestExpandFunctionCall_EnabledBuiltinsClearTheGate(t *testing.T) {
 	registry := newFunctionRegistry()

@@ -97,13 +97,13 @@ func (s *publishStubEngine) Execute(_ context.Context, query string) (*memql.Exe
 		return rowsOf(s.artifacts[args["artifactId"]]), nil
 	case "libraryFileById":
 		return rowsOf(s.files[args["fileId"]]), nil
-	case "updateSiteBundle":
+	case "setSiteCandidate":
 		row, ok := s.sites[args["siteId"]]
 		if !ok {
 			return nil, fmt.Errorf("stub: updateSiteBundle on unknown site %q", args["siteId"])
 		}
-		row["bundleRef"] = args["bundleRef"]
-		row["artifactId"] = args["artifactId"]
+		row["candidateRef"] = args["candidateRef"]
+		row["candidateArtifactId"] = args["artifactId"]
 		return rowsOf(nil), nil
 	case "createAuditEvent":
 		return rowsOf(nil), nil
@@ -329,7 +329,7 @@ func TestSitePublishFromArtifact_PublishesAndStampsTheArtifact(t *testing.T) {
 	// write -- if artifactId were omitted, the previous artifact's id would
 	// silently stay on a row now serving different bytes.
 	row := f.engine.sites[fixtureSiteId]
-	ref, _ := row["bundleRef"].(string)
+	ref, _ := row["candidateRef"].(string)
 	if !strings.HasPrefix(ref, "blob://sites/"+fixtureSiteId+"/v") {
 		t.Fatalf("bundleRef = %q, want the new version's ref", ref)
 	}
@@ -347,8 +347,8 @@ func TestSitePublishFromArtifact_PublishesAndStampsTheArtifact(t *testing.T) {
 	if got := f.store.keys(); !reflect.DeepEqual(got, wantKeys) {
 		t.Errorf("stored objects =\n  %v\nwant\n  %v", got, wantKeys)
 	}
-	if row["artifactId"] != fixtureArtifact {
-		t.Errorf("artifactId on the row = %v, want %q", row["artifactId"], fixtureArtifact)
+	if row["candidateArtifactId"] != fixtureArtifact {
+		t.Errorf("artifactId on the row = %v, want %q", row["candidateArtifactId"], fixtureArtifact)
 	}
 
 	// And it was audited.
@@ -392,7 +392,7 @@ func TestSitePublishFromArtifact_UploadedLibraryLocations(t *testing.T) {
 			if !reflect.DeepEqual(f.store.gets, []string{key}) {
 				t.Fatalf("read keys = %q, want exactly %q", f.store.gets, key)
 			}
-			if f.engine.sites[fixtureSiteId]["artifactId"] != fixtureArtifact {
+			if f.engine.sites[fixtureSiteId]["candidateArtifactId"] != fixtureArtifact {
 				t.Fatal("published bytes lost their artifact provenance")
 			}
 		})
@@ -415,7 +415,7 @@ func TestSitePublishFromArtifact_UnsafeUploadedLocationsAreRefusedBeforeRead(t *
 			f.engine.files[fixtureFileId]["blobUrl"] = location
 			_, err := f.run(t)
 			wantRefusal(t, err, reasonBundleUnreadable)
-			if len(f.store.gets) != 0 || len(f.engine.statementsNaming("updateSiteBundle")) != 0 {
+			if len(f.store.gets) != 0 || len(f.engine.statementsNaming("setSiteCandidate")) != 0 {
 				t.Fatal("refused location reached storage or changed the serving site")
 			}
 		})
@@ -685,7 +685,7 @@ func TestSitePublishFromArtifact_MissingArgumentsAreRefused(t *testing.T) {
 // keeps serving what it was serving.
 func TestSitePublishFromArtifact_FailedRowFlipIsRefused(t *testing.T) {
 	f := newPublishFixture(t, "spa", zipOf(t, goodBundle()))
-	f.engine.failOn = "updateSiteBundle"
+	f.engine.failOn = "setSiteCandidate"
 	_, err := f.run(t)
 	wantRefusal(t, err, reasonPublishFailed)
 }
@@ -725,7 +725,7 @@ func TestSitePublishStatementsResolve(t *testing.T) {
 			seen[m[1]] = true
 		}
 	}
-	for _, want := range []string{"siteById", "libraryArtifactById", "libraryFileById", "updateSiteBundle", "createAuditEvent"} {
+	for _, want := range []string{"siteById", "libraryArtifactById", "libraryFileById", "setSiteCandidate", "createAuditEvent"} {
 		if !seen[want] {
 			t.Errorf("the happy path never issued %s; this gate did not cover it", want)
 		}
@@ -735,7 +735,7 @@ func TestSitePublishStatementsResolve(t *testing.T) {
 // TestSitePublishArgumentsAreDeclared is the other direction of memql#3626's
 // "declared and used, in both directions" rule at the Go call boundary.
 // Resolution does not cover it: validateFunctionArgs iterates DECLARED fields
-// and rejectUnknownArgs is gated behind the MCP boundary, so an argument this
+// and rejectUnknownArgs is gated behind the UTCP boundary, so an argument this
 // package invents is silently DISCARDED -- the write believes it wrote a
 // field, the reader believes the same, and the row never receives it.
 func TestSitePublishArgumentsAreDeclared(t *testing.T) {

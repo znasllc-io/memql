@@ -29,8 +29,7 @@ func accountRefusal(reason string) error {
 }
 
 // Account owns the protocol and authority boundary. Newly registered keys are
-// persistent zero-balance guests. Real payments remain unavailable; a separate,
-// operator-enabled local simulation can fund and activate bounded hosting passes.
+// persistent zero-balance guests. Provider authority is scoped to the resolved runtime site.
 func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token string, request *callrules.AccountRequest) (callrules.AccountResult, error) {
 	site, err := checkSite(site)
 	if err != nil {
@@ -40,6 +39,9 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		return s.accountSnapshot(ctx, site, token)
 	}
 	req := *request
+	if strings.HasPrefix(req.Action, "report_address_") {
+		return s.reportAddressAction(ctx, site, token, req)
+	}
 	if !strings.HasPrefix(req.Action, "platform_") && (req.Grant != "" || req.ExchangeVerifier != "" || req.SelectionID != "") {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
@@ -90,6 +92,12 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		}
 		return s.accountCommerce(ctx, site, token, req)
 	}
+	// A quote that names a private room names it IN PLACE OF a configuration, and is
+	// judged by its own rule before the general one, so that naming both is told apart
+	// from a malformed request (private_visit.go quotePrivateRoom).
+	if req.Action == "quote_call" && req.PrivateRoomID != "" {
+		return s.quotePrivateRoom(ctx, site, token, req)
+	}
 	if !validAccountRequest(req) {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
@@ -102,7 +110,7 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		return callrules.AccountResult{}, accountRefusal("checkout_required")
 	}
 	if req.Action == "activate_pass" {
-		if s.commerceConfig().enabled() {
+		if s.commerceConfig(site.SiteID).enabled() {
 			return callrules.AccountResult{}, accountRefusal("checkout_required")
 		}
 		return s.accountFunding(ctx, site, token, req)
@@ -114,7 +122,7 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		return s.accountRevoke(ctx, site, token, req.CredentialID)
 	}
 	if req.Action == "register_begin" {
-		if gateErr := s.commerceRegistrationAllowed(ctx); gateErr != nil {
+		if gateErr := s.commerceRegistrationAllowed(ctx, site.SiteID); gateErr != nil {
 			return callrules.AccountResult{}, gateErr
 		}
 	}
@@ -141,7 +149,8 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 }
 
 func validAccountRequest(r callrules.AccountRequest) bool {
-	if r.OperationID != "" || r.Outcome != "" || r.TesterCode != "" || r.AdultDeclared || r.TermsAccepted || r.SaveMethod {
+	// Only quote_call names a private room, and Account answers that before it gets here.
+	if r.OperationID != "" || r.Outcome != "" || r.TesterCode != "" || r.AdultDeclared || r.TermsAccepted || r.SaveMethod || r.PrivateRoomID != "" {
 		return false
 	}
 	if r.Action == "quote_call" {
@@ -181,11 +190,14 @@ func validAccountRequest(r callrules.AccountRequest) bool {
 
 func (s *Service) accountBase(ctx context.Context, site callrules.SiteRef) (callrules.AccountResult, error) {
 	policy, err := s.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
-	insights := policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil
+	insights := policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig(site.SiteID).admission(s.now()) == nil
 	// Design 2026-11-29-transcripts section 1: transcription is offered exactly
 	// where Insights is and the site's processing switch is on.
-	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
-		Resources: policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig().admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
+	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(site.SiteID), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
+		// A visit is a configured call, so private rooms are offered only where those are.
+		PrivateRooms: policy.PrivateRooms && policy.SimulatedFunding && policy.CallConfiguration,
+		CameraWatch:  policy.CameraWatch,
+		Resources:    policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig(site.SiteID).admission(s.now()) == nil, Passkeys: true, RequirePasskeys: policy.RequirePasskeys, Payments: false, SimulatedFunding: policy.SimulatedFunding, CallConfiguration: policy.SimulatedFunding && policy.CallConfiguration, UsagePreview: policy.SimulatedFunding && policy.UsagePreview}, Credentials: []callrules.AccountCredential{}}, err
 }
 func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, token string) (callrules.AccountResult, error) {
 	out, err := s.accountBase(ctx, site)
@@ -266,6 +278,16 @@ func (s *Service) accountSnapshot(ctx context.Context, site callrules.SiteRef, t
 		zero := int64(0)
 		out.Account.BalanceCents = &zero
 	}
+	report, err := s.store.cameraReport(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key.ID)
+	if err != nil {
+		return out, err
+	}
+	if report != nil {
+		out.ReportAddress = &callrules.CameraReportAddress{Masked: report.State.Masked, Status: report.State.Status, Pending: report.State.PendingSecret != ""}
+		if out.ReportAddress.Masked == "" && report.State.PendingMasked != "" {
+			out.ReportAddress.Masked = report.State.PendingMasked
+		}
+	}
 	if err := s.fundingSnapshot(ctx, site, &out, key); err != nil {
 		return out, err
 	}
@@ -282,7 +304,16 @@ func (s *Service) accountCeremony(ctx context.Context, site callrules.SiteRef) (
 	}
 	// The live configured site hostname, never Host/Origin from a request. A
 	// different custom domain is a different RP and cannot inherit credentials.
-	return passkeys.New(passkeys.Config{BaseURL: "https://" + host, DisplayName: "Calls", Now: s.now, ChallengeBackend: passkeys.NewPostgresChallengeBackend(s.gateDB)})
+	cfg := passkeys.Config{BaseURL: "https://" + host, DisplayName: "Calls", Now: s.now, ChallengeBackend: passkeys.NewPostgresChallengeBackend(s.gateDB)}
+	destinations, err := callrules.InstalledDestinations()
+	if err != nil {
+		return nil, err
+	}
+	if site.SiteID == destinations.Sandbox && destinations.SandboxPasskeyRP != "" && host == destinations.SandboxHost {
+		cfg.BaseURL = "https://" + destinations.SandboxPasskeyRP
+		cfg.UIOrigins = []string{"https://" + host}
+	}
+	return passkeys.New(cfg)
 }
 func accountTag(site callrules.SiteRef, kind string) string {
 	return "calls." + site.SiteID + "." + kind
@@ -458,7 +489,7 @@ func (s *Service) accountRegisterFinish(ctx context.Context, site callrules.Site
 		return out, accountRefusal("credential_exists")
 	}
 	if tag == "register" {
-		if err := s.commerceRegistrationAllowed(fresh); err != nil {
+		if err := s.commerceRegistrationAllowed(fresh, site.SiteID); err != nil {
 			return out, err
 		}
 	}

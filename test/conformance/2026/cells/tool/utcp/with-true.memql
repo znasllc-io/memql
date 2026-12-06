@@ -1,0 +1,6 @@
+/// Open a support ticket, on the curated UTCP connector surface.
+@handler(type="function", name="openTicketUtcp")
+@utcp(true)
+tool openSupportTicketUtcp {
+  title  string!  @description("The ticket's one-line title.")
+}

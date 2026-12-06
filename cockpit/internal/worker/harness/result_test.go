@@ -97,22 +97,6 @@ func TestBlocksValue(t *testing.T) {
 	}
 }
 
-func TestMCPResultValuePrefersTheText(t *testing.T) {
-	v, _ := decodeValue(json.RawMessage(
-		`{"content":[{"type":"text","text":"{\"a\":1}"}],"structuredContent":{"a":1},"_meta":null}`))
-	if got := mcpResultValue(v); got != `{"a":1}` {
-		t.Errorf("= %#v, want the text block, which is what Claude Code shows the model", got)
-	}
-	v, _ = decodeValue(json.RawMessage(`{"content":[],"structuredContent":{"a":1}}`))
-	if got, ok := mcpResultValue(v).(map[string]any); !ok || got["a"] == nil {
-		t.Errorf("= %#v, want the structured content when there is no single text", mcpResultValue(v))
-	}
-	v, _ = decodeValue(json.RawMessage(`{"content":[{"type":"image"}],"structuredContent":null}`))
-	if _, ok := mcpResultValue(v).([]any); !ok {
-		t.Errorf("= %#v, want the blocks", mcpResultValue(v))
-	}
-}
-
 func TestArgsOfAndNulls(t *testing.T) {
 	if got := string(argsOf(map[string]any{"b": nil, "a": json.RawMessage(`{"x":1}`)})); got != `{"a":{"x":1},"b":null}` {
 		t.Errorf("argsOf = %s", got)

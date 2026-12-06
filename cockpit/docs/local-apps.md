@@ -2,7 +2,7 @@
 
 The cockpit can let a planner Task run inside an app the machine's owner
 **already pays for** — Claude Code or Codex — on their own computer, with
-MemQL's tools reachable from inside that app over MCP.
+MemQL's role-scoped tools available to delegated runs through UTCP 1.1.0.
 
 The canonical record is the engine's
 [`docs/public/operate/local-apps.md`](https://github.com/znasllc-io/memql/blob/main/docs/public/operate/local-apps.md)
@@ -12,9 +12,32 @@ where, and what to check when it does not work.
 
 ---
 
+## Kimi Code inference
+
+Kimi Code serves single text-inference turns. Meli requests K3.1 Pro at low thinking
+effort for bounded structured layouts. Cockpit resolves `k3.1-pro` through the
+installed managed model alias `kimi-code/k3.1-pro`. Normal and high-speed models
+have distinct IDs. A missing model or unsupported effort fails before inference.
+
+Allow `kimi-code` for the cluster and sign in locally with `kimi login`. The
+worker checks the managed OAuth plan through the CLI's loopback usage service.
+Each inference turn starts with a fresh working directory and private Kimi home.
+The CLI uses the owner's existing OAuth credential and refresh locks. The projected
+configuration contains only the selected managed provider and model. A private
+agent profile carries the request, with empty tool and subagent lists. The worker
+discards this home after reading the CLI's native completion record. Repeating a
+request starts a new session. Open, attach and remote sign-in are unavailable.
+
+Cockpit validates a structured answer against the supplied JSON Schema before
+emitting it. The native session record must confirm the tool-free profile, bound
+alias and requested effort, and report completion on the selected model.
+`TestKimiInference` covers those gates and the separation from personal settings.
+See the [Kimi Code agent profile](https://moonshotai.github.io/kimi-code/en/customization/agents.html)
+and [CLI reference](https://moonshotai.github.io/kimi-code/en/reference/kimi-command.html).
+
 ## Turning it on
 
-The Linux and macOS Fleet installers detect installed Claude Code and Codex
+The Linux and macOS Fleet installers detect installed Claude Code, Codex and Kimi Code
 executables and allow them for the cluster being added, before starting the
 worker. This also runs when you repeat the installer to repair an enrollment.
 Add `--no-apps` to install or repair without changing app permissions. Detection
@@ -29,7 +52,7 @@ own sign-in before MemQL can use it.
 cluster at a time:
 
 ```sh
-memql worker apps --allow claude-code --allow codex --home https://api.memql.localhost
+memql worker apps --allow claude-code --allow codex --allow kimi-code --home https://api.memql.localhost
 ```
 
 That writes `apps.homes.<cluster>.allow` in `~/.memql/policy.yaml` — a textual
@@ -46,6 +69,7 @@ apps:
       allow:
         - claude-code
         - codex
+        - kimi-code
 ```
 
 **Default-deny, per cluster.** A cluster the block does not name is allowed
@@ -143,7 +167,7 @@ file to read.
 
 | | Claude Code | Codex |
 |---|---|---|
-| The question | `claude auth status` (no network, no tokens), then a ping: `claude -p ok` on the cheapest model with no tools, settings, MCP servers or saved session | `codex app-server`: `account/read`, then `account/rateLimits/read`. No thread and no turn |
+| The question | `claude auth status` (no network, no tokens), then a ping: `claude -p ok` on the cheapest model with no tools, personal integrations or saved session | `codex app-server`: `account/read`, then `account/rateLimits/read`. No thread and no turn |
 | What it spends | about 600 tokens of your plan when it answers; nothing when refused | nothing |
 | How often | hourly when working, every 15 minutes otherwise | every 5 minutes |
 | Bound | at most 30 pings that may have spent in any 24 hours, kept across restarts | none needed |
@@ -289,17 +313,17 @@ The machine owner's grant, passed as flags on every `claude -p` turn —
 **not** read from anybody's `~/.claude/settings.json`:
 
 - **edit files and run shell commands inside the session workspace;**
-- **call MemQL's tools** over the session's own MCP server;
+- **call MemQL's tools** through Cockpit's authenticated UTCP client;
 - nothing else.
 
 | Flag | What it does |
 |---|---|
 | `--setting-sources=` | loads no settings file: not the user's, not the workspace's `.claude/settings.json`. The machine's **managed** settings still apply — they are its administrator's |
-| `--strict-mcp-config` | loads no MCP server but the session's own |
+| `--strict-mcp-config` | disables provider-side servers, including personal integrations |
 | `--permission-mode dontAsk` | refuses anything not granted below — nobody is at a `claude -p` to ask |
-| `--allowedTools "Edit(/**) Read(/**) mcp__memql"` | the file tools under the workspace only (a command-line rule's `/` is the working directory), and every MemQL tool |
+| `--allowedTools "Edit(/**) Read(/**)"` | the file tools under the workspace only (a command-line rule's `/` is the working directory),  |
 | `--disallowedTools "Read(//<path>) Edit(//<path>) ..."` | the file tools may neither read nor write the worker's own files or any `fs.deny` entry — a deny rule beats the allow rule, so a symlink in the workspace does not reach them either |
-| `--settings '{"sandbox":{...}}'` | runs every shell command in Claude Code's own sandbox (Seatbelt on macOS, bubblewrap on Linux): writes confined to the workspace and the temp directory, `.mcp.json`, `.git/hooks`, `.git/config` and shell rc files protected, network only through the sandbox's proxy, which this grant approves no domain for. `filesystem.denyRead` / `denyWrite` carry the same paths as the deny rules, so no shell command reads the worker's tokens or an `fs.deny` entry either. `failIfUnavailable` makes a machine that cannot sandbox fail the turn at start; `allowUnsandboxedCommands: false` removes the per-call escape |
+| `--settings '{"sandbox":{...}}'` | runs every shell command in Claude Code's own sandbox (Seatbelt on macOS, bubblewrap on Linux): writes confined to the workspace and the temp directory, `legacy provider settings`, `.git/hooks`, `.git/config` and shell rc files protected, network only through the sandbox's proxy, which this grant approves no domain for. `filesystem.denyRead` / `denyWrite` carry the same paths as the deny rules, so no shell command reads the worker's tokens or an `fs.deny` entry either. `failIfUnavailable` makes a machine that cannot sandbox fail the turn at start; `allowUnsandboxedCommands: false` removes the per-call escape |
 
 Bash has **no** allow rule of its own: it is approved only because it runs
 sandboxed. Limits, stated plainly:
@@ -313,13 +337,17 @@ sandboxed. Limits, stated plainly:
 - none of this has been exercised against a real prompt from the test suite,
   only against the flags and settings `claude` 2.1.275 / 2.1.283 document.
 
-Every turn also runs with `CLAUDE_CODE_CERT_STORE=bundled,system`, pinned over
-the worker's own environment: a local cluster's MCP endpoint is signed by an
-mkcert CA that is only in the system keychain.
+Before starting a paid delegated turn, Cockpit fetches the actor-scoped manual with
+`GET /utcp`. It checks for the session's `next_task` and `submit` tools and verifies
+that every tool names a native HTTP POST on the same origin. A rejected or malformed
+manual ends the session before the provider starts.
 
-The turn's first event names each MCP server's status. MemQL's server
-reported as `failed` or `needs-auth` **stops the turn at once** with that
-status in the error; `pending` (still connecting) does not.
+Codex receives those schemas as native dynamic tools. Its `item/tool/call` callback
+runs in Cockpit. Claude Code receives the schemas in its system instructions and
+can return a JSON object containing `memql_utcp` and `arguments`. Cockpit posts the
+arguments to the discovered tool, then resumes Claude with the JSON response.
+Each such continuation consumes a provider turn. Usage accumulates across calls,
+with a ceiling of 32 requests per user turn. Model-only runs skip discovery.
 
 ---
 
@@ -327,17 +355,15 @@ status in the error; `pending` (still connecting) does not.
 
 | Path | What it is | Lifetime |
 |---|---|---|
-| `<workspace>/.memql-session/mcp-<unique>.json` | Claude Code's explicit MCP config, `0600`, carrying this session's bearer | deleted at session end |
-| `<workspace>/.memql-session/codex-<unique>/config.toml` | Codex's MCP config in a conversation-scoped `CODEX_HOME` | credential deleted at session end; provider state retained for attach |
+| `<workspace>/.memql-session/codex-<unique>/config.toml` | Codex sandbox permissions in a conversation-scoped `CODEX_HOME` | permissions file deleted at session end; provider state retained for attach |
 | `<workspace>/.memql-session/codex-refs/<ref-hash>` | workspace-local provider ref to home index, with no credentials or history | retained with the workspace |
 | `<workspace>/.memql-session/transcript-<unique>.log` | this session's full transcript | pushed to the Library, then deleted; retained on failed push |
 | `<workspace>/.memql-session/open-<unique>/` | this `open` session's launcher and exit receipt | deleted at session end |
 | `<state_dir>/appsessions/<id>.json` | the write ledger — **paths only, never the bearer** | deleted at session end |
 
-Overlapping sessions never share transcript or credential paths. Claude receives
-its exact private config through `--mcp-config`, including interactive sessions;
-the project's `.mcp.json` stays untouched. Startup still restores backups named
-by an older worker's crash ledger.
+Each session has a private transcript. Cockpit retains the short-lived cluster credential
+in worker memory. Provider settings, arguments and prompts carry no credential.
+Startup restores settings backups recorded by older workers after a crash.
 
 Codex attach reuses the original conversation's provider state in this workspace,
 with a fresh credential. An OS lock refuses a second active writer to that home
@@ -355,33 +381,11 @@ beside the profile still travel. Put other disposable runtime files under
 `.cache/`; exclusion does not delete local state or change an archive already
 uploaded, so task-owned cleanup remains a separate operation.
 
-### The deletion is the security control
+### Credential renewal
 
-The per-run bearer **cannot be revoked**. The engine's verify path is
-JWKS-only and DB-free — that is what lets it work on every node without a
-lookup — so there is no row to strike, and revoking one token would mean
-rotating the cluster's signing key. Three things stand in for revocation: an
-8-hour hard cap at the identity service, renewal in place so no single bearer
-is long-lived, and **this file being deleted**.
-
-A `defer` cannot cover a SIGKILL, an OOM, or a machine that lost power, so
-every write is recorded in the ledger and the worker **sweeps** it at startup.
-A non-zero count in that log line at boot means a previous process died with a
-live session:
-
-```
-level=WARN msg="swept MCP configuration files left by a previous cockpit process" files=1
-```
-
-**Known limitation** (tracked on
-[memql-cockpit#348](https://github.com/znasllc-io/memql-cockpit/issues/348)):
-Claude Code reads its MCP configuration at **startup**. A `renew_credential`
-mid-run rewrites the file correctly, but the already-running process will not
-pick it up — so a run that outlives its bearer loses MemQL's tools even though
-the file on disk is current. The engine can shorten the run instead; that is
-its decision to make, and it can only make it because this says so.
-
----
+`renew_credential` updates the worker's UTCP and Library clients. The next HTTP
+request uses the replacement bearer, including during an active provider turn.
+The recording redacts both the previous and current values.
 
 ## Turns, and the harness that drives them
 
@@ -394,38 +398,13 @@ facts rather than three guesses.
 |---|---|---|---|
 | `claude-headless` | `claude -p --output-format stream-json --verbose`, **one process per turn**, continued with `--resume <session id>` | yes, via `--json-schema` | yes, from the `result` event |
 | `codex-app-server` | `codex app-server`, JSON-RPC 2.0 over the child's stdio (its frames carry no `"jsonrpc"` header, and are read that way), one process per session and one request per turn | yes, via `outputSchema` | yes, per turn |
-| `codex-mcp` | `codex mcp-server`, the `codex` / `codex-reply` tool pair over stdio MCP | **no** | **no** |
 
-**Which Codex you have decides which of the two you get**, and only this
-machine can tell: `codex app-server --help` is the probe, and a Codex too old
-to answer it falls back to `codex-mcp`. The answer is cached against the
-binary's size and mtime, so an upgrade takes effect at once. The session runner
-and the inventory ask the same question the same way, so what a session drives
-and what the machine advertises cannot disagree. The answer rides `Register` as
-one **app descriptor** per app — the harness word, and whether it can return a
-structured answer, take a follow-up, and run a turn with **no tools** — so the
-engine never asks this machine for a protocol it cannot speak, and never sends
-a structured call to a `codex-mcp` that cannot constrain one. Descriptors are
-bound at `Register`: a harness gained mid-connection (a Codex upgraded to one
-with the app-server) is advertised on the next reconnect.
 
-**An inference-only turn runs the app with no tools.** When a turn carries no
-images and no inputs, the engine marks it inference-only and the harness drops
-every tool: Claude Code runs with `--tools ""` and an empty strict MCP config,
-and the Codex app-server turns its shell, patch, multi-agent and web-search
-features off. `codex-mcp` has no such switch, so its descriptor never claims
-it. The claim (`inferenceOnly`) is what lets such a turn answer inside a goal
-whose execution destination is Auto: without tools it is a model call, not work
-on your computer. A Cockpit that predates the claim keeps the engine's refusal.
-
-**Codex through `codex mcp-server` reports no usage and cannot constrain the
-answer, and both are stated rather than papered over.** The tool pair's output
-schema is `{threadId, content}` and nothing else; the token counts on its event
-stream are described by Codex itself as "accumulated, estimated, or replayed",
-and an estimate written to a ledger somebody bills from is worse than a gap. It
-also takes no output-schema argument, and its input schema refuses arguments it
-does not declare — so a turn that asked for a schema runs **unconstrained** and
-reports a structured result only if the answer happens to parse.
+Cockpit probes `codex app-server --help` before advertising Codex for delegated
+work. A missing app-server disables delegation to that binary. Model-only
+sessions disable coding tools and external integrations. Interactive `open`
+launches a local provider for the operator. Delegated tool use runs through
+the supervised `run` and `attach` paths.
 
 ### A follow-up
 
@@ -445,10 +424,7 @@ as a prompt — it is transcript free-text on a cancel — and a `message` contr
 that carries no prompt starts no turn and says so in the transcript
 (`[memql] a follow-up arrived with no prompt, so no turn was started`).
 
-Because Claude Code reads its MCP configuration at startup and each turn is a
-new process, a `renew_credential` in the middle of a session **does** reach the
-next turn. That is the honest form of what renewal could never do for one long
-process.
+Credential renewal takes effect on the next native tool request.
 
 ### A structured result
 
@@ -460,14 +436,9 @@ rides a failed End too: an app can answer the schema and still exit non-zero,
 and throwing the answer away with the failure would lose the one part of the
 run that can be read.
 
-**There is often no structured result, and that is not a failure.** No schema
-was asked for; or the app answered in prose; or the app is a Codex driven
-through `codex-mcp`, which cannot be constrained at all (its descriptor says
-so, and the engine does not send it a schema). The run is reported as having
-succeeded, with a note in the transcript, because "the app ran and answered
-unstructured" bills and retries differently from "the app never started". A
-result is never synthesised: an empty object would read downstream as *the app
-answered nothing*.
+A provider that finishes without the requested structured result leaves a note
+in the transcript. Claude's delegated response schema accepts a tool request as
+an intermediate result and preserves the engine-provided schema for a final answer.
 
 ---
 
@@ -502,16 +473,8 @@ Why these values:
 - **No level** runs the app at its own defaults, exactly as before levels
   existed.
 
-Both Codex harnesses take the same knobs: the app-server sets them on the
-thread (`thread/start` and `thread/resume`), and `codex-mcp` on the `codex` tool
-call that opens the session. `codex-reply` takes no configuration, so a
-continuation runs at the settings the session started with — and an **attach**
-through `codex-mcp` (which continues with `codex-reply` from its first call)
-**cannot take a level at all**. It is refused, with the two ways out: attach
-without a level, or upgrade Codex to a version with `codex app-server`. A knob a
-row leaves unset is decided by Codex's own defaults — the session runs under a
-per-session `CODEX_HOME` holding only MemQL's MCP server, not your
-`~/.codex/config.toml`.
+Codex sets the model and reasoning effort on `thread/start` and `thread/resume`.
+Unset values use Codex defaults in the session's private `CODEX_HOME`.
 
 **Claude Code 2.1.111 or later** for the built-in table: `xhigh` (the
 `reasoning` row) arrived in 2.1.111, and `--effort` itself shortly before 2.1.72.
@@ -618,7 +581,6 @@ request is not a report, and the engine records these as what *served*.
 |---|---|---|
 | Claude Code | the result event's `modelUsage` — the session's own model when it spent tokens, else the one that produced the most output | **always empty**: Claude Code states no effort anywhere in its output |
 | Codex (app-server) | the thread's `model` as the app stated it (`thread/start`, `thread/resume`, later `thread/settings/updated`); a `model/rerouted` replaces it for the turn it names | the thread's `reasoningEffort` / `effort` |
-| Codex (`codex-mcp`) | `session_configured`'s `model` | `session_configured`'s `reasoning_effort` |
 
 Empty means the app said nothing, and the engine records it as unknown. A turn
 reports Codex's settings only once it shows the model ran — it completed, or it
@@ -683,10 +645,10 @@ transcript artifact; the recording is about what the app *did*.
 | `turn` | The turn the call finished in. A follow-up is a new turn. |
 | `id` | The app's own id for the call — the only join back to the app's transcript. |
 | `parentId` | The call this one ran inside, for a Claude Code sub-agent's calls. |
-| `tool` | `exec`, `fs_read`, `fs_write`, `fetch`, `mcp`, `agent` (the app's own bookkeeping — nothing outside it moved) or `other` (not classified; effects **unknown**). |
+| `tool` | `exec`, `fs_read`, `fs_write`, `fetch`, `utcp`, `agent` (the app's own bookkeeping — nothing outside it moved) or `other` (not classified; effects **unknown**). |
 | `appTool` | The app's own name for the tool. Provenance only. |
 | `args` | The call's arguments, **whole**, as the app expressed them — unless they would make the action too large to send (a Codex patch deleting a large file carries all of it). Then `args` is `null`, `argsDigest` is the `sha256` of their canonical JSON (keys sorted, no insignificant space) and `argsOmitted` is `too_large`. |
-| `command` / `mcp` / `url` / `query` | The one thing a reader needs without parsing `args`: the command line an `exec` ran, the `{server, tool}` an `mcp` call reached, what a `fetch` asked for. |
+| `command` / `utcp` / `url` / `query` | The one thing a reader needs without parsing `args`: the command line an `exec` ran, the `{server, tool}` an `utcp` call reached, what a `fetch` asked for. |
 | `exitCode` | Present **only when the app reported one**. |
 | `isError` | The app's own verdict. Absent when nobody knows: an `incomplete` call, an end event this build could not read, or a call the app gives no verdict on (a Codex web search, image view or sleep). |
 | `resultType` / `resultDigest` | The result's inferred JSON type and `sha256`. Text that is JSON is typed by what it parses as. Absent when the app reported no result — a file change through `codex-app-server` answers nothing, and a declined command never ran. |
@@ -702,15 +664,15 @@ The same for a command sent to the background, and for a refusal.
 
 ### How each app's tools are classified
 
-| `tool` | Claude Code | Codex (`codex-app-server`) | Codex (`codex-mcp`) |
-|---|---|---|---|
-| `exec` | `Bash` | `commandExecution` | `exec_command_*` |
-| `fs_read` | `Read`, `Glob`, `Grep`, `LS` | `imageView` | `view_image_tool_call` |
-| `fs_write` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | `fileChange` | `patch_apply_*` |
-| `fetch` | `WebFetch`, `WebSearch` | `webSearch` | `web_search_*` |
-| `mcp` | `mcp__<server>__<tool>` | `mcpToolCall` | `mcp_tool_call_*` |
-| `agent` | `Task`, `ToolSearch`, `TodoWrite`, `Skill`, `StructuredOutput`, … | `collabAgentToolCall`, `sleep` | — |
-| `other` | anything else | `dynamicToolCall`, `imageGeneration`, `functionCallOutput`, and any item type this build has never seen | — |
+| `tool` | Claude Code | Codex (`codex-app-server`) |
+|---|---|---|
+| `exec` | `Bash` | `commandExecution` |
+| `fs_read` | `Read`, `Glob`, `Grep`, `LS` | `imageView` |
+| `fs_write` | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | `fileChange` |
+| `fetch` | `WebFetch`, `WebSearch` | `webSearch` |
+| `utcp` | worker UTCP request | `dynamicToolCall` |
+| `agent` | `Task`, `ToolSearch`, `TodoWrite`, `Skill`, `StructuredOutput`, … | `collabAgentToolCall`, `sleep` |
+| `other` | anything else | `imageGeneration`, `functionCallOutput`, and any item type this build has never seen |
 
 A Codex item of a type newer than this cockpit is recorded as `other`, with
 the item itself as its `args`, rather than dropped: a replay has to know a call
@@ -733,15 +695,10 @@ read, at the moment the call completes, only when:
 - the path resolves, **symlinks followed**, to somewhere **inside the workspace**
   — checked again on the file that actually opened, so a directory swapped for
   a link in between cannot lead the read outside;
-- it is not the session's own scaffolding: `.mcp.json` with the per-run bearer,
-  `.memql-session/` (the transcript, Codex's per-session home and the `auth.json`
-  linked into it), a configuration moved aside, or the temporary file the bearer
-  is written through. The configuration files and `.memql-session/` are also
-  recognised by **identity**, not only by name, so a hard link to the bearer's
-  configuration, or `.MCP.json` / `.MEMQL-SESSION/` on a Mac where names ignore
-  case, is refused too. (A hard link to some other file inside
-  `.memql-session/` is read like any other file — the credential check below
-  still applies to it);
+- the path must be outside the session's private scaffold, including its transcript,
+  provider home and registered settings backups. The worker also excludes
+  credential files left by earlier releases.
+
 - it is a **regular file**, checked on the opened descriptor, so a path swapped
   for a named pipe cannot hang the session.
 
@@ -948,8 +905,6 @@ their existing behavior. A scoped approval does not override the local policy.
 | `is allowed here but is not on this worker's PATH` | the binary moved, or it lives outside the directories above. A service inherits neither your shell profile nor a version manager's shims |
 | `workspace refused by this machine's policy` naming a directory under `workspaces/<home>/` | the engine named no workspace and the one this machine chose is outside `fs.workspace_root` or under `fs.deny`. Set `fs.workspace_root` (the choice then goes under it) or fix the deny entry |
 | `no workspace in AppSessionStart, and this machine has no home directory` | there is nowhere to choose one. Set `fs.workspace_root` in `policy.yaml` |
-| `reported MemQL's MCP server "memql" as failed` | Claude Code could not connect to the session's MCP endpoint: unreachable, or a certificate it does not trust. The mkcert CA must be in the system keychain |
-| `reported MemQL's MCP server "memql" as needs-auth` | the endpoint refused the session's bearer |
 | a turn fails at start saying the sandbox is unavailable | Claude Code cannot sandbox shell commands on this machine (on Linux, install bubblewrap and socat). By design the session does not run them unconfined |
 | sessions fail to authenticate although `claude` works in your shell | Claude Code's auth is configured through `~/.claude/settings.json` (`env` such as `ANTHROPIC_BASE_URL` / `CLAUDE_CODE_USE_BEDROCK` / `CLAUDE_CODE_USE_VERTEX` / proxy variables, or `apiKeyHelper`). A session loads no settings file, so none of that reaches it. Log in with OAuth / the keychain (`claude auth`), set the variables in the worker's own environment, or put them in managed settings |
 | `workspace ... overlaps ...` | the workspace is, contains or lies inside the worker's own files (`~/.memql`, its state, a `--token-file`, the consent socket) or an `fs.deny` entry. Name a directory beside them — a project directory, not the home directory |
@@ -963,9 +918,9 @@ their existing behavior. A scoped approval does not override the local policy.
 | `cannot run at level "…": unknown level` | the engine sent a word that is not one of `fast`, `strong`, `reasoning`, `embeddings` — an engine newer than this cockpit, or a bug on that side |
 | `apps.levels.<app>.<level>: … refuses <level> sessions` | your own `policy.yaml` entry for that level is one the app would misread. Fix the line (`memql worker apps` shows it) and `SIGHUP` the worker |
 | the model on a finished session is not the one the level names | usually just the name: the level passes an alias (`opus`) and the End carries the full id the app resolved it to (`claude-opus-5`). Otherwise the app ran something else and said so — Codex rerouted the turn (`model/rerouted` is in the transcript), or a Claude Code turn spent nothing on the session's own model. The `[memql] level …` transcript line says what was asked for |
-| `codex mcp-server cannot set a level on a thread it resumes` | an attach at a level on a Codex without the app-server. Attach without a level, or upgrade Codex |
+| `needs a version with the app-server command` | Install a Codex CLI with app-server support. |
 | `apps.levels.<app>.<level>: an entry is a mapping of model and effort` | a shorthand like `reasoning: opus`. Write `reasoning: {model: opus}` |
-| `the app answered, but not against the schema` | the run SUCCEEDED and produced no structured result. For `codex-mcp` that is expected: it cannot constrain the answer at all |
+| `the app answered, but not against the schema` | the run SUCCEEDED and produced no structured result. |
 | `not found (404) -- either the artifact does not exist, or the owning user cannot reach it` | the Library answers 404 for both on purpose, so a link cannot probe which ids exist. Check the OWNING USER's access, not the worker token |
 | `the session credential was rejected (401)` | this one IS the cockpit's side: the bearer expired or is malformed |
 | `no display: DISPLAY and WAYLAND_DISPLAY are both unset` | an `open` on a headless box. Correct refusal |
@@ -973,7 +928,7 @@ their existing behavior. A scoped approval does not override the local policy.
 | an action's file carries `omitted: outside_workspace` or `session_scaffolding` | the app named a file the recording will not read: outside the session's workspace, or the session's own files. Correct refusal; the path is still recorded |
 | an action carries `incomplete: true` | the app started the call and the turn ended before it finished — a cancel, a crash, or a result line over 1 MiB the harness could not parse |
 | a file the app read carries `omitted: digest_only` and no bytes | the app's own result did not carry the whole file — it read part of it, or the file changed after it was read. By design: the recording sends no more of a file than the app did. A file written inside `.git/` or `node_modules/` gets the same |
-| a file carries `omitted: contains_credential` | the file holds this session's bearer — the app copied it out of its MCP configuration. The recording carries neither its bytes nor its digest, and the output push skips it with `not pushed to the Library: … (it holds this session's credential)` |
+| a file carries `omitted: contains_credential` | the file holds this session's bearer. The recording carries neither its bytes nor its digest, and the output push skips it with `not pushed to the Library: … (it holds this session's credential)` |
 | an action carries `argsOmitted: too_large` | its arguments would have made it larger than the 8 MiB an action may be — usually a Codex patch deleting or rewriting a large file. `argsDigest` identifies them |
 | the action `seq` skips a number | an action could not be sent: too large even without its arguments, or the stream failed — the worker log names the call — or the app reported it finishing after its turn had already ended, when nothing was listening for it |
 

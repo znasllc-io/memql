@@ -37,7 +37,7 @@ func TestEveryNativeStepHasABoundedTimeout(t *testing.T) {
 // Historical measured medians remain a conservative floor while native timing
 // observations accumulate. These are retained suite contracts, not job names.
 func TestNativeSuiteTimeoutsRetainHeadroom(t *testing.T) {
-	medians := map[string]float64{"go-checks": 6.3, "db-tests": 7.4, "editor-packages": 4.0, "build-identity": 1.9, "mcp-conformance": 1.6, "sdk-ts-typecheck": 0.3}
+	medians := map[string]float64{"go-checks": 6.3, "db-tests": 7.4, "editor-packages": 4.0, "build-identity": 1.9, "utcp-conformance": 1.6, "sdk-ts-typecheck": 0.3}
 	seen := map[string]bool{}
 	for _, stage := range nativePipeline(t).Stages {
 		for _, step := range stage.Steps {

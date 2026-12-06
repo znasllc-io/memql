@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +33,10 @@ func (f *delegatedHandlerFake) Agent(_ context.Context, _ calls.SiteRef, token s
 	}
 	return map[string]bool{"ok": true}, nil
 }
+func (f *delegatedHandlerFake) AgentPolicy(context.Context, calls.SiteRef) (any, error) {
+	return calls.AgentPolicyDocument(), nil
+}
+
 func (f *delegatedHandlerFake) AgentManual(context.Context, calls.SiteRef) (any, error) {
 	return calls.UTCPManual("https://calls.example/_memql/calls/agent"), nil
 }
@@ -131,5 +136,30 @@ func TestMachineResultsUseHumanWireShapesWithoutHostBearerOrCookie(t *testing.T)
 			require.NotContains(t, rec.Body.String(), "private-host-bearer")
 			require.Equal(t, "private-host-bearer", start.Call.HostToken, "wire conversion must not mutate the native result")
 		})
+	}
+}
+
+func TestCallKeyManualAndPolicyAreSeparatePublicDocuments(t *testing.T) {
+	rig := newCallsRig(t)
+	handler := NewCallsHandler(&delegatedHandlerFake{callsFakeService: rig.svc}, nil, rig.clock.now)
+	for _, path := range []string{memql.CallsUTCPPath, memql.CallsAgentPolicyPath} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for k, v := range rig.stamp {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		if path == memql.CallsUTCPPath {
+			require.Len(t, got, 3)
+			require.NotEmpty(t, got["tools"])
+			require.Equal(t, "2.14.0", got["manual_version"])
+		} else {
+			require.NotEmpty(t, got["agent_policy"])
+			require.NotEmpty(t, got["application_messages"])
+		}
+		require.Empty(t, w.Header().Get("Set-Cookie"))
 	}
 }

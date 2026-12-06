@@ -112,11 +112,11 @@ func TestBuiltinClient_DoesNotShadowTheDCRStore(t *testing.T) {
 	cfg := Config{}
 	store := &Store{Engine: &resolverFakeEngine{
 		nodes: []*memqlv1.MemoryNode{
-			oauthClientNode("mcp_abc123", `["https://claude.ai/api/mcp/auth_callback"]`),
+			oauthClientNode("utcp_abc123", `["https://claude.ai/api/utcp/auth_callback"]`),
 		},
 	}}
-	got, selfRegistered := ResolveClientWithOrigin(context.Background(), cfg, store, "mcp_abc123")
-	if got == nil || got.ClientId != "mcp_abc123" {
+	got, selfRegistered := ResolveClientWithOrigin(context.Background(), cfg, store, "utcp_abc123")
+	if got == nil || got.ClientId != "utcp_abc123" {
 		t.Fatalf("ResolveClientWithOrigin(store client) = %+v, want the DCR row", got)
 	}
 	if !selfRegistered {
@@ -250,7 +250,7 @@ func TestRoleFloorRefusal_CopyNamesTheRoleAndTheRequirement(t *testing.T) {
 func TestRoleFloor_DoesNotTouchOtherClients(t *testing.T) {
 	// A static client and a DCR-store client must be completely unaffected --
 	// the floor is a property of what the EDITOR is, not an OAuth feature.
-	for _, clientId := range []string{"app", "mcp_abc123", "", "unknown"} {
+	for _, clientId := range []string{"app", "utcp_abc123", "", "unknown"} {
 		if r := CheckClientRoleFloor(clientId, auth.RoleReader); r != nil {
 			t.Errorf("CheckClientRoleFloor(%q, reader) = %+v, want nil", clientId, r)
 		}

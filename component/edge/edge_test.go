@@ -88,7 +88,8 @@ func TestEngineExecutorSiteByHostnameProjectsTheRow(t *testing.T) {
 		// config document always carries the key. Both print as `map[]` under
 		// %+v, so a failure here reads as "want X, got X" -- which is what
 		// this line exists to stop somebody hunting for.
-		Settings: map[string]string{},
+		Settings:        map[string]string{},
+		SandboxSettings: map[string]string{},
 		// Empty and never nil for the same reason (memql#5602).
 		StoreSettings: map[string]map[string]string{},
 	}

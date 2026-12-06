@@ -1920,7 +1920,7 @@ func (s *EngineLibraryStore) exec(ctx context.Context, fn string, args map[strin
 // the caller's own library/{owner}/ prefix before applying it.
 //
 // Only the fields the mutation DECLARES are passed. An argument it does not
-// declare is not refused -- rejectUnknownArgs is gated behind the MCP boundary
+// declare is not refused -- rejectUnknownArgs is gated behind the UTCP boundary
 // -- it is silently discarded, so sending `status` or `ownerUserId` here would
 // look like it worked and write nothing (memql#3626, memql#4258).
 func (s *EngineLibraryStore) CreateFile(ctx context.Context, p LibraryFileCreateParams) error {

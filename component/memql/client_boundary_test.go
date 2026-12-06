@@ -233,10 +233,10 @@ func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
 	}
 	records := map[string]bool{"v1:platform:siteAccessSession": true}
 	for _, kind := range []string{
-		"agentAdmissionState", "agentPortrait", "bookingPage", "commerceState", "credential",
+		"agentAdmissionState", "agentPortrait", "bookingPage", "cameraReportAddress", "cameraViewing", "commerceState", "credential",
 		"delegationState", "familyState", "history", "historyReceipt", "historySync",
 		"invitationBudget", "invitationLink", "invitationReceipt", "key", "mediaSignalState",
-		"messageReceipt", "observationState", "policy", "processingRate", "processingReceipt",
+		"messageReceipt", "observationState", "policy", "privateRoom", "processingRate", "processingReceipt",
 		"processingState", "queueEntry", "reportAccessAudit", "reportCase", "resourceState",
 		"room", "scheduledCall", "seat", "session", "simulatedWalletEntry", "transcriptDelivery",
 		"transcriptSegment", "transcriptState", "workflowQuestion", "workflowState",
@@ -853,7 +853,7 @@ func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 		return a
 	}
 	shapes := map[string]func(base context.Context) context.Context{
-		// component/memql authoring_*.go and app/mcp_automation_runner.go: a
+		// component/memql authoring_*.go and app/utcp_automation_runner.go: a
 		// writer the server builds to write as a construct's author.
 		"a writer the server built to write as an author": func(base context.Context) context.Context {
 			return auth.ContextWithAccess(base, &auth.AccessContext{UserId: id, Role: auth.RoleWriter})
@@ -861,7 +861,7 @@ func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 		"an actor holding no role": func(base context.Context) context.Context {
 			return auth.ContextWithAccess(base, &auth.AccessContext{UserId: id})
 		},
-		// component/mcp server.go: an app session's back-channel acts as its
+		// component/utcp server.go: an app session's back-channel acts as its
 		// owner with the role its configuration names.
 		"an app session acting as its owner": func(base context.Context) context.Context {
 			claims := map[string]any{"sub": id, "class": auth.ForwardedClassAppSession}
@@ -1017,7 +1017,7 @@ func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
 		"an HTTP route's actor from a token minted before a demotion": tokenActor(demoted(), auth.RoleDeveloper),
 		"a hop forwarded from a stream that resolved them before it":  forwarded(demoted(), auth.RoleDeveloper),
 		"a first sign-in whose token says owner and has no user row":  tokenActor(unwritten(), auth.RoleOwner),
-		"an MCP session whose role is pinned to an operator's":        auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
+		"an UTCP session whose role is pinned to an operator's":        auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
 		"the same for a person with no user row":                      auth.ContextWithAccess(unwritten(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
 	} {
 		require.True(t, judged(ctx), "%s", name)

@@ -106,6 +106,7 @@ const (
 	callsOpAgent       = "agent"
 	callsOpWebhook     = "provider-webhook"
 	callsOpUTCP        = "utcp"
+	callsOpAgentPolicy = "agentPolicy"
 	callsOpFamily      = "family"
 	callsOpAccount     = "account"
 	callsOpAccountRead = "account-read"
@@ -151,6 +152,7 @@ var callsRoutes = [...]callsRoute{
 	{http.MethodPost, callsInbound(memql.CallsDelegationPath), memql.CallsDelegationPath, callsOpAccount, memql.CallsDelegationBodyBytes},
 	{http.MethodPost, callsInbound(memql.CallsAgentPath), memql.CallsAgentPath, callsOpAgent, memql.CallsWorkflowBodyBytes},
 	{http.MethodGet, callsInbound(memql.CallsUTCPPath), memql.CallsUTCPPath, callsOpUTCP, memql.CallsSmallBodyBytes},
+	{http.MethodGet, callsInbound(memql.CallsAgentPolicyPath), memql.CallsAgentPolicyPath, callsOpAgentPolicy, memql.CallsSmallBodyBytes},
 	{http.MethodPost, callsInbound(memql.CallsStripeWebhookPath), memql.CallsStripeWebhookPath, callsOpWebhook, memql.CallsProviderBodyBytes},
 	{http.MethodPost, callsInbound(memql.CallsDiditWebhookPath), memql.CallsDiditWebhookPath, callsOpWebhook, memql.CallsProviderBodyBytes},
 	{http.MethodGet, callsInbound(memql.CallsHistoryPath), memql.CallsHistoryPath, callsOpHistory, memql.CallsSmallBodyBytes},
@@ -469,7 +471,13 @@ func (h *Handler) serveCallsSurface(w http.ResponseWriter, r *http.Request, site
 		return
 	}
 
-	proxy := h.newBFFProxy(site, callsStamp(route, site.ID, owner))
+	destinations, err := callhistory.InstalledDestinations()
+	runtimeID := destinations.Runtime(site.ID, site.StorefrontTesting)
+	if err != nil || runtimeID == "" {
+		writeCallsRefusal(w, callsRefusalNotFound)
+		return
+	}
+	proxy := h.newBFFProxy(site, callsStamp(route, runtimeID, owner))
 	if proxy == nil {
 		writeCallsRefusal(w, callsRefusalNotFound)
 		return
@@ -625,7 +633,7 @@ func callsStamp(route callsRoute, siteID, owner string) func(*httputil.ProxyRequ
 		}
 		pr.Out.Header.Del("Sec-WebSocket-Protocol")
 		accessSetCookies(pr.Out.Header, accessCookiePairs(pr.In.Header.Values("Cookie"), func(name string) bool {
-			return name == memql.CallsCookieName && route.op != callsOpAgent && route.op != callsOpWebhook && route.op != callsOpUTCP
+			return name == memql.CallsCookieName && route.op != callsOpAgent && route.op != callsOpWebhook && route.op != callsOpUTCP && route.op != callsOpAgentPolicy
 		}))
 		pr.Out.URL.Path = route.upstream
 		pr.Out.URL.RawPath = ""

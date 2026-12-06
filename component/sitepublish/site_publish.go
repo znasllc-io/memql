@@ -67,6 +67,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/edge"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/librarykey"
@@ -360,6 +361,7 @@ type publishResult struct {
 	ArtifactId string `json:"artifactId"`
 	FileId     string `json:"fileId"`
 	Version    string `json:"version"`
+	Target     string `json:"target"`
 	BundleRef  string `json:"bundleRef"`
 	FileCount  int    `json:"fileCount"`
 	TotalBytes int    `json:"totalBytes"`
@@ -500,15 +502,13 @@ func (i *SitePublishIntegration) publish(ctx context.Context, siteId, artifactId
 		return publishResult{}, err
 	}
 
-	// 6. Upload the new version, then flip the row -- with artifactId
-	//    riding the same write, so provenance and bundleRef can never
-	//    disagree about which artifact produced the live bytes.
-	//    ALWAYS THE SERVING VERSION. A candidate publish (memql#5601) is the
-	//    package deploy's and the CI route's: this route stamps artifactId,
-	//    the provenance of the bundle the site SERVES, and a candidate
-	//    published from here would either overwrite that or lose its own.
+	// Web artifacts belong to the sandbox until the owner promotes the reviewed ref.
 	publisher := edge.NewPublisher(store.writer, &artifactSiteStore{engine: i.engine, artifactId: artifactId})
-	out, err := publisher.Publish(ctx, siteRowId, bundle, edge.TargetServing)
+	target := edge.TargetServing
+	if frontdoor.WebSandboxKind(siteKind) {
+		target = edge.TargetCandidate
+	}
+	out, err := publisher.Publish(ctx, siteRowId, bundle, target)
 	if err != nil {
 		return publishResult{}, refuse(reasonPublishFailed, "%v", err)
 	}
@@ -518,6 +518,7 @@ func (i *SitePublishIntegration) publish(ctx context.Context, siteId, artifactId
 		ArtifactId: artifactId,
 		FileId:     fileId,
 		Version:    out.Version,
+		Target:     string(target),
 		BundleRef:  out.BundleRef,
 		FileCount:  len(bundle),
 		TotalBytes: totalBytes,
@@ -548,15 +549,12 @@ type artifactSiteStore struct {
 }
 
 func (s *artifactSiteStore) PointVersion(ctx context.Context, siteID string, target edge.Target, bundleRef string) error {
-	if target != edge.TargetServing {
-		return fmt.Errorf("sitePublishFromArtifact publishes the serving version only, not the %s", target)
-	}
 	q, err := edge.PointVersionStatement(siteID, target, bundleRef, s.artifactId)
 	if err != nil {
 		return err
 	}
 	if _, err := s.engine.Execute(ctx, q); err != nil {
-		return fmt.Errorf("mutation updateSiteBundle for %s: %w", siteID, err)
+		return fmt.Errorf("pointing version for %s: %w", siteID, err)
 	}
 	return nil
 }

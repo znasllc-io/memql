@@ -268,6 +268,20 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// is shared by its host accounts and cannot distinguish their booking pages.
 		{Path: "calls/queries.memql", Name: "callsBookingPageById"}:   true,
 		{Path: "calls/mutations.memql", Name: "saveCallsBookingPage"}: true,
+		// A saved private room is its Callkey holder's, and every Callkey of a site writes
+		// as the one site owner, so the row's owner cannot tell one holder's rooms from
+		// another's. The native check is a person's own signed-in session of the room's
+		// Callkey (integrations/calls private_rooms.go), which no caller term can express.
+		{Path: "calls/queries.memql", Name: "callsPrivateRoomById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsPrivateRoom"}: true,
+		// Room-code digests, camera-viewing bindings and report destinations are native
+		// capabilities of one Callkey. Every holder borrows the same site owner, so only
+		// the checked code, key, session, room, seat and grant can authorize these rows.
+		{Path: "calls/queries.memql", Name: "callsPrivateRoomByCodeDigest"}:   true,
+		{Path: "calls/queries.memql", Name: "callsCameraViewingById"}:         true,
+		{Path: "calls/queries.memql", Name: "callsCameraReportAddressById"}:   true,
+		{Path: "calls/mutations.memql", Name: "saveCallsCameraViewing"}:       true,
+		{Path: "calls/mutations.memql", Name: "saveCallsCameraReportAddress"}: true,
 		// A borrowed owner is not an occupied room host or delegated source owner.
 		// Native checks bind runs, private instructions and media lease secrets to
 		// the current site/session/grant; caller row ownership alone cannot do so.
@@ -1114,15 +1128,18 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// is a read nobody judged. Every client-callable read and write on access
 		// codes is a builtin (siteAccessCodesForSite among them), and these are
 		// the rows beneath them.
-		{Path: "platform/mutations.memql", Name: "createSiteAccessCode"}:         true,
-		{Path: "platform/mutations.memql", Name: "rotateSiteAccessCode"}:         true,
-		{Path: "platform/mutations.memql", Name: "setSiteAccessCodeExpiry"}:      true,
-		{Path: "platform/mutations.memql", Name: "removeSiteAccessCode"}:         true,
-		{Path: "platform/mutations.memql", Name: "createSiteAccessSession"}:      true,
-		{Path: "platform/mutations.memql", Name: "endSiteAccessSession"}:         true,
-		{Path: "platform/queries.memql", Name: "siteAccessCodeById"}:             true,
-		{Path: "platform/queries.memql", Name: "siteAccessCodeRowsForSite"}:      true,
-		{Path: "platform/queries.memql", Name: "siteAccessCodeByHash"}:           true,
+		{Path: "platform/mutations.memql", Name: "createSiteAccessCode"}:    true,
+		{Path: "platform/mutations.memql", Name: "rotateSiteAccessCode"}:    true,
+		{Path: "platform/mutations.memql", Name: "setSiteAccessCodeExpiry"}: true,
+		{Path: "platform/mutations.memql", Name: "removeSiteAccessCode"}:    true,
+		{Path: "platform/mutations.memql", Name: "createSiteAccessSession"}: true,
+		{Path: "platform/mutations.memql", Name: "endSiteAccessSession"}:    true,
+		{Path: "platform/queries.memql", Name: "siteAccessCodeById"}:        true,
+		{Path: "platform/queries.memql", Name: "siteAccessCodeRowsForSite"}: true,
+		{Path: "platform/queries.memql", Name: "siteAccessCodeByHash"}:      true,
+		// The sandbox edge needs the originating identity session before a visitor's
+		// actor exists, so logout revokes the session on the custom website as well.
+		{Path: "platform/queries.memql", Name: "siteSandboxSessionByDigest"}:     true,
 		{Path: "platform/queries.memql", Name: "siteAccessSessionByToken"}:       true,
 		{Path: "platform/queries.memql", Name: "siteAccessSessionLatestForCode"}: true,
 		// A workflow has no person to read as, and only a deploy may name who answers for it.

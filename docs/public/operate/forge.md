@@ -9,16 +9,16 @@ owner: znas
 
 # Forge — Company Operating System
 
-Forge is a project-agnostic bundle, exposed over MCP, that a team uses through
+Forge is a project-agnostic bundle, exposed over UTCP, that a team uses through
 Claude to run development and people-ops. Three layers compose the company
 operating system:
 
 - **MemQL** — the brain and memory: the time-series graph that stores every
   request, event, and audit trail durably and queryably.
 - **Claude** — the interactive frontend: team members talk to Claude directly,
-  and Claude calls the forge MCP tools on their behalf.
+  and Claude calls the forge UTCP tools on their behalf.
 - **Forge** — the workshop: the DSL bundle (`dsl/forge/`) that defines the
-  concepts, approval pipeline, role model, MCP tool surface, and automations.
+  concepts, approval pipeline, role model, UTCP tool surface, and automations.
 
 Forge sits on top of the apps it develops (memql, product frontends, client builds). It
 is not part of the core engine; it is a plugged-in namespace that can serve
@@ -137,7 +137,7 @@ The trigger is `node.created`; `advanceRequest` is an `update`
 
 Forge maps the cluster's role ladder (`dsl/rbac/seeds.memql`: owner 400,
 developer 300, admin 200, user/`writer` 100, viewer/`reader` 50) to pipeline
-personas. Every forge MCP tool gates the PERSON the call is for with a rank
+personas. Every forge UTCP tool gates the PERSON the call is for with a rank
 floor (memql#5438): the submit-and-browse tools are open to the whole team,
 `@requiresRank("reader")`, and the developer tools -- registration, history,
 both queues and the three transitions -- start at `@requiresRank("writer")`. A
@@ -184,9 +184,9 @@ requestEvent.
 
 ---
 
-## MCP tool surface
+## UTCP tool surface
 
-All forge tools carry the `@mcp` annotation and are available to any MCP host
+All forge tools carry the `@utcp` annotation and are available to any UTCP host
 connected to a MemQL cluster with the forge bundle loaded.
 
 ### Project management
@@ -231,14 +231,13 @@ events). No tool call can act as someone else.
 
 ## End-to-end employee flow
 
-The following describes a complete request lifecycle as experienced through
-Claude and the MCP connector.
+A Cockpit-managed Claude Code session can run the following Forge workflow.
 
-### 1. Connect the MCP connector
+### 1. Start the session
 
-The team member (or the operator on their behalf) connects Claude to the MemQL
-MCP server. See [Connect to the MemQL MCP server](mcp-connect.md) for the
-full connector setup.
+Select a [signed-in Claude Code app](local-apps.md) on the worker. Cockpit
+reads the authenticated [MemQL UTCP manual](utcp-connect.md) and executes
+the Forge tools allowed for the session.
 
 ### 2. Register a project (one-time, owner)
 
@@ -331,5 +330,5 @@ All forge constructs live under `dsl/forge/`:
 | `queries.memql` | `projectById`, `activeProjects`, `projectBySlug`, `myRequests`, `requestById`, `projectRequests`, `validationQueue`, `approvalQueue`, `requestEvents` |
 | `logic.memql` | `requestRouteStatus` — role-based pipeline router; `transitionEventKind` — status → `requestEvent` kind |
 | `automations.memql` | `routeRequest` — fires on `node.created` for `v1:forge:request`; `recordTransition` — fires on `node.updated` |
-| `tools.memql` | All `@mcp`-annotated tools (the team's Claude-facing surface) |
+| `tools.memql` | All `@utcp`-annotated tools (the team's Claude-facing surface) |
 | `specs.memql` | `forgeApprover` — the actor-bound owner gate on the approval queue |

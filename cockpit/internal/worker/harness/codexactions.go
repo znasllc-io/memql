@@ -3,31 +3,8 @@ package harness
 import (
 	"encoding/json"
 	"net/url"
-	"sort"
 	"strings"
 )
-
-// codexactions.go turns both Codex protocols' tool activity into Actions.
-//
-// The app-server reports a call as a ThreadItem, twice: on item/started
-// with status inProgress, and on item/completed with its outcome. Every
-// field read below is in the ts-rs types `codex app-server generate-ts`
-// printed from codex-cli 0.153.4 on 2026-09-13 (v2/ThreadItem.ts and its
-// neighbours), and the command, MCP and failed-exit shapes were recorded
-// from that binary driving a real turn the same day (codexactions_test.go
-// carries the lines).
-//
-// The mcp-server fallback reports the same calls as begin / end pairs of
-// core events keyed by call_id, with the fields of
-// codex-rs/protocol/src/protocol.rs at rust-v0.153.4 -- the last tag that
-// ships the crate.
-//
-// A CODEX READ IS A COMMAND. Codex has no read tool; it runs `cat` or
-// `sed -n` through its shell, and says so in the command's own parse
-// (`commandActions`, or `parsed_cmd` on the fallback). That parse is the
-// only way a Codex read can carry the digest of what it saw, so an exec
-// whose parse names a read carries a Content for it -- the call is still
-// the exec it was.
 
 // codexItem is the part of an app-server ThreadItem the recording reads.
 // A field a variant does not have decodes as its zero value, which every
@@ -116,13 +93,10 @@ func codexItemCall(raw json.RawMessage, workspace string) (Action, codexItem, bo
 		a.Tool = ActionFSWrite
 		a.Args = argsOf(map[string]any{"changes": rawOrNull(it.Changes)})
 		a.Contents = codexChangeContents(it.Changes, a.Cwd)
-	case "mcpToolCall":
-		a.Tool = ActionMCP
-		a.Args = rawOrNull(it.Arguments)
-		a.MCP = &MCPTarget{Server: it.Server, Tool: it.Tool}
 	case "dynamicToolCall":
-		a.Tool = ActionOther
+		a.Tool = ActionUTCP
 		a.Args = rawOrNull(it.Arguments)
+		a.UTCP = &UTCPTarget{Server: "memql", Tool: it.Tool}
 	case "webSearch":
 		a.Tool = ActionFetch
 		a.Args = argsOf(map[string]any{"query": it.Query, "action": rawOrNull(it.Action)})
@@ -197,13 +171,6 @@ func codexItemFinish(a *Action, it codexItem) {
 		}
 	case "fileChange", "collabAgentToolCall":
 		verdict(statusFailed)
-	case "mcpToolCall":
-		verdict(statusFailed || it.Error != nil)
-		if it.Error != nil {
-			result, known = it.Error.Message, true
-		} else if v, ok := decodeValue(it.Result); ok && v != nil {
-			result, known = mcpResultValue(v), true
-		}
 	case "dynamicToolCall":
 		verdict(statusFailed || (it.Success != nil && !*it.Success))
 		value(it.ContentItems)
@@ -305,221 +272,6 @@ func codexActionURL(raw json.RawMessage) string {
 	return *act.URL
 }
 
-// --- the mcp-server fallback ----------------------------------------
-
-// codexCoreEvent is the part of a core EventMsg the recording reads.
-// Fields are snake_case here, unlike the app-server's.
-type codexCoreEvent struct {
-	Type             string                     `json:"type"`
-	CallID           string                     `json:"call_id"`
-	Command          []string                   `json:"command"`
-	Cwd              string                     `json:"cwd"`
-	ParsedCmd        []codexCommandAction       `json:"parsed_cmd"`
-	AggregatedOutput *string                    `json:"aggregated_output"`
-	Stdout           *string                    `json:"stdout"`
-	Stderr           *string                    `json:"stderr"`
-	ExitCode         *int                       `json:"exit_code"`
-	Status           string                     `json:"status"`
-	Changes          map[string]json.RawMessage `json:"changes"`
-	Success          *bool                      `json:"success"`
-	Invocation       *codexInvocation           `json:"invocation"`
-	Result           json.RawMessage            `json:"result"`
-	Query            string                     `json:"query"`
-	Action           json.RawMessage            `json:"action"`
-	Results          json.RawMessage            `json:"results"`
-	Path             string                     `json:"path"`
-}
-
-// codexInvocation is McpInvocation: which server, which tool, what
-// arguments.
-type codexInvocation struct {
-	Server    string          `json:"server"`
-	Tool      string          `json:"tool"`
-	Arguments json.RawMessage `json:"arguments"`
-}
-
-// What a core event is to the recording.
-const (
-	corePhaseBegin = iota + 1
-	corePhaseEnd
-	// corePhaseBoth is an event that is a whole call on its own:
-	// view_image_tool_call has no begin and no end.
-	corePhaseBoth
-)
-
-// codexCoreCall builds the call half of an Action from a core event, and
-// reports which phase of the call the event is. ok is false for an event
-// that is not a call.
-//
-// An exec's cwd is left EMPTY when the event names none: an older end
-// event carries only the call id and the status, and a cwd defaulted here
-// would overwrite the one its begin reported (mergeCall keeps the end's
-// non-empty fields). The caller fills the workspace in last.
-func codexCoreCall(ev codexCoreEvent, workspace string) (Action, int, bool) {
-	cwd := codexPath(ev.Cwd)
-	base := cwd
-	if base == "" {
-		base = workspace
-	}
-	phase := corePhaseEnd
-	if strings.HasSuffix(ev.Type, "_begin") {
-		phase = corePhaseBegin
-	}
-	var a Action
-	switch ev.Type {
-	case "exec_command_begin", "exec_command_end":
-		a = Action{ID: ev.CallID, Tool: ActionExec, AppTool: "exec_command", Cwd: cwd}
-		if len(ev.Command) > 0 {
-			a.Command = shellJoin(ev.Command)
-			a.Args = argsOf(map[string]any{"command": ev.Command})
-		}
-		a.Contents = codexReadContents(ev.ParsedCmd, base)
-	case "patch_apply_begin", "patch_apply_end":
-		a = Action{ID: ev.CallID, Tool: ActionFSWrite, AppTool: "patch_apply", Cwd: workspace}
-		// An older end event carries no changes; leaving these empty is
-		// what lets the begin's stand (mergeCall).
-		if len(ev.Changes) > 0 {
-			a.Args = argsOf(map[string]any{"changes": ev.Changes})
-			a.Contents = codexCoreChangeContents(ev.Changes, workspace)
-		}
-	case "mcp_tool_call_begin", "mcp_tool_call_end":
-		a = Action{ID: ev.CallID, Tool: ActionMCP, AppTool: "mcp_tool_call", Cwd: workspace}
-		if ev.Invocation != nil {
-			a.Args = rawOrNull(ev.Invocation.Arguments)
-			a.MCP = &MCPTarget{Server: ev.Invocation.Server, Tool: ev.Invocation.Tool}
-		}
-	case "web_search_begin", "web_search_end":
-		a = Action{ID: ev.CallID, Tool: ActionFetch, AppTool: "web_search", Cwd: workspace,
-			Query: ev.Query, URL: codexActionURL(ev.Action)}
-		if ev.Type == "web_search_end" {
-			a.Args = argsOf(map[string]any{"query": ev.Query, "action": rawOrNull(ev.Action)})
-		}
-	case "view_image_tool_call":
-		path := codexPath(ev.Path)
-		a = Action{ID: ev.CallID, Tool: ActionFSRead, AppTool: "view_image_tool_call", Cwd: workspace,
-			Args: argsOf(map[string]any{"path": path}), Contents: contentFor(ContentRead, path, workspace)}
-		phase = corePhaseBoth
-	default:
-		return Action{}, 0, false
-	}
-	return a, phase, true
-}
-
-// codexCoreFinish writes what an end event reported onto its call, by
-// the rules codexItemFinish keeps: a verdict only where the event gives
-// one, a result only where it carries one. A web search and an image view
-// report no verdict, and an end event this build cannot read the outcome
-// of reports nothing either -- isError stays absent rather than guessing.
-func codexCoreFinish(a *Action, ev codexCoreEvent) {
-	statusFailed := ev.Status != "" && ev.Status != "completed"
-	var failed *bool
-	verdict := func(f bool) { failed = &f }
-	var result any
-	known := false
-	printed := func() {
-		switch {
-		case ev.AggregatedOutput != nil:
-			result, known = *ev.AggregatedOutput, true
-		case ev.Stdout != nil || ev.Stderr != nil:
-			result, known = deref(ev.Stdout)+deref(ev.Stderr), true
-		}
-	}
-	switch ev.Type {
-	case "exec_command_end":
-		verdict(statusFailed || (ev.ExitCode != nil && *ev.ExitCode != 0))
-		if ev.Status == "declined" {
-			// The command never ran: an exit code or an output on the event
-			// is not a result of it.
-			break
-		}
-		a.ExitCode = ev.ExitCode
-		printed()
-	case "patch_apply_end":
-		verdict(statusFailed || (ev.Success != nil && !*ev.Success))
-		// What the patch printed -- "Success. Updated the following files"
-		// or the reason it did not apply.
-		printed()
-	case "mcp_tool_call_end":
-		result, failed = codexCoreMCPResult(ev.Result)
-		known = failed != nil && result != nil
-	case "web_search_end":
-		if v, ok := decodeValue(ev.Results); ok && v != nil {
-			result, known = v, true
-		}
-	}
-	a.IsError = failed
-	if known {
-		a.ResultType, a.ResultDigest = resultShape(result)
-	}
-	if failed != nil && *failed {
-		a.Contents = nil
-		return
-	}
-	// As on the app-server: a command whose parse names one read printed
-	// that file's bytes to stdout when it printed the whole file.
-	if ev.Type == "exec_command_end" && len(a.Contents) == 1 {
-		switch {
-		case ev.Stdout != nil:
-			a.Contents[0].Seen = []byte(*ev.Stdout)
-		case ev.AggregatedOutput != nil:
-			a.Contents[0].Seen = []byte(*ev.AggregatedOutput)
-		}
-	}
-}
-
-// codexCoreMCPResult reads mcp_tool_call_end's result, which the core
-// protocol serialises as a Rust Result: {"Ok": CallToolResult} or
-// {"Err": "reason"}. A shape it cannot read reports nothing -- not a
-// success and not a failure.
-func codexCoreMCPResult(raw json.RawMessage) (any, *bool) {
-	var r struct {
-		Ok  json.RawMessage `json:"Ok"`
-		Err *string         `json:"Err"`
-	}
-	if !decodeTolerant(raw, &r) {
-		return nil, nil
-	}
-	if r.Err != nil {
-		failed := true
-		return *r.Err, &failed
-	}
-	v, ok := decodeValue(r.Ok)
-	if !ok {
-		return nil, nil
-	}
-	failed := false
-	if obj, ok := v.(map[string]any); ok {
-		if flag, ok := obj["isError"].(bool); ok {
-			failed = flag
-		}
-	}
-	return mcpResultValue(v), &failed
-}
-
-// codexCoreChangeContents names the files a core patch touched, in path
-// order: the changes arrive as a map, and map order is not an order.
-func codexCoreChangeContents(changes map[string]json.RawMessage, cwd string) []Content {
-	paths := make([]string, 0, len(changes))
-	for p := range changes {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	var out []Content
-	for _, p := range paths {
-		var kind struct {
-			Type     string `json:"type"`
-			MovePath string `json:"move_path"`
-		}
-		_ = decodeTolerant(changes[p], &kind)
-		out = append(out, changeContents(p, kind.Type, kind.MovePath, cwd)...)
-	}
-	return out
-}
-
-// codexPath reads a path the core protocol sent. rust-v0.153.4 serialises
-// PathUri as a file:// URL (codex-rs/utils/path-uri, `impl Serialize for
-// PathUri`), and the older releases this fallback exists for send a plain
-// path; both are read, and a URL naming another host is no local path.
 func codexPath(s string) string {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "file://") {

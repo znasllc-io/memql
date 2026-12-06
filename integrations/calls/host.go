@@ -193,6 +193,12 @@ func (s *Service) Host(ctx context.Context, sess callrules.Session, req callrule
 	}
 	ctx = context.WithValue(ctx, agentScopeContext{}, "control")
 	action := strings.TrimSpace(req.Action)
+	if action == callrules.HostViewSet || action == callrules.HostViewHold || action == callrules.HostViewRelease {
+		return s.hostCameraViewing(ctx, sess, req)
+	}
+	if req.Viewing != nil {
+		return callrules.ErrInvalid
+	}
 	if action == "spotlight" {
 		return s.setSpotlight(ctx, sess, req)
 	}
@@ -445,6 +451,19 @@ func (s *Service) SessionCall(ctx context.Context, sess callrules.Session) (call
 		if err != nil {
 			return none, err
 		}
+	}
+	// A seat in a private call is told its room's name, and an owner seat its cameras and
+	// which one is live (private_visit.go privateRoomCall). A waiting seat is told the
+	// name too, as it is told the call's title.
+	if room.private() {
+		out.PrivateRoom = s.privateRoomCall(fresh, *room, *seat, v.seats)
+	}
+	viewing, err := s.store.cameraViewing(fresh, owner, siteAccount, room.SiteID, room.ID)
+	if err != nil {
+		return none, err
+	}
+	if viewing != nil && viewing.State.State != "closed" {
+		out.CameraViewing = &viewing.State.CameraViewing
 	}
 	if seat.Host && seat.occupying() {
 		out.Host = true
@@ -722,6 +741,12 @@ func (s *Service) setLock(ctx context.Context, h acting, locked bool) error {
 	if familyRoom(h.room) && !locked {
 		return accountRefusal("family_private_call")
 	}
+	// A PRIVATE CALL STAYS LOCKED. The seat rule is what keeps everybody else out; the
+	// lock is what an older replica that does not know the rule would still honour, so it
+	// is never lifted (private_visit.go's file note). Locking it again changes nothing.
+	if h.room.private() && !locked {
+		return privateRefusal()
+	}
 	release, err := s.gates(ctx, roomGate(h.room.ID), serverGate(h.room.MediaServerID))
 	if err != nil {
 		return err
@@ -741,6 +766,11 @@ func (s *Service) setLock(ctx context.Context, h acting, locked bool) error {
 
 // admit lets one waiting seat in past the lock (the file note).
 func (s *Service) admit(ctx context.Context, h acting, target string) error {
+	// NOBODY IS LET IN PAST A PRIVATE CALL'S LOCK. No newcomer holds even a waiting seat
+	// there, and a seat an older replica might have written waiting is never admitted.
+	if h.room.private() {
+		return privateRefusal()
+	}
 	if _, err := s.targetIn(ctx, h, target); err != nil {
 		return err
 	}
@@ -1065,6 +1095,13 @@ type hostLeftVerdict struct {
 // holder in the call takes it over at once all the same.
 func (s *Service) hostLeft(ctx context.Context, v roomView, now time.Time) (hostLeftVerdict, error) {
 	none := hostLeftVerdict{action: callrules.HostLeftNone}
+	// A PRIVATE CALL HAS NO HOST-LEFT COUNTDOWN, no hand-over and no wrap-up: it ends
+	// owner_left the moment its last owner seat leaves (private_visit.go), which the leave
+	// and the reconcile pass decide from privateOwnerPresent and never from here. So no
+	// seat is ever shown a countdown in one.
+	if v.room.private() {
+		return none, nil
+	}
 	keep, deadline := departurePolicy(v.room, v.seats)
 	if !deadline.IsZero() {
 		action := callrules.HostLeftCountdown
@@ -1156,7 +1193,8 @@ func (v roomView) abandonedHostAt() time.Time {
 // Callers already hold the room/server gates and have read this load fresh; filtering
 // it to this room avoids extra queries and keeps other sites' rows out of the decision.
 func (s *Service) recordAbandonedHost(ctx context.Context, room roomRow, load serverLoad, policy callrules.Policy, now time.Time) (roomRow, error) {
-	if room.ScheduledCallID != "" || !room.HostLeftAt.IsZero() {
+	// A private call records no host-left time: nothing counts down in one (hostLeft).
+	if room.ScheduledCallID != "" || !room.HostLeftAt.IsZero() || room.private() {
 		return room, nil
 	}
 	v := roomView{room: room, policy: policy}
@@ -1192,6 +1230,12 @@ func (s *Service) keyHolderIn(ctx context.Context, v roomView) (*seatRow, error)
 	if v.room.bounded() {
 		return nil, nil
 	}
+	// HOSTING NEVER MOVES IN A PRIVATE CALL. Every visit is funded, so the line above
+	// already answers none; this says it for the call's own reason, so that it still holds
+	// if funding ever stops being what refuses a hand-over.
+	if v.room.private() {
+		return nil, nil
+	}
 	site := callrules.SiteRef{SiteID: v.room.SiteID, OwnerUserID: v.room.OwnerUserID, AccountID: v.room.AccountID}
 	var to *seatRow
 	for i := range v.seats {
@@ -1217,6 +1261,11 @@ func (s *Service) keyHolderIn(ctx context.Context, v roomView) (*seatRow, error)
 // (its host seat, and no countdown), so a failure between the two leaves a host in the
 // call, and reconciliation's next pass clears the countdown it finds beside one.
 func (s *Service) handOver(ctx context.Context, v roomView, to seatRow, now time.Time) error {
+	// keyHolderIn names nobody in a private call, so nothing reaches here for one. Refused
+	// all the same: a hand-over is the one write that makes another seat a host.
+	if v.room.private() {
+		return privateRefusal()
+	}
 	owner := v.room.OwnerUserID
 	siteAccount := v.room.AccountID
 	if to.Kind == string(callrules.KindAgent) {

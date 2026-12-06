@@ -257,7 +257,7 @@ func TestAnOutOfOrderActionIsDroppedAndTheGapRecorded(t *testing.T) {
 
 	// THE LOSS REACHES THE ROW, which is what a Fleet reader sees. The step
 	// COUNT deliberately does not come from here -- it is the allocator's
-	// field, and a second writer would undo a position the MCP node had
+	// field, and a second writer would undo a position the UTCP node had
 	// already taken.
 	var sawDrops bool
 	for _, p := range store.appends {
@@ -419,7 +419,7 @@ func TestTheRecordingUsesTheRunTheCallerOpened(t *testing.T) {
 		t.Fatalf("the action landed in %q, want the caller's run %q",
 			actions[0].RunId, spec.RecordingRunId)
 	}
-	// THE ROW NAMES IT, which is how the MCP node -- another replica -- finds
+	// THE ROW NAMES IT, which is how the UTCP node -- another replica -- finds
 	// the run to write its own step into.
 	if len(store.created) != 1 || store.created[0].SessionRunId != spec.RecordingRunId {
 		t.Fatalf("the session row names %q as its recording run, want %q",
@@ -509,7 +509,7 @@ func TestACancelledSessionStillStoresWhatItProduced(t *testing.T) {
 // TestTheTwoWritersNeverTakeTheSameStepPosition -- the defect the design's
 // first draft shipped with, caught before it landed.
 //
-// The replica holding the session and the MCP node write into ONE recording
+// The replica holding the session and the UTCP node write into ONE recording
 // run, and a run's step order is what a client sorts by. With a counter in
 // each one's memory they do not merely race -- they collide SYSTEMATICALLY:
 // an app that calls MemQL before its first recorded action, which is
@@ -521,13 +521,13 @@ func TestACancelledSessionStillStoresWhatItProduced(t *testing.T) {
 func TestTheTwoWritersNeverTakeTheSameStepPosition(t *testing.T) {
 	runner, session, store, rec, _ := recordingFixture(t)
 
-	// THE MCP NODE GOES FIRST, which is the case an in-memory counter gets
+	// THE UTCP NODE GOES FIRST, which is the case an in-memory counter gets
 	// wrong every time.
 	firstSlot, err := store.ClaimRecordingSlot(context.Background(), "sess-run", "user-1")
 	if err != nil {
 		t.Fatalf("ClaimRecordingSlot: %v", err)
 	}
-	mcpFirst := firstSlot.Seq
+	utcpFirst := firstSlot.Seq
 
 	go func() {
 		waitForSession(t, session, "sess-run")
@@ -543,16 +543,16 @@ func TestTheTwoWritersNeverTakeTheSameStepPosition(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	// A second MCP call after the session, to catch an allocator that only
+	// A second UTCP call after the session, to catch an allocator that only
 	// agrees in one direction.
 	lastSlot, err := store.ClaimRecordingSlot(context.Background(), "sess-run", "user-1")
 	if err != nil {
 		t.Fatalf("ClaimRecordingSlot: %v", err)
 	}
-	mcpLast := lastSlot.Seq
+	utcpLast := lastSlot.Seq
 
 	actions, _, closes := rec.recorded()
-	taken := map[int]string{mcpFirst: "the MCP node's first call", mcpLast: "the MCP node's last call"}
+	taken := map[int]string{utcpFirst: "the UTCP node's first call", utcpLast: "the UTCP node's last call"}
 	for i, a := range actions {
 		if who, clash := taken[a.Seq]; clash {
 			t.Errorf("action %d took seq %d, already held by %s -- two steps at one position "+
@@ -566,7 +566,7 @@ func TestTheTwoWritersNeverTakeTheSameStepPosition(t *testing.T) {
 		}
 		taken[c.Seq] = "the app_answer step"
 	}
-	// 2 MCP calls + 3 actions + 1 answer, each at its own position.
+	// 2 UTCP calls + 3 actions + 1 answer, each at its own position.
 	if len(taken) != 6 {
 		t.Fatalf("6 writers took %d distinct positions: %v", len(taken), taken)
 	}

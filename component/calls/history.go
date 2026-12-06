@@ -30,6 +30,7 @@ type HistoryCall struct {
 	CanArchive      bool   `json:"canArchive"`
 	ArchivedAt      string `json:"archivedAt,omitempty"`
 	DeleteAt        string `json:"deleteAt,omitempty"`
+	StillsServed    *int64 `json:"stillsServed,omitempty"`
 	// Transcript is present only on the entry of a transcribed call (design
 	// 2026-11-29-transcripts section 7): what this Callkey can do with its transcript now.
 	Transcript *HistoryTranscriptSummary `json:"transcript,omitempty"`

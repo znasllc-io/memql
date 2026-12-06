@@ -324,3 +324,8 @@ func (e *MemQLEngine) stagedConceptWithheld(scope StagedScope, conceptId string)
 	conceptId = strings.TrimSpace(conceptId)
 	return e.conceptDataIsStaged(conceptId) && !scope.includes(conceptId)
 }
+
+// ConceptWithheld reports whether the requesting actor's stage hides this concept.
+func (e *MemQLEngine) ConceptWithheld(ctx context.Context, concept string) bool {
+	return e.stagedConceptWithheld(e.stagedScopeFor(ctx), concept)
+}

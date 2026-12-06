@@ -21,7 +21,7 @@ import (
 var pureReadTypes = map[string]bool{
 	"fs_read": true,
 	"fetch":   true,
-	"mcp":     true,
+	"utcp":     true,
 }
 
 // Canonicalize turns recorded steps into actions: a tool identity, an argument

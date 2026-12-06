@@ -84,7 +84,7 @@ func TestComputerUseKillSwitchIsActorScoped(t *testing.T) {
 
 	// And the arg must be gone, not merely unused: leaving `userId` declared
 	// invites a reader to believe it still targets that user, and the engine
-	// silently drops undeclared args on the non-MCP path, so a stale client
+	// silently drops undeclared args on the non-UTCP path, so a stale client
 	// would look like it was working.
 	if regexp.MustCompile(`(?m)^\s*userId\s`).MatchString(body) {
 		t.Error("toggleComputerUseEnabled still declares a userId arg; drop it so the signature cannot imply it targets an arbitrary user")

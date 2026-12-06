@@ -17,7 +17,7 @@ var (
 	toolNamePattern = regexp.MustCompile(`^[a-z]+[A-Za-z0-9]*$`)
 )
 
-// Tool represents an MCP-compatible tool definition.
+// Tool represents an UTCP-compatible tool definition.
 // Tools are callable functions that AI models can invoke to perform actions.
 type Tool struct {
 	// Name is the unique identifier (camelCase, e.g., "searchDocuments").
@@ -35,12 +35,12 @@ type Tool struct {
 	// Annotations provides hints about tool behavior.
 	Annotations *ToolAnnotations `json:"annotations,omitempty"`
 
-	// MCPExposed, when true, opts this tool into the curated MCP
-	// connector surface (memql#1596). The MCP node's tools/list reflects
-	// only MCPExposed tools once ANY tool carries the flag; with zero
+	// UTCPExposed, when true, opts this tool into the curated UTCP
+	// connector surface (memql#1596). The UTCP node's tools/list reflects
+	// only UTCPExposed tools once ANY tool carries the flag; with zero
 	// tagged tools the full surface is reflected, so the annotation is
 	// inert until the curated set is tagged.
-	MCPExposed bool `json:"mcpExposed,omitempty"`
+	UTCPExposed bool `json:"utcpExposed,omitempty"`
 
 	// Scopes the tool requires ("read" | "navigate" | "highlight" |
 	// "create" | "update" | "delete" | "identity" | "billing"). The
@@ -51,19 +51,19 @@ type Tool struct {
 
 	// AllowedRoles is the DEPRECATED @allowedRoles (memql#5438): one list
 	// compared against ONE role string -- the acting agent's role in an
-	// agent's tool loop, the person's cluster role over MCP (see ToolCaller).
+	// agent's tool loop, the person's cluster role over UTCP (see ToolCaller).
 	// Empty = no restriction. It keeps that behaviour while its deprecation
 	// window runs; RequiresAgentRole and RequiresRank are its two halves.
 	AllowedRoles []string `json:"allowedRoles,omitempty"`
 
 	// RequiresAgentRole is @requiresAgentRole: the acting agent's
 	// v1:agents:agent.role must be one of these. A caller that is not an
-	// agent (a person over MCP) is refused and not listed. Empty = no
+	// agent (a person over UTCP) is refused and not listed. Empty = no
 	// agent-kind restriction.
 	RequiresAgentRole []string `json:"requiresAgentRole,omitempty"`
 
 	// RequiresRank is @requiresRank on a tool: the PERSON the call is for --
-	// the authenticated user over MCP, the user an agent acts for -- must hold
+	// the authenticated user over UTCP, the user an agent acts for -- must hold
 	// this role or one ranked above it, resolved through the engine's role
 	// ladder exactly as a query's floor is. Empty = no floor.
 	RequiresRank string `json:"requiresRank,omitempty"`
@@ -186,7 +186,7 @@ func (t *Tool) clone() *Tool {
 	cloned := &Tool{
 		Name:        t.Name,
 		Description: t.Description,
-		MCPExposed:  t.MCPExposed,
+		UTCPExposed:  t.UTCPExposed,
 		Origin:      t.Origin,
 	}
 

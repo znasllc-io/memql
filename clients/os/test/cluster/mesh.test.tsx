@@ -58,7 +58,7 @@ const IDENTITY = clusterNodeRow({
   mesh: { receives: false, heard: 0, links: [{ node: "bff-a", type: "bff", via: "accepted" }], lastHeardAt: undefined },
 });
 /** A replica on an older release: no report at all. */
-const UNREPORTED = clusterNodeRow({ id: "mcp-a", nodeType: "mcp", mesh: null });
+const UNREPORTED = clusterNodeRow({ id: "utcp-a", nodeType: "utcp", mesh: null });
 
 /** A fact's whole value, as a person reads it: the figure and its unit are
  *  separate spans, which is the kit's markup and not something to assert on. */
@@ -139,7 +139,7 @@ describe("the list", () => {
     // Identity's zero is the design, not an island.
     expect(row("identity-a").textContent).toContain("Sends only");
     expect(row("identity-a").textContent).not.toContain("Not hearing");
-    expect(row("mcp-a").textContent).toContain("Not reported");
+    expect(row("utcp-a").textContent).toContain("Not reported");
   });
 
   it("names the node that needs a look, first, in the sentence above the list", async () => {
@@ -237,7 +237,7 @@ describe("a node's page", () => {
   it("shows a node that has not reported as absent figures, never zeros", async () => {
     mount(fakeConnection({ clusterNodes: [BFF, UNREPORTED] }));
     const list = await screen.findByRole("list", { name: "Running nodes" });
-    await click(within(list).getByRole("button", { name: /^Open mcp-a,/ }));
+    await click(within(list).getByRole("button", { name: /^Open utcp-a,/ }));
     expect(screen.getByText("Not reported")).toBeTruthy();
     expect(screen.getByText("This node has not reported its links.")).toBeTruthy();
     // ABSENT, the kit's em dash -- a zero here would say "looked, and heard

@@ -97,8 +97,8 @@ full CI run is **14 jobs**.
 | `db-tests` | `db-tests` | changes | 5.8m | 6 | — (postgres service) |
 | `vscode-extension` | `vscode-extension` | changes | 4.0m | 2 | — |
 | `build-voice` | `build voice (cgo)` | changes | 2.5m | 6 | — |
-| `build-node-tags` | `build node tags (<tag>)` | changes | 1.9m each | 6×6 | identity, mcp, cognition, agent, planner, workbench |
-| `conformance` | `mcp-conformance` | changes | 1.6m | 6 | — (postgres service) |
+| `build-node-tags` | `build node tags (<tag>)` | changes | 1.9m each | 6×6 | identity, utcp, cognition, agent, planner, workbench |
+| `conformance` | `utcp-conformance` | changes | 1.6m | 6 | — (postgres service) |
 | `sdk-ts-typecheck` | `sdk-ts-typecheck` | changes | 0.3m | 2 | — |
 | `ci-required` | `ci-required` | all 8 above | 0.1m | 6 | — |
 
@@ -226,7 +226,7 @@ removed in §2.3 — membership inferred, not confirmed.)
 | `ci-required` | Single aggregator gate over all 8 CI lanes | **NO** (likely required until 19:29Z) | Only when the CI workflow runs at all |
 | `go-checks` | Build/vet/test/lint/drift | NO | Path-skippable |
 | `db-tests` | DB-gated suites | NO | Path-skippable |
-| `mcp-conformance` | Conformance regression gate | NO | Path-skippable |
+| `utcp-conformance` | Conformance regression gate | NO | Path-skippable |
 | `build voice (cgo)` | CGO build | NO | Path-skippable |
 | `build node tags (×6)` | Tagged builds | NO | Path-skippable |
 | `sdk-ts-typecheck` | SDK typecheck | NO | Path-skippable |
@@ -356,7 +356,7 @@ over the last 200:
 | 31117475349 | CodeQL | dynamic | pull/3150 | failure | 1 | `Analyze (go)` | infra |
 | 31116571475 | CI | pull_request | issue/3096 | failure | 9 | `ci-required` | infra (cascade) |
 | 31116565297 | CodeQL | dynamic | pull/3137 | failure | 0 | `Analyze (python)`, `Analyze (javascript-typescript)` | infra |
-| 31114735246 | CI | **push→main** | main | failure | 0 | `db-tests`, `mcp-conformance`, `ci-required` | infra (cascade) |
+| 31114735246 | CI | **push→main** | main | failure | 0 | `db-tests`, `utcp-conformance`, `ci-required` | infra (cascade) |
 
 **Real failures: 0. Flakes: 0. Config errors: 0. Never-reported: 0.
 Infra/timeout: 15 of 15.**
@@ -511,7 +511,7 @@ changes (0.1m)
    +-- vscode-extension ....... 4.0m
    +-- build voice (cgo) ...... 2.5m
    +-- build node tags x6 ..... 1.9m each, fully parallel
-   +-- mcp-conformance ........ 1.6m
+   +-- utcp-conformance ........ 1.6m
    +-- sdk-ts-typecheck ....... 0.3m
    |
    +-- ci-required (0.1m)
@@ -532,7 +532,7 @@ Step timings from run 31112993211:
 | `go build ./...` | 70s | 19% |
 | `go vet ./...` | 26s | 7% |
 | `install protoc` (`apt-get update && apt-get install`) | 14s | 4% |
-| `go test -tags mcp` | 11s | 3% |
+| `go test -tags utcp` | 11s | 3% |
 | checkout + setup-go | 5s | 1% |
 | `go test -tags identity` | 3s | <1% |
 | `dsl lint` | 3s | <1% |

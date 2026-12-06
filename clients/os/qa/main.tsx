@@ -1629,7 +1629,7 @@ const VIEWS: Record<
   "mesh-node-bff": { connect: () => clusterConnection({ clusterNodes: meshNodes("island") }), wrap: (el, role) => clusterSession(el, { role }), render: () => <MeshPane nodeId="bff-5658459dd4-92gnh" /> },
   "mesh-node-edge": { connect: () => clusterConnection({ clusterNodes: meshNodes("island") }), wrap: (el, role) => clusterSession(el, { role }), render: () => <MeshPane nodeId="edge-6cc7f56755-rlnsv" /> },
   "mesh-node-identity": { connect: () => clusterConnection({ clusterNodes: meshNodes("healthy") }), wrap: (el, role) => clusterSession(el, { role }), render: () => <MeshPane nodeId="identity-7f9c6d5b8-2xk4q" /> },
-  "mesh-node-unreported": { connect: () => clusterConnection({ clusterNodes: meshNodes("island") }), wrap: (el, role) => clusterSession(el, { role }), render: () => <MeshPane nodeId="mcp-64b9d8f7c-8wq2z" /> },
+  "mesh-node-unreported": { connect: () => clusterConnection({ clusterNodes: meshNodes("island") }), wrap: (el, role) => clusterSession(el, { role }), render: () => <MeshPane nodeId="utcp-64b9d8f7c-8wq2z" /> },
   hidden: {
     seed: BOUND,
     role: "reader",
@@ -2045,7 +2045,7 @@ function SharePane({ over, startPeople = false, refuse = false }: { over: Record
 //
 // The cloud's topology as memql#5316 measured it, pod names and all: two
 // engine bffs dialing every worker and identity, two product bffs doing the
-// same, agents and planners and workbenches parented on a bff, edges and mcps
+// same, agents and planners and workbenches parented on a bff, edges and utcps
 // on theirs, and identity dialed by every bff.
 const MESH_PODS = {
   bffA: "bff-5658459dd4-92gnh",
@@ -2060,8 +2060,8 @@ const MESH_PODS = {
   benchB: "workbench-6d5f4c7b9-z3w8y",
   edgeA: "edge-6cc7f56755-79j5s",
   edgeB: "edge-6cc7f56755-rlnsv",
-  mcpA: "mcp-64b9d8f7c-8wq2z",
-  mcpB: "mcp-64b9d8f7c-m5n6b",
+  utcpA: "utcp-64b9d8f7c-8wq2z",
+  utcpB: "utcp-64b9d8f7c-m5n6b",
   idA: "identity-7f9c6d5b8-2xk4q",
   idB: "identity-7f9c6d5b8-9pl3r",
 };
@@ -2103,8 +2103,8 @@ function meshNodes(shape: "healthy" | "island") {
     },
   });
   const rows = [
-    bff(P.bffA, [P.edgeA, P.mcpA]),
-    bff(P.bffB, [P.edgeB, P.mcpB]),
+    bff(P.bffA, [P.edgeA, P.utcpA]),
+    bff(P.bffB, [P.edgeB, P.utcpB]),
     bff(P.prodA, []),
     bff(P.prodB, []),
     worker(P.agentA, [link(P.benchA, "dialed")]),
@@ -2115,20 +2115,20 @@ function meshNodes(shape: "healthy" | "island") {
     worker(P.benchB),
     { id: P.edgeA, nodeType: "edge", address: "10.244.2.7:50062", mesh: { links: [link(P.bffA, "dialed")], heard: 47880, duplicates: 0, originated: 22, relayed: 0 } },
     { id: P.edgeB, nodeType: "edge", address: "10.244.2.9:50062", mesh: { links: [link(P.bffB, "dialed")], heard: 47880, duplicates: 0, originated: 22, relayed: 0 } },
-    { id: P.mcpA, nodeType: "mcp", address: "10.244.3.4:50060", mesh: { links: [link(P.bffA, "dialed")], heard: 47700, duplicates: 0, originated: 5, relayed: 0 } },
-    { id: P.mcpB, nodeType: "mcp", address: "10.244.3.5:50060", mesh: { links: [link(P.bffB, "dialed")], heard: 47700, duplicates: 0, originated: 5, relayed: 0 } },
+    { id: P.utcpA, nodeType: "utcp", address: "10.244.3.4:50060", mesh: { links: [link(P.bffA, "dialed")], heard: 47700, duplicates: 0, originated: 5, relayed: 0 } },
+    { id: P.utcpB, nodeType: "utcp", address: "10.244.3.5:50060", mesh: { links: [link(P.bffB, "dialed")], heard: 47700, duplicates: 0, originated: 5, relayed: 0 } },
     { id: P.idA, nodeType: "identity", address: "10.244.4.2:50061", mesh: { receives: false, links: [P.bffA, P.bffB, P.prodA, P.prodB].map((b) => link(b, "accepted")), heard: 0, duplicates: 0, originated: 412, relayed: 0, lastHeardAt: undefined } },
     { id: P.idB, nodeType: "identity", address: "10.244.4.3:50061", mesh: { receives: false, links: [P.bffA, P.bffB, P.prodA, P.prodB].map((b) => link(b, "accepted")), heard: 0, duplicates: 0, originated: 398, relayed: 0, lastHeardAt: undefined } },
   ] as Array<{ id: string; nodeType: string; address: string; mesh: Record<string, unknown> | null }>;
 
   if (shape === "island") {
     // The epic's production state: an edge and a product bff that are linked
-    // and have heard nothing in hours; an mcp still on the release before the
+    // and have heard nothing in hours; an utcp still on the release before the
     // report existed; a planner gone quiet for eleven minutes.
     for (const r of rows) {
       if (r.id === P.edgeB) r.mesh = { ...r.mesh, heard: 0, relayed: 0, lastHeardAt: undefined, since: at(3 * 3600) };
       if (r.id === P.prodB) r.mesh = { ...r.mesh, heard: 0, relayed: 0, duplicates: 0, lastHeardAt: undefined, since: at(3 * 3600) };
-      if (r.id === P.mcpA) r.mesh = null;
+      if (r.id === P.utcpA) r.mesh = null;
       if (r.id === P.plannerB) r.mesh = { ...r.mesh, lastHeardAt: at(11 * 60), dropped: 14 };
     }
   }

@@ -81,6 +81,8 @@ builtin callsPolicySet {
   reportsEnabled int @description("Explicit operator opt-in for private participant report metadata; disabled by default.")
   reportMetadataDays int @description("Required explicit report metadata expiry in whole days, from 1 to 365; not a legal retention policy.")
   processingEnabled int @description("Operator opt-in for trusted processing in consented, configured Insights calls; no family processing.")
+  privateRooms int @description("Operator opt-in for private rooms, saved monitoring rooms only their own signed-in Callkey enters: 0 disabled by default, 1 enabled. Needs simulatedFunding and callConfiguration. Turn it on only once every replica runs a version that knows private rooms.")
+  cameraWatch int @description("Operator opt-in for approved camera stills and owner-addressed watch reports: 0 disabled by default, 1 enabled. Never enables family capture or processing.")
   callConfiguration int @description("Operator opt-in for configured local simulated prepaid rooms. Requires simulatedFunding; never real payment authority.")
   usagePreview int @description("Operator-only opt-in for bounded local usage preview. Requires simulatedFunding. Never charges usage or enables real payments.")
   simulatedFunding int @description("Operator-only local funding simulation: 0 disabled by default, 1 enables simulated wallet credit and bounded hosting passes. Never enables real payments.")

@@ -287,6 +287,40 @@ func TestAnOlderGrantIsApprovalOutdatedAndNamesWhatItLacks(t *testing.T) {
 	}
 }
 
+// The selling plans scope changes what a storefront can show, not what MemQL
+// records, so a store whose staff have not approved it does not need
+// attention: no approval reason, and so no "needs attention" mail from the
+// store watch. Both kinds of connection, each beside the same store with the
+// scope granted, which must read the same.
+func TestAStoreWithoutTheSellingPlansScopeDoesNotNeedAttention(t *testing.T) {
+	ownApp := func(granted []string) Store {
+		s := verdictStore()
+		s.AdminTokenRef, s.ScopesGranted = "ACME_ADMIN", granted
+		return s
+	}
+	shared := func(granted []string) Store {
+		s := verdictStore()
+		s.ScopesGranted = granted
+		return s
+	}
+	for name, pair := range map[string][2]Store{
+		"through the shared app": {shared(commerceSet), shared(without(commerceSet, sellingPlansScope))},
+		"through its own app":    {ownApp(ConnectScopes()), ownApp(without(ConnectScopes(), sellingPlansScope))},
+	} {
+		full, lacking := pair[0], pair[1]
+		if v := computeVerdict(verdictInputOf(full, cleanRows(full))); v.State != VerdictRecording {
+			t.Fatalf("%s, every scope granted: state %q, reasons %v; the test proves nothing", name, v.State, reasonCodes(v))
+		}
+		if got := scopesNotApproved(lacking); len(got) != 0 {
+			t.Errorf("%s: scopesNotApproved = %v; the selling plans scope is never reported missing", name, got)
+		}
+		v := computeVerdict(verdictInputOf(lacking, cleanRows(lacking)))
+		if v.State != VerdictRecording || len(v.Reasons) != 0 {
+			t.Errorf("%s, without the selling plans scope: state %q, reasons %v; want recording with no reason", name, v.State, reasonCodes(v))
+		}
+	}
+}
+
 func TestARenewalThatFailedIsGrantLost(t *testing.T) {
 	for _, lastError := range []string{
 		"shopify: this store's connection could not be renewed",

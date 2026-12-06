@@ -29,7 +29,7 @@ func testVocabulary(t *testing.T) *RoleVocabulary {
 const allowedRolesTool = `/// Open a ticket.
 @handler(type="function", name="openTicket")
 @allowedRoles("assistant", "specialist")
-@mcp
+@utcp
 tool openSupportTicket {
   title  string!
 }
@@ -44,8 +44,8 @@ func TestScanDeprecatedUsesFindsAllowedRoles(t *testing.T) {
 	if u.Rule != deprecation.AllowedRoles || u.Line != 3 || u.Column != 1 || u.Text != `@allowedRoles("assistant", "specialist")` {
 		t.Fatalf("use = %+v", u)
 	}
-	if u.besides != "handler,mcp" {
-		t.Errorf("the use's run holds %q, want the construct's other annotations handler,mcp", u.besides)
+	if u.besides != "handler,utcp" {
+		t.Errorf("the use's run holds %q, want the construct's other annotations handler,utcp", u.besides)
 	}
 	if line, col := u.End(); line != 3 || col != 41 {
 		t.Errorf("End() = %d:%d, want 3:41", line, col)

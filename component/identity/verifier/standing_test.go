@@ -378,13 +378,13 @@ func TestAnHTTPRequestIsServedOnlyOnACredentialThatStillStands(t *testing.T) {
 	}
 
 	t.Run("a refusal goes through the installer's own unauthorized handler", func(t *testing.T) {
-		// The MCP endpoint's adds the WWW-Authenticate hint its clients
+		// The UTCP endpoint's adds the WWW-Authenticate hint its clients
 		// re-authorize from; a revoked session is exactly when they should.
 		f := newStandingFixture(t)
 		f.rows.revoked[standingSession] = true
-		recorder, reached := serve(f, "/mcp", f.session(t, 0), verifier.MiddlewareOptions{
+		recorder, reached := serve(f, "/utcp", f.session(t, 0), verifier.MiddlewareOptions{
 			UnauthorizedHandler: func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://mcp.example/.well-known/oauth-protected-resource"`)
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://utcp.example/.well-known/oauth-protected-resource"`)
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 			},
 		})

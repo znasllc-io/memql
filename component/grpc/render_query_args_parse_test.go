@@ -30,7 +30,7 @@ package memql
 // half the bug uncovered. Measured here: adding an undeclared `tokenHash` to
 // the markAccepted call site still parses and still resolves. CLAUDE.md says
 // why -- validateFunctionArgs iterates DECLARED fields, and rejectUnknownArgs
-// is gated behind the MCP boundary -- so an argument a handler invents is
+// is gated behind the UTCP boundary -- so an argument a handler invents is
 // dropped on the floor rather than refused. That is precisely how
 // revokeAuthSession came to be called with seven arguments against a
 // two-argument declaration, in two places, for as long as it has existed.
@@ -153,7 +153,7 @@ func TestRenderQueryArgsShape(t *testing.T) {
 // Resolution does not cover this. `eng.Parse` binds the construct name and
 // stops; validateFunctionArgs then iterates the DECLARED fields, so a name the
 // caller invented is never looked at, and rejectUnknownArgs -- the check that
-// would refuse it -- is gated behind the MCP boundary. An extra argument is
+// would refuse it -- is gated behind the UTCP boundary. An extra argument is
 // therefore silently discarded, which is not a loud enough failure to notice
 // over two years: revokeAuthSession was called with seven arguments against a
 // two-argument declaration from two separate packages, each carrying a comment
@@ -189,7 +189,7 @@ func TestRenderedArgumentsAreDeclared(t *testing.T) {
 				continue
 			}
 			t.Errorf("%s: the handler passes %q, which the mutation does not declare. "+
-				"It is not refused -- rejectUnknownArgs is gated behind the MCP boundary, "+
+				"It is not refused -- rejectUnknownArgs is gated behind the UTCP boundary, "+
 				"so the value is silently discarded and the row never receives it. Either "+
 				"declare the field or stop sending it (memql#3626, memql#4258).",
 				site.fn, name)

@@ -316,7 +316,7 @@ type imageRef struct {
 	value string
 }
 
-var renderedImageLine = regexp.MustCompile(`^\s*(image|imageName):\s*(\S+)\s*$`)
+var renderedImageLine = regexp.MustCompile(`^\s*(?:-\s+)?(image|imageName):\s*(\S+)\s*$`)
 
 func imageRefsIn(t *testing.T, rendered string) []imageRef {
 	t.Helper()

@@ -55,7 +55,7 @@ func TestCustomDomainRefusesEveryFrontDoorHost(t *testing.T) {
 	for _, host := range []string{
 		"api." + testClusterDomain,
 		"identity." + testClusterDomain,
-		"mcp." + testClusterDomain,
+		"utcp." + testClusterDomain,
 		"portal." + testClusterDomain,
 		"os." + testClusterDomain,
 	} {

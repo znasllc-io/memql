@@ -91,8 +91,8 @@ func TestLoadUnifiedBuiltins_EmbeddedTreeAllEnabled(t *testing.T) {
 	}
 }
 
-// Builtins are deliberately EXCLUDED from function-backed MCP tool
-// generation: the MCP connector surface is a curated @mcp opt-in (tools) --
+// Builtins are deliberately EXCLUDED from function-backed UTCP tool
+// generation: the UTCP connector surface is a curated @utcp opt-in (tools) --
 // making the Enabled flag honest must not flood it with 74 raw builtins as
 // an accident of the flag flip.
 func TestRegisterFunctionTools_BuiltinsExcluded(t *testing.T) {
@@ -109,7 +109,7 @@ func TestRegisterFunctionTools_BuiltinsExcluded(t *testing.T) {
 	tools := newToolRegistry()
 	registerFunctionTools(builtinFlagDiscardLogger(), functions, tools)
 	if tools.Has("probeEnabledBuiltin") {
-		t.Error("an enabled builtin generated an MCP function-tool; builtins must be excluded from the generated surface deliberately")
+		t.Error("an enabled builtin generated an UTCP function-tool; builtins must be excluded from the generated surface deliberately")
 	}
 }
 

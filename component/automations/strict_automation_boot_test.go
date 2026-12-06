@@ -328,7 +328,9 @@ func TestStrictAutomationBoot_EmbeddedTreeIsClean(t *testing.T) {
 // removed. Each branch took the count 215 -> 216 on its own; the merge of the
 // two (2026-12-01) carries both, measured by the strict loader on the merged
 // tree.
-const shippedAutomationCount = 217
+// 217 -> 218: reportPipelineStageInvestigation, the template for a failed
+// pipeline stage's investigation. The strict loader includes it from dsl/pipelines.
+const shippedAutomationCount = 218
 
 //
 // 56 -> 57 in epic memql#5168 (the per-account front door):

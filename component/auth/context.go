@@ -18,7 +18,7 @@ const (
 
 	// TokenInfoContextKey is the context key for storing TokenInfo.
 	// This provides structured access to token information.
-	TokenInfoContextKey contextKey = "mcpTokenInfo"
+	TokenInfoContextKey contextKey = "utcpTokenInfo"
 
 	// DelegationContextKey is the context key for storing DelegationContext.
 	// Present when an agent acts under delegated authority from an identity.

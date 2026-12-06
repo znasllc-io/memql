@@ -17,8 +17,8 @@ import (
 // Admission freshness does not gate this path: stopping new purchases must not
 // prevent already-started purchases from being reconciled.
 func (s *Service) CommerceWebhook(ctx context.Context, site callrules.SiteRef, provider string, headers http.Header, body []byte) error {
-	c := s.commerceConfig()
-	if c.Mode != providers.Sandbox {
+	c := s.commerceConfig(site.SiteID)
+	if !c.Mode.Hosted() {
 		return accountRefusal("provider_webhook_disabled")
 	}
 	var event providers.Webhook

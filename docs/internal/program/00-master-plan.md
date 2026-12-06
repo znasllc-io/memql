@@ -35,7 +35,7 @@ was deleted once its substance was folded in here and elsewhere).
   we adopt the existing one. `space` is a the product concept scoped *by* a
   partition.
 - **Services stay core; packs are product.** cognition, voice, voice-agent,
-  planner, agent are core services (the `mcp` node already builds engine-only
+  planner, agent are core services (the `utcp` node already builds engine-only
   with no the product DSL — proof the split works). A client repo (stamped
   from the `memql-project` template) carries the product's `dsl/<product>/`
   bundle plus its `clients/` SPA surfaces; **packs** are the reusable,

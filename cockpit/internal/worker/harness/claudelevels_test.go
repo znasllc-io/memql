@@ -318,9 +318,6 @@ func TestClaudeHeadlessAnUnexpectedModelShapeStaysAnEvent(t *testing.T) {
 	}
 }
 
-// assertKnobsBeforeSeparator pins the argv rule the knobs inherit from
-// claudeArgv: every flag goes before `--`, which is what stops the variadic
-// --mcp-config from swallowing whatever follows it.
 func assertKnobsBeforeSeparator(t *testing.T, argv []string) {
 	t.Helper()
 	sep := -1

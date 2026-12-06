@@ -7,6 +7,8 @@ import (
 	"github.com/znasllc-io/memql/integrations/email"
 	"slices"
 
+	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/server"
 	"github.com/znasllc-io/memql/core/common"
@@ -435,6 +437,12 @@ func (a *App) emailIntegration() *email.Integration {
 // MaterializeRows unwraps either form.
 type EdgeEngineAdapter struct {
 	Engine *memql.MemQLEngine
+}
+
+func (a *EdgeEngineAdapter) SandboxSessionActive(ctx context.Context, siteID, userID, sessionID string, epoch int64) bool {
+	standing := verifier.SessionStanding{Source: &identity.Store{Engine: a.Engine, Logger: a.Engine.Logger}}
+	credential := verifier.SessionCredential{UserId: "v1:identity:user:" + memql.BareShortId(userID), SessionId: sessionID, RevocationEpoch: epoch}
+	return standing.Check(ctx, credential) == nil && a.Engine.SiteSandboxMember(ctx, siteID, userID)
 }
 
 func (a *EdgeEngineAdapter) Execute(ctx context.Context, query string) (any, error) {

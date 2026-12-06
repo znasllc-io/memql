@@ -115,7 +115,7 @@ func TestAppSessionRoundTrip(t *testing.T) {
 		Prompt:      "refactor the parser",
 		Workspace:   "/home/u/work",
 		Credential:  "bearer-1",
-		MCPEndpoint: "https://mcp.example.com/mcp",
+		UTCPEndpoint: "https://utcp.example.com/utcp",
 		RunId:       "plan-1",
 		StepId:      "task-1",
 		Limits:      AppSessionLimits{CredentialLifetime: 4 * time.Hour},
@@ -128,7 +128,7 @@ func TestAppSessionRoundTrip(t *testing.T) {
 	if len(starts) != 1 {
 		t.Fatalf("expected 1 AppSessionStart, got %d", len(starts))
 	}
-	if starts[0].GetCredential() != "bearer-1" || starts[0].GetMcpEndpoint() != "https://mcp.example.com/mcp" {
+	if starts[0].GetCredential() != "bearer-1" || starts[0].GetUtcpEndpoint() != "https://utcp.example.com/utcp" {
 		t.Fatalf("the back-channel was not carried on the start: %+v", starts[0])
 	}
 	if got := starts[0].GetLimits().GetCredentialLifetimeSeconds(); got != int64(4*3600) {

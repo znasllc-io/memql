@@ -177,7 +177,7 @@ describe("the sentence above the list", () => {
   it("names two, then counts the rest", () => {
     const deaf = (id: string) =>
       project({ id, mesh: { receives: true, since: "2026-09-22T11:00:00Z", links: [], heard: 0 } });
-    expect(meshSentence(tally([deaf("edge-a"), deaf("edge-b"), deaf("mcp-a")]))).toBe(
+    expect(meshSentence(tally([deaf("edge-a"), deaf("edge-b"), deaf("utcp-a")]))).toBe(
       "3 nodes are not hearing the cluster: edge-a, edge-b and 1 other.",
     );
   });
@@ -204,7 +204,7 @@ describe("the sentence above the list", () => {
       { node: "edge-b" },
       ".",
     ]);
-    expect(meshSentenceParts(tally([deaf("edge-a"), deaf("edge-b"), deaf("mcp-a")]))).toEqual([
+    expect(meshSentenceParts(tally([deaf("edge-a"), deaf("edge-b"), deaf("utcp-a")]))).toEqual([
       "3 nodes are not hearing the cluster: ",
       { node: "edge-a" },
       ", ",

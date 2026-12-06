@@ -382,9 +382,8 @@ func handleRun(args []string) {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 
 	var (
-		fleet  *Fleet
-		runner *Runner
-		// stopSessions is invoked on SIGTERM so MCP configs die with us.
+		fleet        *Fleet
+		runner       *Runner
 		stopSessions func(string)
 	)
 

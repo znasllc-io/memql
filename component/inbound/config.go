@@ -147,6 +147,10 @@ type SourceConfig struct {
 	// secret are still two senders, and an empty issuer would match any token
 	// that left the claim out.
 	JWTIssuer string
+	// DiscardBody is a code-registered source's narrow filter for deliveries that
+	// must leave no graph row. It runs after signature verification and before
+	// delivery identity or staging. Environment configuration cannot install one.
+	DiscardBody func(body []byte) bool
 
 	// verifiedBy is the tier that resolved this policy, stamped on the staged
 	// row (memql#5795). Unexported on purpose: resolveSource sets it from

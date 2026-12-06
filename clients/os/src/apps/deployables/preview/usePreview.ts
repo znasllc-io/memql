@@ -153,13 +153,7 @@ export interface PreviewWrites {
   /** What the last accepted write did, in this surface's voice. */
   note: string;
   clearNote: () => void;
-  /**
-   * The link the last `open` returned, held in memory only.
-   *
-   * IT IS READABLE ONCE. The engine stores only the token's digest, so nothing
-   * -- not this app, not a row read, not a backup -- can produce it again. The
-   * panel offers it and then drops it on the next act.
-   */
+  /** The sandbox address and observation from the last open action. */
   opened: OpenedPreview | null;
   clearOpened: () => void;
   openPreview: (siteId: string) => Promise<OpenedPreview | null>;
@@ -209,9 +203,6 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
 
   const openPreview = useCallback(
     async (siteId: string): Promise<OpenedPreview | null> => {
-      // THE PREVIOUS LINK GOES FIRST. Two links on one screen is two
-      // credentials a person has to tell apart, and the older one is the one
-      // they would copy by accident.
       setOpened(null);
       const value = await run(
         "open",
@@ -220,7 +211,7 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
           const first = result.rows()[0];
           return first === undefined ? null : openedPreviewFromRow(first);
         },
-        "The preview is open. The link works once you follow it, and only for you.",
+        "The sandbox address is ready.",
       );
       if (value !== null && value !== undefined) setOpened(value);
       return value ?? null;
@@ -234,7 +225,7 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
       const done = await run(
         "end",
         () => connection!.query.revokeSitePreviewGrant({ grantId, revokedAt: at }),
-        "That preview is ended. Its link no longer works for anybody.",
+        "The preview session has ended.",
       );
       if (done !== null) setOpened(null);
       return done !== null;
@@ -267,7 +258,7 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
       (await run(
         "candidate",
         () => connection!.query.clearSiteCandidate({ siteId }),
-        "The candidate is withdrawn, and every preview of it has ended.",
+        "The candidate was withdrawn. The sandbox now uses the published build.",
       )) !== null,
     [connection, run],
   );
@@ -288,8 +279,8 @@ export function usePreviewWrites(onWritten: () => void): PreviewWrites {
         "bind",
         () => connection!.query.updateSitePreviewBinding({ siteId, storeId: storeId.trim() }),
         storeId.trim() === ""
-          ? "No development store is attached. There is nothing to exercise a candidate against."
-          : "Candidates are exercised against that development store.",
+          ? "The sandbox store was disconnected."
+          : "The sandbox now uses that store.",
       )) !== null,
     [connection, run],
   );

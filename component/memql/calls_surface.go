@@ -51,6 +51,7 @@ const (
 	CallsDelegationPath              = CallsSurfacePathPrefix + "delegation"
 	CallsDelegationBodyBytes   int64 = 64 << 10 // bounded recipient allowlist and version/resource pins
 	CallsAgentPath                   = CallsSurfacePathPrefix + "agent"
+	CallsAgentPolicyPath             = CallsSurfacePathPrefix + "agent-policy.json"
 	CallsUTCPPath                    = CallsSurfacePathPrefix + "utcp.json"
 	CallsStripeWebhookPath           = CallsSurfacePathPrefix + "stripe-webhook"
 	CallsDiditWebhookPath            = CallsSurfacePathPrefix + "didit-webhook"

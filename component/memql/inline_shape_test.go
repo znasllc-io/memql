@@ -2,7 +2,7 @@ package memql
 
 // Phase 5 (#1535) parser relaxation tests: the inline-definition (`name := expr`)
 // and trailing `@timestamp`/`@latest` shapes are pre-rejected by default, and the
-// pre-rejection is lifted under allowInline (the MCP Tier-3 path). Pure -- no DB.
+// pre-rejection is lifted under allowInline (the UTCP Tier-3 path). Pure -- no DB.
 //
 // #1558 grammar tests: under allowInline the two shapes now PARSE (rather than
 // surface `unexpected token after expression`) and produce the right plan -- the

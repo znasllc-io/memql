@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
@@ -45,6 +46,15 @@ func claimComputerPermission(ctx context.Context, authority permission.Authority
 	}
 	if w.CapabilityDescriptor == nil || !w.CapabilityDescriptor.ActionContracts.Supports(permission.Contract, permission.Version) {
 		return nil, fmt.Errorf("update MemQL Cockpit on this machine to use this saved permission")
+	}
+	if checker, ok := authority.(goalMachineChecker); ok && !w.CapabilityDescriptor.ActionContracts.Supports(permission.GoalContract, permission.GoalVersion) {
+		planID, err := checker.GoalMachinePlanID(ctx, req.OwnerUserId, req.RunId)
+		if err != nil {
+			return nil, err
+		}
+		if planID != "" && permission.SupplementalKind(permissionRequest(req)) == "" {
+			return nil, fmt.Errorf("update MemQL Cockpit on this machine before dispatching a signed goal operation")
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -113,7 +123,7 @@ func (d *Dispatcher) prepareComputerPermission(ctx context.Context, owner, agent
 	// A matching receipt avoids parking the run again. Dispatch still rechecks
 	// the receipt, routing requirements and machine before consuming anything.
 	existing, err := d.permissions.Find(ctx, permission.Request{OwnerID: owner, AgentID: agent, RunID: run, Tool: tool, Action: action, Args: args, MachineID: labels["machineId"]})
-	if err != nil {
+	if err != nil && !errors.Is(err, permission.ErrGoalSupplementalRequired) {
 		return scope, nil, err
 	}
 	plan, err := d.router.Plan(ctx, owner, workerservice.CapabilityHeadless, labels, nil)
@@ -134,7 +144,7 @@ func (d *Dispatcher) prepareComputerPermission(ctx context.Context, owner, agent
 		if candidate.MachineId == "" {
 			continue
 		}
-		if existing != nil && sameSubject(existing.Scope.RegistrationID, candidate.RegistrationId) && existing.Scope.MachineID == candidate.MachineId {
+		if existing != nil && permission.SameRegistrationID(existing.Scope.RegistrationID, candidate.RegistrationId) && existing.Scope.MachineID == candidate.MachineId {
 			return existing.Scope, existing, nil
 		}
 	}

@@ -13,7 +13,7 @@
 # same Service and the edge cannot tell them apart.
 #
 # WILDCARD VERSUS EXACT -- DECLARED, NOT SPEC-GUARANTEED. `*.memql.localhost`
-# also matches api., identity. and mcp., so whether the four named hosts keep
+# also matches api., identity. and utcp., so whether the four named hosts keep
 # their own backends is not a given. The Ingress spec says what a wildcard host
 # MATCHES and says nothing about which rule wins when an exact rule and a
 # wildcard rule both match -- there is no spec guarantee to lean on, and
@@ -25,7 +25,7 @@
 # on this Ingress, as the wildcard naming itself LOWEST.
 #
 # IT USED TO BE DECLARED THE OTHER WAY ROUND, and that broke the API
-# (memql#3810). api-front-door.yaml, front-door.yaml and mcp-front-door.yaml
+# (memql#3810). api-front-door.yaml, front-door.yaml and utcp-front-door.yaml
 # each carried `router.priority: "100"` to sit above the wildcard's computed
 # default. The intent was right and the annotation was RIGHT TO EXIST -- without
 # some declaration the wildcard genuinely does swallow the exact hosts, which
@@ -46,7 +46,7 @@
 # with a protocol error that names nothing -- reached from the other side.
 # #3703 was a path with no rule; this was a path whose rule lost.
 #
-# Only api. broke, and the asymmetry is the tell: identity. and mcp. declare a
+# Only api. broke, and the asymmetry is the tell: identity. and utcp. declare a
 # single path each, so a uniform value costs them nothing. It is also why
 # verify-frontdoor.sh's `precedence` passed for identity. and went INCONCLUSIVE
 # for api. rather than failing.
@@ -62,7 +62,7 @@
 #
 # This is checked by the `precedence` check in
 # scripts/install/verify-frontdoor.sh, for api. and identity. only -- never
-# mcp., whose Ingress routes :8090 while the check reads :8085's /healthz, so
+# utcp., whose Ingress routes :8090 while the check reads :8085's /healthz, so
 # it can never report more than inconclusive for that host. A probe compares
 # responses at the paths it dials, so a passing check is evidence for the
 # design rather than proof of it at every path; the DECLARED priority above is
@@ -87,7 +87,7 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     # The wildcard declares itself LOWEST (memql#3810). 1 loses to every
-    # rule-length default, so api. / identity. / mcp. outrank it while keeping
+    # rule-length default, so api. / identity. / utcp. outrank it while keeping
     # their own paths ordered by specificity. See the mechanism above before
     # changing this, and do not move the ranking back onto the exact hosts.
     traefik.ingress.kubernetes.io/router.priority: "1"

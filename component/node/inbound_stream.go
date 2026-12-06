@@ -16,7 +16,7 @@ import (
 // Until this existed the server side of NodeService.Stream only ever answered:
 // a heartbeat, a welcome, a forward reply, an ack. Events went only where a
 // node held an OUTBOUND connection, so a node nobody dials -- the edge, a
-// product bff, mcp in the cloud -- heard no broadcast for its whole life. The
+// product bff, utcp in the cloud -- heard no broadcast for its whole life. The
 // ParentConnector had a handler for a server-pushed EventForward all along; it
 // was dead code, because nothing on this side ever sent one.
 //

@@ -176,6 +176,8 @@ quiet cue. Cues represent server execution; they never simulate a cursor or
 issue a second write from the browser. An app without an exact control binding
 still opens and displays its normal live data.
 
+The Meli product guide describes how recorded work appears in its Hive. [Using the Meli Hive](https://github.com/znasllc-io/memql-meli/blob/main/docs/hive.md)
+
 ## Messages while work runs
 
 While a conversation has active work, Ask looks at each new message before it

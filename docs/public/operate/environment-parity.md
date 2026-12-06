@@ -32,7 +32,7 @@ standard and it is the thing this document exists to prevent.
 These are the same everywhere. Changing them for one install is a bug.
 
 - **Node topology** — the product-agnostic engine mesh (identity / bff / agent /
-  planner / workbench / mcp / edge) + Postgres. Engine-only clusters opt into
+  planner / workbench / utcp / edge) + Postgres. Engine-only clusters opt into
   the `bff` via `deploy/k8s/components/engine-bff`; products add their own
   `bff-<product>` + DSL bundle. Same node graph everywhere.
 - **The deployment process** — GitOps: one `deploy/k8s/base` composed by one

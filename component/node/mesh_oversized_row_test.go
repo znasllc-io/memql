@@ -195,7 +195,7 @@ func TestAThinnedCopyStaysThinnedAcrossARelay(t *testing.T) {
 	thin := onlyCopy(t, toRelay)
 
 	relay := newBridgeFor(t, "relay", NodeTypeBFF)
-	onward := attachAcceptedPeer(t, relay.peerManager, "far", NodeTypeMCP)
+	onward := attachAcceptedPeer(t, relay.peerManager, "far", NodeTypeUTCP)
 	heard := make(chan events.Event, 1)
 	unsubscribe := relay.localBus.Subscribe(stepUpdatedTopic, func(e events.Event) { heard <- e })
 	t.Cleanup(unsubscribe)

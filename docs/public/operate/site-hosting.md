@@ -320,7 +320,7 @@ Three things worth knowing before you run it:
   cluster-owned -- an empty `ownerUserId`, which is what the seeded OS site
   carries. See `component/memql/platform_site_hostname_policy.go`.
 - **A user's hostname must be `<slug>.<domain>`** -- slug `[a-z0-9-]{3,40}`,
-  cluster-unique, and not one of `api`, `identity`, `mcp`, `os`, `vscode`,
+  cluster-unique, and not one of `api`, `identity`, `utcp`, `os`, `vscode`,
   `www`, `admin`, `mail`, `portal`, `voice`, `turn` or the apex, under the <!-- retired-vocabulary-ok: `portal` is a reserved site label in squatReservedSiteLabels -->
   domain the cluster serves (derived
   through `component/frontdoor`, so it cannot disagree with the front door's
@@ -361,7 +361,7 @@ Install-time prerequisites (an Azure DNS zone for the domain, the identity's
 [azure-entry-install.md](azure-entry-install.md).
 
 **Without one, the pre-#4347 rule still stands** (memql#4224). The generated
-front-door certificate names exact hosts only -- `api.`, `identity.`, `mcp.`,
+front-door certificate names exact hosts only -- `api.`, `identity.`, `utcp.`,
 `os.` and the apex -- because HTTP-01 cannot issue a wildcard and a single
 wildcard SAN fails the whole ACME order. A site routed by the wildcard then
 terminates TLS with the ingress controller's self-signed default until it has
@@ -382,7 +382,7 @@ be added to the managed block `scripts/install/hosts-entries.sh` owns
 
 > **WARNING: `--action=add` REPLACES the managed block; it does not merge
 > into it.** Passing only your new hostname drops `api.`, `identity.`,
-> `mcp.`, `os.`, `vscode.` and the apex from `/etc/hosts` along with it --
+> `utcp.`, `os.`, `vscode.` and the apex from `/etc/hosts` along with it --
 > `render()`'s `upsert` mode discards every line of the existing managed
 > block before writing the new one
 > (`scripts/install/hosts-entries.sh`). Pass the **complete** set you want
@@ -390,7 +390,7 @@ be added to the managed block `scripts/install/hosts-entries.sh` owns
 
 ```bash
 sudo scripts/install/hosts-entries.sh --action=add \
-  --hostnames=api.memql.localhost,identity.memql.localhost,mcp.memql.localhost,os.memql.localhost,vscode.memql.localhost,memql.localhost,shop.memql.localhost \
+  --hostnames=api.memql.localhost,identity.memql.localhost,utcp.memql.localhost,os.memql.localhost,vscode.memql.localhost,memql.localhost,shop.memql.localhost \
   --confirm=add-memql-hosts
 ```
 

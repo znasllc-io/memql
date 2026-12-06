@@ -535,9 +535,9 @@ func tryParseFunctionSliceInNamespace(expectedName, expectedKind, content, origi
 		// concept and a seed, where it is id-bearing.
 		Enabled:  funcDef.Enabled,
 		CacheTTL: funcDef.CacheTTL,
-		// @mcp promotion (epic memql#1529 Phase 4 #1534) is a flag attribute the
+		// @utcp promotion (epic memql#1529 Phase 4 #1534) is a flag attribute the
 		// langparser surfaces on Attributes rather than a typed FunctionDef field.
-		MCPPromoted: hasFlagAttribute(funcDef.Attributes, "mcp"),
+		UTCPPromoted: hasFlagAttribute(funcDef.Attributes, "utcp"),
 		// @serverOnly (memql#2800) -- same flag-attribute shape. Bars the
 		// construct from client-originated calls while leaving server-side Go
 		// free to call it; see auth.CallOrigin for why that distinction needed
@@ -1200,7 +1200,7 @@ func functionBodyStartsWithReturn(content string) bool {
 // validator hoist in tryParseNewFunctionSyntax.
 // hasFlagAttribute reports whether a flag-style `@name` attribute is present on
 // a parsed construct. Used for annotations the langparser surfaces only on the
-// raw Attributes slice (no typed FunctionDef field) -- e.g. @mcp (Phase 4 #1534).
+// raw Attributes slice (no typed FunctionDef field) -- e.g. @utcp (Phase 4 #1534).
 func hasFlagAttribute(attrs []*languageParser.Attribute, name string) bool {
 	for _, a := range attrs {
 		if a != nil && a.Name == name {

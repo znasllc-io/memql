@@ -237,6 +237,14 @@ func (s *spineScope) classify(ctx context.Context, args map[string]any) (any, er
 		return nil, fmt.Errorf("work compile: intent classification omitted the delivery contract; retry the request")
 	}
 
+	for _, proposal := range sectionable.PlannedOperations {
+		if len(out.PlannedOperations) >= 32 {
+			break
+		}
+		if proposal.Valid() {
+			out.PlannedOperations = append(out.PlannedOperations, proposal)
+		}
+	}
 	out.Workload, out.WorkTitle = sectionable.Workload, strings.TrimSpace(sectionable.WorkTitle)
 	// A search hint only selects authorized contracts; it is never executable
 	// code or authority. Keep the same byte bound as capability discovery.

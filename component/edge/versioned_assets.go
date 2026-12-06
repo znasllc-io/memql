@@ -19,6 +19,7 @@ const versionedAssetPath = "/_memql/assets/"
 var publishedBundleRef = regexp.MustCompile(`^blob://sites/[^/]+/v[0-9a-f]{12}/$`)
 
 type filePolicy struct {
+	sandbox         bool
 	assetPrefix     string
 	immutable       bool
 	suppressRefresh bool

@@ -83,7 +83,7 @@ func TestSelectMapsEveryFileOntoAPackage(t *testing.T) {
 			name:      "an embedded DSL file reaches everything importing dsl, plus the gate packages",
 			changed:   []string{"dsl/agents/concepts.memql"},
 			wantSeeds: ips(".", "dsl", "scripts/ci"),
-			wantAll: ips(".", "app", "cmd/memqllint", "component/mcp", "component/memql", "component/memql/offline",
+			wantAll: ips(".", "app", "cmd/memqllint", "component/utcp", "component/memql", "component/memql/offline",
 				"component/packages", "dsl", "scripts/ci", "test/conformance"),
 		},
 		{

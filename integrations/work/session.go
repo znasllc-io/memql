@@ -18,7 +18,7 @@ package work
 // THE TWO WRITERS AND THE ONE RUN
 // ============================================================================
 // A session's steps are written from two places. The replica holding the
-// session decodes the cockpit's action events; the MCP node writes an `mcp`
+// session decodes the cockpit's action events; the UTCP node writes an `utcp`
 // step when the app calls back into MemQL, which is a DIFFERENT REPLICA with
 // no access to the first one's memory. Both write into ONE run -- the subrun
 // the delegating step's childRunId points at -- because a reader following
@@ -26,7 +26,7 @@ package work
 //
 // SEQ IS ALLOCATED BY THE CALLER, not here, and that is deliberate. The two
 // writers know different things: the replica holding the session is the only
-// writer of ACTIONS and can count them in memory, while the MCP node has to
+// writer of ACTIONS and can count them in memory, while the UTCP node has to
 // read the count off the session row, which is the only state both can see.
 // Putting the allocation here would force the cheap side to pay the expensive
 // side's read.
@@ -70,7 +70,7 @@ const maxRecordingStatement = 160
 
 // SessionWriter records an app session's actions.
 //
-// It satisfies workerservice.SessionRecorder. The MCP node's recorder uses the
+// It satisfies workerservice.SessionRecorder. The UTCP node's recorder uses the
 // same type through the same methods, which is what keeps one account of what
 // an app did rather than two that can disagree.
 type SessionWriter struct {
@@ -629,6 +629,12 @@ func actionData(r workerservice.RecordedAction) map[string]any {
 		"sessionId":   r.SessionId,
 		"seq":         int(a.Seq),
 		"isError":     a.IsError,
+	}
+	if a.AppTool != "" {
+		data["appTool"] = a.AppTool
+	}
+	if a.UTCP != nil && a.Tool == workerservice.StepTypeUTCP {
+		data["utcp"] = map[string]any{"server": a.UTCP.Server, "tool": a.UTCP.Tool}
 	}
 	if cwd := strings.TrimSpace(a.Cwd); cwd != "" {
 		data["cwd"] = cwd

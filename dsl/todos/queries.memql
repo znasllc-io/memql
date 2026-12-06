@@ -26,7 +26,7 @@ query todo todos {
 /// load-bearing guard, so a caller can never read another user's to-do even with its id. Used by
 /// the complete / update tools to confirm the row exists before re-inserting a new version.
 @unbounded("todo by id (guarded), gated to the owner -- bounded to a single row")
-@mcp
+@utcp
 @actor
 query todo todoById {
   args {

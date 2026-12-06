@@ -738,7 +738,7 @@ mutation authCode createAuthCode {
 // self-registers via POST /register (RFC 7591 dynamic client
 // registration). claude.ai / Claude Desktop's 'add custom connector'
 // flow cannot pre-configure a client_id, so the identity service mints
-// one (prefix mcp_) and stores the registration metadata here. The row
+// one (prefix utcp_) and stores the registration metadata here. The row
 // is then resolved at /authorize + /oauth/token exactly like a static
 // MEMQL_IDENTITY_REGISTERED_CLIENTS entry.
 //

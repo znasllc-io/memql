@@ -30,6 +30,7 @@ func storeSettingsSite() *Site {
 	site := previewSiteRow(siteStatusLiveValue)
 	site.Kind = storefrontKind
 	site.Settings = map[string]string{"apiBase": "https://api.example.com", "region": "eu"}
+	site.SandboxSettings = map[string]string{"apiBase": "https://sandbox-api.example.com", "region": "au"}
 	site.StoreSettings = map[string]map[string]string{
 		"acme":     {"customerAccountClientId": "live-client", "wholesaleAdapter": "shopifyB2B"},
 		"acme-dev": {"customerAccountClientId": "dev-client", "wholesaleAdapter": "customerTag", "region": "us"},
@@ -83,7 +84,7 @@ func TestAStoreSettingTravelsWithTheStoreTheEdgeChooses(t *testing.T) {
 	for key, want := range map[string]string{
 		"customerAccountClientId": "dev-client",
 		"wholesaleAdapter":        "customerTag",
-		"apiBase":                 "https://api.example.com",
+		"apiBase":                 "https://sandbox-api.example.com",
 		// A store's value overrides the site's for that store, and only there.
 		"region": "us",
 	} {
@@ -114,7 +115,7 @@ func TestAnUnboundDestinationGetsOnlyTheSitesOwnSettings(t *testing.T) {
 	if got["customerAccountClientId"] != "" || got["wholesaleAdapter"] != "" {
 		t.Fatalf("an unbound destination inherited a store's values: %v", got)
 	}
-	if got["apiBase"] != "https://api.example.com" || got["region"] != "eu" {
+	if got["apiBase"] != "https://sandbox-api.example.com" || got["region"] != "au" {
 		t.Fatalf("an unbound destination lost the site's own settings: %v", got)
 	}
 }

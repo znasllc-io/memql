@@ -56,7 +56,7 @@ func (s *Service) accountClaimBegin(ctx context.Context, site callrules.SiteRef,
 		return out, err
 	}
 	if k.UserHandle == "" {
-		if err := s.commerceRegistrationAllowed(ctx); err != nil {
+		if err := s.commerceRegistrationAllowed(ctx, site.SiteID); err != nil {
 			return out, err
 		}
 	}
@@ -115,7 +115,7 @@ func (s *Service) accountClaimFinish(ctx context.Context, site callrules.SiteRef
 		return out, accountRefusal("invalid_passkey")
 	}
 	if k.UserHandle == "" {
-		if err := s.commerceRegistrationAllowed(fresh); err != nil {
+		if err := s.commerceRegistrationAllowed(fresh, site.SiteID); err != nil {
 			return out, err
 		}
 	}

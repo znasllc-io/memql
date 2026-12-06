@@ -74,7 +74,7 @@ func (s *Service) publicBookingPayer(ctx context.Context, site callrules.SiteRef
 	if k == nil || k.Kind != "guest" || k.SiteID != site.SiteID || !keyActive(k.Status) || k.UserHandle == "" {
 		return p, accountRefusal("key_unavailable")
 	}
-	if c := s.commerceConfig(); c.enabled() {
+	if c := s.commerceConfig(site.SiteID); c.enabled() {
 		if err := c.admission(s.now()); err != nil {
 			return p, err
 		}
@@ -139,7 +139,7 @@ func (s *Service) publicScheduledWrite(ctx context.Context, site callrules.SiteR
 		return nil, err
 	}
 	if config.Insights {
-		if err = s.commerceConfig().admission(s.now()); err != nil {
+		if err = s.commerceConfig(site.SiteID).admission(s.now()); err != nil {
 			return nil, err
 		}
 	}

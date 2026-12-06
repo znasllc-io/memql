@@ -110,7 +110,7 @@ func (a *App) wireProcedureReplaySeams(integ *procedure.Integration) {
 //     locally on the agent's disk: the workbench's own single-node mode, the
 //     one topology that runs it that way on purpose.
 //   - anywhere else it would run the step on THAT node's own disk -- the
-//     planner, the mcp, the edge, the identity node or a bff, un-flagged or
+//     planner, the utcp, the edge, the identity node or a bff, un-flagged or
 //     flagged with the fallback -- inside a pod that holds that node's
 //     credentials, which is not a sandbox.
 //

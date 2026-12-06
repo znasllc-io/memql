@@ -42,7 +42,7 @@ func testComputerPermissionDBAgentIDForms(t *testing.T, first, second actsDB) {
 	for _, storedAgent := range []string{"agent", "v1:agents:agent:agent"} {
 		t.Run(storedAgent, func(t *testing.T) {
 			a, b := freshActsDBPair(t, first, second)
-			run := a.openRun(t, nil)
+			run := a.openResponsibilityRun(t, nil)
 			row, req := computerPermissionFixture()
 			req.OwnerID, req.RunID = a.owner, run
 			subject := rowMap(row, "subject")
@@ -75,7 +75,7 @@ func testComputerPermissionDBAgentIDForms(t *testing.T, first, second actsDB) {
 }
 
 func testComputerPermissionDBTwoReplicasConsumeOnceAndRevokeAlways(t *testing.T, a, peer actsDB) {
-	runID := a.openRun(t, nil)
+	runID := a.openResponsibilityRun(t, nil)
 	b := peer.i
 	person := actorCtx(a.owner)
 	row, req := computerPermissionFixture()
@@ -157,7 +157,7 @@ func testComputerPermissionDBTwoReplicasConsumeOnceAndRevokeAlways(t *testing.T,
 }
 
 func testComputerPermissionDBSelectedMachinesKeepSeparateReceipts(t *testing.T, a, peer actsDB) {
-	runID := a.openRun(t, nil)
+	runID := a.openResponsibilityRun(t, nil)
 	b := peer.i
 	person := actorCtx(a.owner)
 	_, req := computerPermissionFixture()
@@ -209,7 +209,7 @@ func testComputerPermissionDBCancelledCallerRetainsClaimAndDecisionGate(t *testi
 	for _, mutation := range []string{"useWorkComputerPermission", "decideWorkApproval"} {
 		t.Run(mutation, func(t *testing.T) {
 			a, peer := freshActsDBPair(t, first, second)
-			run := a.openRun(t, nil)
+			run := a.openResponsibilityRun(t, nil)
 			row, req := computerPermissionFixture()
 			req.OwnerID = a.owner
 			req.RunID = run
@@ -265,7 +265,7 @@ func testComputerPermissionDBCancelledCallerRetainsClaimAndDecisionGate(t *testi
 // A typed permission approves one tool request. It is not the generic failed
 // step Retry action, whose rerun explicitly permits repeating side effects.
 func testComputerPermissionDBApprovalContinuesWithoutBlanketRerun(t *testing.T, a, peer actsDB) {
-	runID := a.openRun(t, map[string]any{"head": map[string]any{"done": map[string]any{"runId": "", "version": 1}}})
+	runID := a.openResponsibilityRun(t, map[string]any{"head": map[string]any{"done": map[string]any{"runId": "", "version": 1}}})
 	a.writeVersion(t, runID, runID, "done", 0, 1, nil, "saved", nil)
 	a.writeVersion(t, runID, runID, "section", 1, 1, nil, "", map[string]any{"status": "waiting"})
 	row, _ := computerPermissionFixture()
@@ -294,7 +294,7 @@ func testComputerPermissionDBDefaultTimeoutKeepsOneDurableClaim(t *testing.T, fi
 	for _, explicitApproval := range []bool{false, true} {
 		t.Run(fmt.Sprintf("explicit-approval-%v", explicitApproval), func(t *testing.T) {
 			a, peer := freshActsDBPair(t, first, second)
-			runID := a.openRun(t, nil)
+			runID := a.openResponsibilityRun(t, nil)
 			b := peer.i
 			person := actorCtx(a.owner)
 			approved := map[string]any{"cmd": "pwd", "cwd": "/fixture/repository"}
@@ -331,7 +331,7 @@ func testComputerPermissionDBDefaultTimeoutKeepsOneDurableClaim(t *testing.T, fi
 				case "agent":
 					other.AgentID = "other"
 				case "run":
-					other.RunID = a.openRun(t, nil)
+					other.RunID = a.openResponsibilityRun(t, nil)
 				case "machine":
 					machine = "other"
 				}

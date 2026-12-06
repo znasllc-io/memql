@@ -54,6 +54,23 @@ import (
 // inside one (a builtin's own reads) share that call's memo. A route whose
 // actor is judged as primary staff also reads which client accounts they are
 // in, once per engine call.
+//
+// # Who adopts it
+//
+// The Library's byte routes (ArtifactHandler.ServeHTTP, which the chunked upload
+// sessions share) and the account export download (AccountExportHandler.
+// ServeHTTP). The export route shipped WITHOUT it: its first gate,
+// auth.RequirePersonSession, found nobody on every real request and the route
+// answered its one 404 to everybody, an owner who holds the part included, until
+// TestAccountExportServesAPersonBehindVerifiedClaims. A route that reads the
+// actor on an HTTP request (auth.AccessFromContext, auth.RequirePersonSession,
+// auth.SubjectFromContext, auth.CapableFor) and does not call this at its entry
+// sees nobody, whatever the token says, and nothing fails to compile or to
+// start. Its tests must therefore carry what the middleware leaves
+// (verifier.AttachToContext), as http_access_verified_claims_test.go and
+// account_export_verified_claims_test.go do, and never an AccessContext stamped
+// by hand, which no request carries. No gate enforces this: a new person route is
+// checked by review and by that kind of test.
 
 // requestWithResolvedAccess returns the request carrying an AccessContext
 // resolved from the verified claims the HTTP auth middleware attached.

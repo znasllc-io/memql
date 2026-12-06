@@ -21,7 +21,7 @@ func TestNodeSelfStatusWriterIsWiredIntoProductionLifecycle(t *testing.T) {
 func TestNodeSelfStatusWriterWiringIncludesAllSevenRoles(t *testing.T) {
 	engine, err := memql.New(nil)
 	require.NoError(t, err)
-	for _, role := range []node.NodeType{node.NodeTypeBFF, node.NodeTypeAgent, node.NodeTypePlanner, node.NodeTypeIdentity, node.NodeTypeWorkbench, node.NodeTypeEdge, node.NodeTypeMCP} {
+	for _, role := range []node.NodeType{node.NodeTypeBFF, node.NodeTypeAgent, node.NodeTypePlanner, node.NodeTypeIdentity, node.NodeTypeWorkbench, node.NodeTypeEdge, node.NodeTypeUTCP} {
 		t.Run(string(role), func(t *testing.T) {
 			identity := &node.Identity{ID: "pod", Type: role, Address: "self:50051"}
 			app := &App{engine: engine}

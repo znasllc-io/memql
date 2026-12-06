@@ -108,6 +108,7 @@ var external = map[string]bool{
 	"DISPLAY":         true,
 	"DOCKER_CONTEXT":  true,
 	"DOCKER_HOST":     true,
+	"KIMI_CODE_HOME":  true,
 	"OLLAMA_HOST":     true,
 	"OLLAMA_MODELS":   true,
 	"TERMINAL":        true,

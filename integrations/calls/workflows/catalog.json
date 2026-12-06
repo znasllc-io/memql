@@ -10585,6 +10585,346 @@
     ]
   },
   {
+    "id": "camera-patrol",
+    "version": 2,
+    "revision": 1,
+    "status": "published",
+    "title": "Camera patrol",
+    "category": "Security and monitoring",
+    "signals": [
+      "flag",
+      "away"
+    ],
+    "description": "Walk through three cameras one after another for two rounds, log each round, and hand over anything flagged.",
+    "instructions": "Use the owner's private room when one is configured. The approved watcher opens one callkey_view for the patrol, reads callkey_frame and uses the returned resourceId for the camera log. A host or approved hosting agent switches and renews the exact approved sources with the resource operation; renew preserves the publisher and stream key for at most 15 minutes and never beyond the call. callkey_notify sends the final plain-text round log only to the owner's confirmed address. Everybody can see the viewing, camera, recipient and pace. Callkey keeps no pictures or report text. A sampled still is not detection or guaranteed safety; contact local emergency services directly when needed.",
+    "requiresInsights": true,
+    "roles": [
+      {
+        "id": "watcher",
+        "label": "Watcher",
+        "required": true
+      }
+    ],
+    "nodes": [
+      {
+        "id": "brief",
+        "type": "instruction",
+        "label": "Set the patrol",
+        "instructions": "Agree the camera order and what counts as unusual. Open callkey_view with the approved pace and that watch-for note; every returned still names its approved camera.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "position": {
+          "x": 40,
+          "y": 100
+        }
+      },
+      {
+        "id": "rounds",
+        "type": "repeat",
+        "label": "Two patrol rounds",
+        "instructions": "",
+        "visibility": "all",
+        "repeat": {
+          "count": 2,
+          "untilNodeId": "log"
+        },
+        "position": {
+          "x": 340,
+          "y": 100
+        }
+      },
+      {
+        "id": "first",
+        "type": "readiness",
+        "label": "First camera",
+        "instructions": "Read callkey_frame at the approved pace, check resourceId, and look across the whole still and each way in. Move only when the exact approved live source changes.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "requirements": {
+          "resourceIds": [
+            "first"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 120,
+          "help": "Switch to this exact approved camera and renew its publishing lease when needed. If it will not come up, use the alternative and carry on.",
+          "fallbackNodeId": "first-missed"
+        },
+        "position": {
+          "x": 640,
+          "y": 100
+        }
+      },
+      {
+        "id": "first-missed",
+        "type": "instruction",
+        "label": "First camera unavailable",
+        "instructions": "Note that the first camera could not be checked in this round.",
+        "visibility": "host",
+        "position": {
+          "x": 940,
+          "y": 220
+        }
+      },
+      {
+        "id": "second",
+        "type": "readiness",
+        "label": "Second camera",
+        "instructions": "Read callkey_frame at the approved pace, check resourceId, and look across the whole still and each way in. Move only when the exact approved live source changes.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "requirements": {
+          "resourceIds": [
+            "second"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 120,
+          "help": "Switch to this exact approved camera and renew its publishing lease when needed. If it will not come up, use the alternative and carry on.",
+          "fallbackNodeId": "second-missed"
+        },
+        "position": {
+          "x": 1240,
+          "y": 100
+        }
+      },
+      {
+        "id": "second-missed",
+        "type": "instruction",
+        "label": "Second camera unavailable",
+        "instructions": "Note that the second camera could not be checked in this round.",
+        "visibility": "host",
+        "position": {
+          "x": 1540,
+          "y": 220
+        }
+      },
+      {
+        "id": "third",
+        "type": "readiness",
+        "label": "Third camera",
+        "instructions": "Read callkey_frame at the approved pace, check resourceId, and look across the whole still and each way in. Move only when the exact approved live source changes.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "requirements": {
+          "resourceIds": [
+            "third"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 120,
+          "help": "Switch to this exact approved camera and renew its publishing lease when needed. If it will not come up, use the alternative and carry on.",
+          "fallbackNodeId": "third-missed"
+        },
+        "position": {
+          "x": 1840,
+          "y": 100
+        }
+      },
+      {
+        "id": "third-missed",
+        "type": "instruction",
+        "label": "Third camera unavailable",
+        "instructions": "Note that the third camera could not be checked in this round.",
+        "visibility": "host",
+        "position": {
+          "x": 2140,
+          "y": 220
+        }
+      },
+      {
+        "id": "log",
+        "type": "acknowledgment",
+        "label": "Log the round",
+        "instructions": "The watcher acknowledges once the round is written down: the time, each camera, and anything unusual.",
+        "visibility": "all",
+        "roleId": "watcher",
+        "durationSeconds": 30,
+        "position": {
+          "x": 2440,
+          "y": 100
+        }
+      },
+      {
+        "id": "flagged",
+        "type": "condition",
+        "label": "Was anything flagged?",
+        "instructions": "Choose how the patrol ends.",
+        "visibility": "all",
+        "position": {
+          "x": 2740,
+          "y": 100
+        }
+      },
+      {
+        "id": "handover",
+        "type": "handoff",
+        "label": "Hand over what was flagged",
+        "instructions": "The watcher sends the round log with callkey_notify when approved, then tells the owner what each still showed and when. The owner decides what happens next.",
+        "visibility": "all",
+        "roleId": "watcher",
+        "durationSeconds": 180,
+        "position": {
+          "x": 3040,
+          "y": 40
+        }
+      },
+      {
+        "id": "clear",
+        "type": "instruction",
+        "label": "All clear",
+        "instructions": "Both rounds are logged and nothing was flagged.",
+        "visibility": "all",
+        "position": {
+          "x": 3040,
+          "y": 160
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Close the patrol",
+        "instructions": "Guidance ends; the call remains open.",
+        "visibility": "all",
+        "position": {
+          "x": 3340,
+          "y": 100
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "brief--rounds",
+        "source": "brief",
+        "target": "rounds"
+      },
+      {
+        "id": "rounds--first",
+        "source": "rounds",
+        "target": "first"
+      },
+      {
+        "id": "first--second",
+        "source": "first",
+        "target": "second"
+      },
+      {
+        "id": "first--first-missed",
+        "source": "first",
+        "target": "first-missed",
+        "label": "Unavailable"
+      },
+      {
+        "id": "first-missed--second",
+        "source": "first-missed",
+        "target": "second"
+      },
+      {
+        "id": "second--third",
+        "source": "second",
+        "target": "third"
+      },
+      {
+        "id": "second--second-missed",
+        "source": "second",
+        "target": "second-missed",
+        "label": "Unavailable"
+      },
+      {
+        "id": "second-missed--third",
+        "source": "second-missed",
+        "target": "third"
+      },
+      {
+        "id": "third--log",
+        "source": "third",
+        "target": "log"
+      },
+      {
+        "id": "third--third-missed",
+        "source": "third",
+        "target": "third-missed",
+        "label": "Unavailable"
+      },
+      {
+        "id": "third-missed--log",
+        "source": "third-missed",
+        "target": "log"
+      },
+      {
+        "id": "log--flagged",
+        "source": "log",
+        "target": "flagged"
+      },
+      {
+        "id": "flagged--handover",
+        "source": "flagged",
+        "target": "handover",
+        "label": "Yes, hand over"
+      },
+      {
+        "id": "flagged--clear",
+        "source": "flagged",
+        "target": "clear",
+        "label": "No, all clear"
+      },
+      {
+        "id": "handover--finish",
+        "source": "handover",
+        "target": "finish"
+      },
+      {
+        "id": "clear--finish",
+        "source": "clear",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "brief",
+    "resources": [
+      {
+        "id": "first",
+        "label": "First camera",
+        "kind": "camera",
+        "source": "camera"
+      },
+      {
+        "id": "second",
+        "label": "Second camera",
+        "kind": "camera",
+        "source": "camera"
+      },
+      {
+        "id": "third",
+        "label": "Third camera",
+        "kind": "camera",
+        "source": "camera"
+      }
+    ],
+    "inputs": [
+      {
+        "id": "unusual",
+        "label": "What counts as unusual",
+        "type": "text",
+        "description": "What the watcher should flag at each camera.",
+        "maxLength": 1000
+      }
+    ],
+    "outputs": [
+      {
+        "id": "round-log",
+        "label": "Round log",
+        "type": "text",
+        "description": "One line a round: the time, each camera and anything unusual.",
+        "maxLength": 4000
+      },
+      {
+        "id": "flagged",
+        "label": "Anything flagged",
+        "type": "boolean"
+      }
+    ]
+  },
+  {
     "id": "watch-shift",
     "version": 1,
     "revision": 1,
@@ -10874,6 +11214,295 @@
     ]
   },
   {
+    "id": "watch-shift",
+    "version": 2,
+    "revision": 1,
+    "status": "published",
+    "title": "Watch shift",
+    "category": "Security and monitoring",
+    "signals": [
+      "flag",
+      "help",
+      "away"
+    ],
+    "description": "A person or an approved agent watches one camera in four ten-minute windows, flags what it sees in chat, and reports at the end.",
+    "instructions": "Use the owner's private room when one is configured. An approved agent opens callkey_view at the agreed pace and reads callkey_frame; callkey_notify may send only to the owner's confirmed report address. The viewing, recipient and pace stay visible to everyone. A host, or the exact approved hosting agent, uses resource renew to keep a publishing source live in place for at most 15 minutes at a time, never beyond the funded call. A stills-only agent gets no participant audio or video. Callkey keeps no pictures or report text. A sampled still can miss events and never guarantees safety. If someone may be in danger, call your local emergency number.",
+    "requiresInsights": true,
+    "roles": [
+      {
+        "id": "watcher",
+        "label": "Watcher",
+        "required": true
+      }
+    ],
+    "nodes": [
+      {
+        "id": "protocol",
+        "type": "instruction",
+        "label": "Agree the watch",
+        "instructions": "Say what to watch for and how often to look. The approved watcher opens callkey_view with that interval and the host's note, then says in chat what it will watch.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "position": {
+          "x": 40,
+          "y": 100
+        }
+      },
+      {
+        "id": "windows",
+        "type": "repeat",
+        "label": "Four watch windows",
+        "instructions": "",
+        "visibility": "all",
+        "repeat": {
+          "count": 4,
+          "untilNodeId": "log"
+        },
+        "position": {
+          "x": 340,
+          "y": 100
+        }
+      },
+      {
+        "id": "live",
+        "type": "readiness",
+        "label": "Camera live for this window",
+        "instructions": "The window starts when the camera’s picture is live.",
+        "visibility": "all",
+        "requirements": {
+          "resourceIds": [
+            "camera"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 180,
+          "help": "A host or approved hosting agent renews the publishing source with resource renew. If it cannot stay live, use the alternative and log the gap.",
+          "fallbackNodeId": "gap"
+        },
+        "position": {
+          "x": 640,
+          "y": 100
+        }
+      },
+      {
+        "id": "watch",
+        "type": "instruction",
+        "label": "Watch the camera",
+        "instructions": "Read one new still with callkey_frame at the agreed pace. Compare it with the previous still held only in your own memory: people, vehicles, doors, light. No old picture is served.",
+        "visibility": "all",
+        "roleId": "watcher",
+        "durationSeconds": 600,
+        "requirements": {
+          "resourceIds": [
+            "camera"
+          ]
+        },
+        "position": {
+          "x": 940,
+          "y": 100
+        }
+      },
+      {
+        "id": "check",
+        "type": "condition",
+        "label": "Did this window show anything to flag?",
+        "instructions": "The facilitator chooses with the watcher.",
+        "visibility": "all",
+        "position": {
+          "x": 1240,
+          "y": 100
+        }
+      },
+      {
+        "id": "flag",
+        "type": "instruction",
+        "label": "Flag it now",
+        "instructions": "Raise flag once for a finding on the owner's list and write the time, camera, place in the still and change in chat. Say it may be wrong. If no person is present, send the same bounded line with callkey_notify as an alert when approved.",
+        "visibility": "all",
+        "roleId": "watcher",
+        "durationSeconds": 60,
+        "position": {
+          "x": 1540,
+          "y": 40
+        }
+      },
+      {
+        "id": "quiet",
+        "type": "instruction",
+        "label": "Nothing to flag",
+        "instructions": "The window was quiet.",
+        "visibility": "all",
+        "position": {
+          "x": 1540,
+          "y": 160
+        }
+      },
+      {
+        "id": "gap",
+        "type": "instruction",
+        "label": "Camera unavailable",
+        "instructions": "The camera could not be watched in this window. The gap goes in the log.",
+        "visibility": "host",
+        "position": {
+          "x": 940,
+          "y": 220
+        }
+      },
+      {
+        "id": "log",
+        "type": "acknowledgment",
+        "label": "Log the window",
+        "instructions": "The watcher acknowledges once the window is logged: its times, what was flagged, or the gap.",
+        "visibility": "all",
+        "roleId": "watcher",
+        "durationSeconds": 30,
+        "position": {
+          "x": 1840,
+          "y": 100
+        }
+      },
+      {
+        "id": "report",
+        "type": "handoff",
+        "label": "Hand the watch back",
+        "instructions": "Sum up windows watched, flags and gaps. Send the final plain-text report with callkey_notify when approved, and say whether the result was sent, uncertain or limited. Never claim complete detection or safety.",
+        "visibility": "all",
+        "roleId": "watcher",
+        "durationSeconds": 180,
+        "position": {
+          "x": 2140,
+          "y": 100
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "End the shift",
+        "instructions": "Guidance ends; the call remains open.",
+        "visibility": "all",
+        "position": {
+          "x": 2440,
+          "y": 100
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "protocol--windows",
+        "source": "protocol",
+        "target": "windows"
+      },
+      {
+        "id": "windows--live",
+        "source": "windows",
+        "target": "live"
+      },
+      {
+        "id": "live--watch",
+        "source": "live",
+        "target": "watch"
+      },
+      {
+        "id": "live--gap",
+        "source": "live",
+        "target": "gap",
+        "label": "Unavailable"
+      },
+      {
+        "id": "watch--check",
+        "source": "watch",
+        "target": "check"
+      },
+      {
+        "id": "check--flag",
+        "source": "check",
+        "target": "flag",
+        "label": "Yes, flag it"
+      },
+      {
+        "id": "check--quiet",
+        "source": "check",
+        "target": "quiet",
+        "label": "No, quiet"
+      },
+      {
+        "id": "flag--log",
+        "source": "flag",
+        "target": "log"
+      },
+      {
+        "id": "quiet--log",
+        "source": "quiet",
+        "target": "log"
+      },
+      {
+        "id": "gap--log",
+        "source": "gap",
+        "target": "log"
+      },
+      {
+        "id": "log--report",
+        "source": "log",
+        "target": "report"
+      },
+      {
+        "id": "report--finish",
+        "source": "report",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "protocol",
+    "resources": [
+      {
+        "id": "camera",
+        "label": "Camera",
+        "kind": "camera",
+        "source": "camera"
+      }
+    ],
+    "materials": [
+      {
+        "id": "site-notes",
+        "label": "Site notes",
+        "description": "Ways in, usual activity and what counts as unusual here."
+      }
+    ],
+    "inputs": [
+      {
+        "id": "pace",
+        "label": "Seconds between looks",
+        "type": "number",
+        "description": "The viewing interval: one of 5, 10, 15, 30, 60, 120 or 300 seconds, never faster than the owner's approval."
+      },
+      {
+        "id": "watch-for",
+        "label": "What to watch for",
+        "type": "text",
+        "description": "People, vehicles, open doors, smoke or anything else that matters here.",
+        "maxLength": 1000
+      }
+    ],
+    "outputs": [
+      {
+        "id": "summary",
+        "label": "Shift summary",
+        "type": "text",
+        "description": "Windows watched, anything flagged and any gap.",
+        "maxLength": 4000
+      },
+      {
+        "id": "flags",
+        "label": "Windows flagged",
+        "type": "number"
+      },
+      {
+        "id": "follow-up",
+        "label": "Follow-up needed",
+        "type": "boolean"
+      }
+    ]
+  },
+  {
     "id": "alarm-check",
     "version": 1,
     "revision": 1,
@@ -10992,6 +11621,215 @@
         "type": "acknowledgment",
         "label": "Record what happened",
         "instructions": "Acknowledge once the time, the cause and what you did are written down.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "position": {
+          "x": 1240,
+          "y": 160
+        }
+      },
+      {
+        "id": "finish",
+        "type": "finish",
+        "label": "Close the check",
+        "instructions": "Guidance ends; the call remains open.",
+        "visibility": "all",
+        "position": {
+          "x": 1540,
+          "y": 160
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "ready--verify",
+        "source": "ready",
+        "target": "verify"
+      },
+      {
+        "id": "ready--blind",
+        "source": "ready",
+        "target": "blind",
+        "label": "No picture"
+      },
+      {
+        "id": "verify--triage",
+        "source": "verify",
+        "target": "triage"
+      },
+      {
+        "id": "triage--false-alarm",
+        "source": "triage",
+        "target": "false-alarm",
+        "label": "False alarm"
+      },
+      {
+        "id": "triage--unsure",
+        "source": "triage",
+        "target": "unsure",
+        "label": "Not sure"
+      },
+      {
+        "id": "triage--someone",
+        "source": "triage",
+        "target": "someone",
+        "label": "Someone is there"
+      },
+      {
+        "id": "false-alarm--record",
+        "source": "false-alarm",
+        "target": "record"
+      },
+      {
+        "id": "unsure--record",
+        "source": "unsure",
+        "target": "record"
+      },
+      {
+        "id": "someone--record",
+        "source": "someone",
+        "target": "record"
+      },
+      {
+        "id": "blind--record",
+        "source": "blind",
+        "target": "record"
+      },
+      {
+        "id": "record--finish",
+        "source": "record",
+        "target": "finish"
+      }
+    ],
+    "entryNodeId": "ready",
+    "resources": [
+      {
+        "id": "camera",
+        "label": "Camera",
+        "kind": "camera",
+        "source": "camera"
+      }
+    ]
+  },
+  {
+    "id": "alarm-check",
+    "version": 2,
+    "revision": 1,
+    "status": "published",
+    "title": "Alarm check",
+    "category": "Security and monitoring",
+    "signals": [
+      "flag",
+      "yes",
+      "no",
+      "help"
+    ],
+    "description": "An alarm went off. Open the camera, find what set it off, and choose what to do.",
+    "instructions": "The owner remains present and decides. An approved agent may open callkey_view and read callkey_frame at the fastest approved pace to describe a person or movement, without identifying anyone or inferring intent. A stills-only agent hears nothing and reads no chat; address it through the viewing note, not aloud. A host or approved hosting agent may renew the exact publishing source. After recording what happened, callkey_notify may send a short report to the owner's confirmed address. Callkey keeps no pictures or report text and contacts nobody. Sampled stills can miss the cause and do not establish safety. If someone may be in danger, call your local emergency number.",
+    "requiresInsights": true,
+    "roles": [],
+    "nodes": [
+      {
+        "id": "ready",
+        "type": "readiness",
+        "label": "Bring the camera up",
+        "instructions": "Start the source for the camera nearest the alarm.",
+        "visibility": "all",
+        "requirements": {
+          "resourceIds": [
+            "camera"
+          ]
+        },
+        "readiness": {
+          "timeoutSeconds": 90,
+          "help": "Start the exact approved source on its owner-side publisher. A current host may renew it in place. If there is no picture, use the no-picture path.",
+          "fallbackNodeId": "blind"
+        },
+        "position": {
+          "x": 40,
+          "y": 160
+        }
+      },
+      {
+        "id": "verify",
+        "type": "instruction",
+        "label": "Find the cause",
+        "instructions": "Open callkey_view, then describe each new callkey_frame: a person, pet, door, weather or movement. Raise flag once for a person or movement and say the still may be wrong. Never choose the triage path or imply help is coming.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "requirements": {
+          "resourceIds": [
+            "camera"
+          ]
+        },
+        "position": {
+          "x": 340,
+          "y": 160
+        }
+      },
+      {
+        "id": "triage",
+        "type": "condition",
+        "label": "What did you find?",
+        "instructions": "Choose the closest answer.",
+        "visibility": "all",
+        "position": {
+          "x": 640,
+          "y": 160
+        }
+      },
+      {
+        "id": "false-alarm",
+        "type": "instruction",
+        "label": "False alarm",
+        "instructions": "Reset the alarm and note what set it off, so it can be fixed.",
+        "visibility": "all",
+        "durationSeconds": 60,
+        "position": {
+          "x": 940,
+          "y": 40
+        }
+      },
+      {
+        "id": "unsure",
+        "type": "instruction",
+        "label": "Not sure",
+        "instructions": "Ask someone you trust nearby to look from outside, and keep the camera up until they answer.",
+        "visibility": "all",
+        "durationSeconds": 300,
+        "position": {
+          "x": 940,
+          "y": 160
+        }
+      },
+      {
+        "id": "someone",
+        "type": "instruction",
+        "label": "Someone is there",
+        "instructions": "Call your local emergency number now. Callkey does not contact emergency services. Stay on the camera only while it is safe.",
+        "visibility": "all",
+        "durationSeconds": 120,
+        "position": {
+          "x": 940,
+          "y": 280
+        }
+      },
+      {
+        "id": "blind",
+        "type": "instruction",
+        "label": "No picture",
+        "instructions": "Treat the alarm as real until someone can check in person. Call your local emergency number if you believe someone is there.",
+        "visibility": "all",
+        "position": {
+          "x": 340,
+          "y": 280
+        }
+      },
+      {
+        "id": "record",
+        "type": "acknowledgment",
+        "label": "Record what happened",
+        "instructions": "Acknowledge once the time, cause and chosen action are written. With notify approval, send a short plain-text callkey_notify report and state whether delivery was sent, uncertain or limited.",
         "visibility": "all",
         "durationSeconds": 60,
         "position": {

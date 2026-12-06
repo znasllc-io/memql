@@ -37,7 +37,7 @@ type MintSSOAuthCodeInput struct {
 	// CodeChallenge / CodeChallengeMethod carry the OAuth 2.1 PKCE
 	// challenge (RFC 7636) when the SSO short-circuit is reached via
 	// the /authorize endpoint (a PKCE-required client, e.g. the
-	// claude.ai MCP connector). The adapter MUST persist these onto the
+	// UTCP client). The adapter MUST persist these onto the
 	// minted auth-code row so the client's /oauth/token exchange --
 	// which presents the matching code_verifier -- validates against a
 	// PKCE-bound code. Empty for the legacy product SPA SSO path
@@ -177,7 +177,7 @@ func (s *Server) redirectIfAuthenticated(target string, next http.HandlerFunc) h
 		urlReturnTo := strings.TrimSpace(q.Get("return_to"))
 		urlState := strings.TrimSpace(q.Get("state"))
 		// PKCE challenge from an OAuth 2.1 /authorize flow (RFC 7636).
-		// When present (PKCE-required client, e.g. the claude.ai MCP
+		// When present (PKCE-required client, e.g. a UTCP
 		// connector hitting GET /authorize), it MUST be bound onto the
 		// SSO-minted auth code so the /oauth/token exchange validates.
 		// Absent on the legacy product SPA SSO path (/login?return_to=).

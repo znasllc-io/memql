@@ -220,7 +220,7 @@ func TestTheLearnHandlerComparesOnlyAfterAnUnchangedLift(t *testing.T) {
 
 // TestAShadowComparisonOnANodeWithNoWorkbenchIsNotCompared: a run's
 // completion event is broadcast, so the comparison runs on whichever replica
-// claimed it -- and a planner, an mcp node or a bff without a remote
+// claimed it -- and a planner, an utcp node or a bff without a remote
 // workbench has no dispatcher to replay on. That is NOT a mismatch: nothing
 // is written, the streak stands, and the next recording's comparison on a
 // node that can make it counts as it would have. A streak must not depend on
@@ -339,8 +339,8 @@ func TestARecordingTheVersionWasLearnedFromIsNotEvidenceAboutIt(t *testing.T) {
 
 // TestTheSeamsRunWithTheOriginOfTheCallTheyReplay (review finding M9): a
 // replay runs inside an automation, whose context carries INTERNAL origin --
-// and a replayed MCP tool call made under it could reach a @serverOnly
-// construct the recorded call, made by the app over MCP with client origin,
+// and a replayed UTCP tool call made under it could reach a @serverOnly
+// construct the recorded call, made by the app over UTCP with client origin,
 // never could. The dispatcher and the prober are handed client origin, on the
 // served path and the shadow path alike; every row this package writes still
 // stamps internal origin itself.

@@ -30,7 +30,7 @@
 # ------------------------------------
 # By default every app node type builds from THIS repo's Dockerfile
 # (--build-arg BUILD_TAGS=<type>) and is tagged memql-<type>:local:
-#     identity  bff  mcp  agent  planner  workbench  edge
+#     identity  bff  utcp  agent  planner  workbench  edge
 #
 # A downstream product repo that ships its own DSL/integrations on top of
 # the engine (a "carrier" image) reuses this script and overrides a subset
@@ -105,7 +105,7 @@
 # -----
 #   make dev                          # rebuild + restart all app nodes
 #   make dev NODE=agent               # rebuild + restart one node
-#   make dev NODE=mcp,agent           # comma-separated list
+#   make dev NODE=utcp,agent           # comma-separated list
 #   make dev PULL_INFRA=1            # pull + re-import infra images
 #
 # This is a CAPABILITY SCRIPT: non-interactive, structured params in, a single
@@ -172,7 +172,7 @@ IMAGE_SOURCE=""
 
 # App node types buildable from this repo's Dockerfile. The default `make dev`
 # set matches the Deployments in deploy/k8s/overlays/local.
-DEFAULT_APP_NODES=(identity bff mcp agent planner workbench edge)
+DEFAULT_APP_NODES=(identity bff utcp agent planner workbench edge)
 
 # Every node type this script can address. DERIVED from the shared build-args
 # library rather than restated (memql#5057): this list and that one disagreeing

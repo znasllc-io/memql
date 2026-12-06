@@ -42,8 +42,8 @@ var nodeRoles = []NodeRole{
 		Mesh:        true,
 	},
 	{
-		Type:        NodeTypeMCP,
-		Description: "The Model Context Protocol head that exposes the deployment's tool surface to external MCP hosts.",
+		Type:        NodeTypeUTCP,
+		Description: "The Universal Tool Calling Protocol head that exposes the deployment's tool surface to external UTCP hosts.",
 		Mesh:        true,
 	},
 	{

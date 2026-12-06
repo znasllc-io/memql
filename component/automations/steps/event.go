@@ -8,6 +8,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/automations"
 	"github.com/znasllc-io/memql/component/events"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 // EventExecutor publishes events to the event bus.
@@ -20,6 +21,11 @@ func (e *EventExecutor) Execute(ctx context.Context, step *automations.Step, ste
 		StartedAt: time.Now(),
 	}
 
+	// Publishing directly can invoke cluster actors and does not establish the
+	// person's rights to a topic or its subscriber effects.
+	if memql.UnderReviewedGoalExecution(ctx) {
+		return result, fmt.Errorf("this goal cannot publish directly to the cluster bus; use an owner-authorized connector")
+	}
 	if step.Event == nil {
 		result.Status = "failed"
 		result.Error = "event configuration is required"

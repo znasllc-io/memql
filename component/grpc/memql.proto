@@ -75,7 +75,7 @@ message MemqlClientMessage {
     SubscribeMsg subscribe = 13;
     UnsubscribeMsg unsubscribe = 14;
     AckMsg ack = 15;
-    // MCP Tool operations
+    // UTCP Tool operations
     ListToolsMsg list_tools = 16;
     CallToolMsg call_tool = 17;
     // AI operations
@@ -186,7 +186,7 @@ message MemqlClientMessage {
     ReadPackFileMsg read_pack_file = 77;
     // Authoring -- validate + session-define a user "bundle" (a set of
     // .memql sources) over gRPC, the cockpit-facing counterpart to the
-    // MCP `define` tool (epic memql#1529 / issue #2128 / C1). Reuses the
+    // UTCP `define` tool (epic memql#1529 / issue #2128 / C1). Reuses the
     // engine's Gate-1 authoring sandbox + session-scoped authored runtime.
     //
     // AuthoringValidateBundle runs the isolated compile-and-bind sandbox
@@ -314,7 +314,7 @@ message MemqlServerMessage {
     EventNotification event = 20;
     AiStreamChunk ai_chunk = 30;
     HeartbeatMsg heartbeat = 40;
-    // MCP Tool results
+    // UTCP Tool results
     ListToolsResult list_tools_result = 50;
     CallToolResult call_tool_result = 51;
     // AI results
@@ -768,7 +768,7 @@ enum EventKind {
   EVENT_KIND_AUTOMATION_STEP_STARTED = 703;
   EVENT_KIND_AUTOMATION_STEP_COMPLETED = 704;
   EVENT_KIND_AUTOMATION_STEP_FAILED = 705;
-  // MCP Tool events (800s)
+  // UTCP Tool events (800s)
   EVENT_KIND_TOOL_CALLED = 800;
   EVENT_KIND_TOOL_COMPLETED = 801;
   EVENT_KIND_TOOL_FAILED = 802;
@@ -872,17 +872,17 @@ message GraphEdge {
 }
 
 // -----------------------------------------------------------------------------
-// MCP Tools (Model Context Protocol compatible)
+// UTCP Tools (Universal Tool Calling Protocol compatible)
 // -----------------------------------------------------------------------------
 
-// ListToolsMsg requests available tools (MCP tools/list equivalent).
+// ListToolsMsg requests available tools (native gRPC discovery request).
 message ListToolsMsg {
   string request_id = 1;
   // Optional cursor for pagination
   string cursor = 2;
 }
 
-// ListToolsResult returns available tools (MCP tools/list response equivalent).
+// ListToolsResult returns available tools (native gRPC discovery response).
 message ListToolsResult {
   string request_id = 1;
   repeated ToolDefinition tools = 2;
@@ -890,7 +890,7 @@ message ListToolsResult {
   string next_cursor = 3;
 }
 
-// ToolDefinition describes an available tool (MCP Tool schema compatible).
+// ToolDefinition describes an available tool (UTCP Tool schema compatible).
 message ToolDefinition {
   // Unique tool name (camelCase identifier)
   string name = 1;
@@ -913,7 +913,7 @@ message ToolDefinition {
   repeated string scopes = 5;
 }
 
-// CallToolMsg executes a tool (MCP tools/call equivalent).
+// CallToolMsg executes a tool (native gRPC invocation request).
 message CallToolMsg {
   string request_id = 1;
   // Name of the tool to call
@@ -922,7 +922,7 @@ message CallToolMsg {
   google.protobuf.Struct arguments = 3;
 }
 
-// CallToolResult returns tool execution result (MCP tools/call response equivalent).
+// CallToolResult returns tool execution result (native gRPC invocation response).
 message CallToolResult {
   string request_id = 1;
   // Content items returned by the tool
@@ -1615,7 +1615,7 @@ message ConstructArg {
 //
 // The cockpit-facing gRPC surface over the engine's existing authoring
 // machinery (component/memql/authoring_sandbox.go + authoring_session.go),
-// mirroring the MCP `define` tool's wiring (component/mcp/tool_surface.go).
+// mirroring the UTCP `define` tool's wiring (component/utcp/tool_surface.go).
 // `sources` is a .memql bundle string (one or more constructs concatenated);
 // the engine slices it into (kind, name, source) constructs internally.
 

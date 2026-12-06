@@ -111,12 +111,12 @@ func TestOnlyAnActionThatCanChangeSomethingIsASideEffect(t *testing.T) {
 	}
 }
 
-// A MemQL tool called back over MCP runs in the cluster, which is portable
+// A MemQL tool called back over UTCP runs in the cluster, which is portable
 // (D4). What it writes is decided by the tool, which the dispatcher knows and
 // this function does not.
-func TestAnMCPCallIsPortable(t *testing.T) {
-	if fp := ActionFootprint("mcp", "/w/run1", nil); fp.Machine {
-		t.Fatalf("an MCP call back into MemQL was called machine-local: %+v", fp)
+func TestAnUTCPCallIsPortable(t *testing.T) {
+	if fp := ActionFootprint("utcp", "/w/run1", nil); fp.Machine {
+		t.Fatalf("an UTCP call back into MemQL was called machine-local: %+v", fp)
 	}
 }
 

@@ -128,8 +128,8 @@ func TestPrintAppInventory_RetiredListAndNoClusters(t *testing.T) {
 }
 
 func TestHarnessLine(t *testing.T) {
-	got := harnessLine(apps.Info{Harness: apps.HarnessCodexMCP, StructuredResult: false, FollowUps: true})
-	if !strings.Contains(got, "codex-mcp") || !strings.Contains(got, "no structured answers") {
+	got := harnessLine(apps.Info{Harness: apps.HarnessCodexAppServer, StructuredResult: false, FollowUps: true})
+	if !strings.Contains(got, "codex-app-server") || !strings.Contains(got, "no structured answers") {
 		t.Errorf("harnessLine = %q, want the fallback's limit named", got)
 	}
 }

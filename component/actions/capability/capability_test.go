@@ -15,7 +15,7 @@ func TestCapabilityClassByNamespace(t *testing.T) {
 		{"fs.remove", ClassWrite, true, true},
 		{"http.get", ClassRead, true, false},
 		{"http.post", ClassWrite, true, true},
-		{"mcp.callTool", ClassExec, true, true},
+		{"utcp.callTool", ClassExec, true, true},
 		{"integration.github.tagRelease", ClassWrite, true, true},
 		{"integration.auth.resolveUser", ClassRead, true, false},
 		{"integration.workbench.teardownDirectory", ClassWrite, true, true},
@@ -36,7 +36,7 @@ func TestCapabilityClassByNamespace(t *testing.T) {
 }
 
 func TestValidNamespace(t *testing.T) {
-	for _, ok := range []string{"fs.readFile", "shell.exec", "http.get", "integration.x.y", "mcp.tool"} {
+	for _, ok := range []string{"fs.readFile", "shell.exec", "http.get", "integration.x.y", "utcp.tool"} {
 		if !ValidNamespace(ok) {
 			t.Errorf("ValidNamespace(%q) = false, want true", ok)
 		}

@@ -289,7 +289,7 @@ func (p *Parser) parseArgsBlockField(owner string) (*ArgsField, error) {
 			// Every layer below this one already carried them: ast.ArgsField
 			// has the fields, function_loader copies them onto
 			// FunctionArgsField, validateArgsField enforces them, and both the
-			// tool JSON-schema emitter and the MCP promoter publish them. The
+			// tool JSON-schema emitter and the UTCP promoter publish them. The
 			// legacy schema-style args form set them from a `minimum:` key.
 			// The modern `args { }` block was the ONE surface that could not,
 			// so an author who wanted a bound had to write a Go seam or go

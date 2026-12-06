@@ -15834,6 +15834,16 @@ button[data-ask-control="running"], [data-ask-control="running"] > button { outl
   min-height: 0;
 }
 
+.os-ask-goal-plan { display: grid; gap: 10px; justify-items: start; min-width: 0; padding: 12px; border: 1px solid var(--os-line); border-radius: var(--os-radius-sm); }
+.os-ask-goal-plan > .os-panel { max-width: 100%; }
+.os-goal-plan { min-width: 0; max-width: 64ch; overflow-wrap: anywhere; }
+.os-goal-plan ol, .os-goal-plan ul { padding-inline-start: 1.4em; }
+.os-goal-plan li, .os-goal-plan p, .os-goal-plan dl { margin-block: .55em; }
+.os-goal-plan dt { color: var(--os-muted); }
+.os-goal-plan dd { margin: 0; white-space: pre-wrap; }
+.os-goal-plan-destructive { color: var(--os-error); }
+.os-goal-plan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
 /* Ask's durable work sits above the composer, within the same page gutters. */
 .os-ask-approval-context { display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--os-line); font-size: var(--os-text-sm); }
 .os-ask-approval-context > div { min-width: 0; }

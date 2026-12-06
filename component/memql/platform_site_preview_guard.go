@@ -130,12 +130,11 @@ func (e *MemQLEngine) boundStoreFacts(ctx context.Context, storeId string) (Prev
 func (e *MemQLEngine) validateSitePreview(
 	ctx context.Context,
 	payload map[string]any,
-	deltaNamedCandidate bool,
+	deltaNamedBothRefs bool,
 	priorExisted bool,
 	priorSystemOwned bool,
 	priorStatus string,
 	priorKind string,
-	priorBundleRef string,
 	priorCandidateRef string,
 	priorBindingStoreId string,
 	actor string,
@@ -149,18 +148,9 @@ func (e *MemQLEngine) validateSitePreview(
 	nextStatus := strings.TrimSpace(stringFromAny(payload["status"]))
 	nextBundle, bundlePresent := previewFieldString(payload, "bundleRef")
 
-	// A PROMOTION IS RECOGNISED BY ITS SHAPE, not by a flag: it is the one
-	// write that moves the serving version and clears the candidate in the same
-	// delta. Nothing else does that, and promoteSiteCandidate is the only
-	// construct that produces it.
-	//
-	// THE WRITE HAS TO NAME THE CANDIDATE. payload is the merged row, and a
-	// promotion and a withdrawal both store an empty candidateRef, so every later
-	// publish and rollback arrives here with a moved bundleRef beside an empty
-	// candidate. A stale page promoting a candidate already withdrawn merges to
-	// that same row over that same prior row: only the write differs, and only
-	// the promotion is refused.
-	promoting := bundlePresent && candidatePresent && deltaNamedCandidate && candidate == "" && nextBundle != "" && nextBundle != priorBundleRef
+	// Only an explicit write of both fields is a promotion. This also checks a
+	// stale promotion that names the already-serving build against its candidate.
+	promoting := deltaNamedBothRefs && bundlePresent && candidatePresent && candidate == "" && nextBundle != ""
 
 	// GOING LIVE IS A TRANSITION, so it is judged against the PRIOR status and
 	// not against the merged payload -- every ordinary write to a live site
@@ -186,25 +176,6 @@ func (e *MemQLEngine) validateSitePreview(
 		return nil
 	}
 
-	// Rule 0 -- a storefront takes no new candidate other than the version it
-	// serves (memql#5601).
-	//
-	// AHEAD OF THE SYSTEM-ACTOR EXEMPTION, deliberately. A candidate publish
-	// reaches this guard as setSiteCandidate from three routes, and the CI
-	// route writes as the synthetic system:edge-publish actor; behind the
-	// exemption, that route would leave a candidate nothing serves. The
-	// exemption exists for the seed materializer, which sets no candidate, so
-	// this rule cannot refuse it.
-	if candidatePresent {
-		serving := priorBundleRef
-		if bundlePresent && !promoting {
-			serving = nextBundle
-		}
-		if refusal := SiteStorefrontCandidateRefusal(storefront, priorCandidateRef, serving, candidate); !refusal.Empty() {
-			return previewRefusalError(refusal)
-		}
-	}
-
 	identity, _ := auth.UserIdentityFromContext(ctx)
 	if isSystemActor(identity, actor) {
 		return nil
@@ -213,18 +184,6 @@ func (e *MemQLEngine) validateSitePreview(
 	if priorExisted && priorSystemOwned && (candidatePresent || previewBindingPresent || promoting) {
 		return fmt.Errorf(
 			"v1:platform:site: this is the surface the cluster is managed through and is exempt from the preview axis, as it is from the status and settings axes -- it is deployed with the image and re-seeded at every boot, so a candidate written here would silently undo itself")
-	}
-
-	// Rule 1 -- a non-storefront candidate must differ from the serving version.
-	// A storefront is rule 0's: its candidate may only BE the serving version.
-	if candidatePresent && candidate != "" && !storefront {
-		serving := priorBundleRef
-		if bundlePresent && !promoting {
-			serving = nextBundle
-		}
-		if refusal := SiteCandidateRefusal(serving, candidate); !refusal.Empty() {
-			return previewRefusalError(refusal)
-		}
 	}
 
 	// Rule 2 -- a promotion names the candidate it promotes.

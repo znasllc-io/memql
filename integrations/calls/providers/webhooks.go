@@ -30,6 +30,13 @@ func fresh(timestamp string, now time.Time) bool {
 	return delta >= -300 && delta <= 300
 }
 func VerifyStripeWebhook(body []byte, header, secret string, now time.Time) (Webhook, error) {
+	return verifyStripeWebhook(body, header, secret, now, Sandbox)
+}
+
+func verifyStripeWebhook(body []byte, header, secret string, now time.Time, mode Mode) (Webhook, error) {
+	if mode != Sandbox && mode != Live {
+		return Webhook{}, ErrWrongEnvironment
+	}
 	if len(body) > maxResponseBytes {
 		return Webhook{}, ErrInvalidSignature
 	}
@@ -82,7 +89,7 @@ func VerifyStripeWebhook(body []byte, header, secret string, now time.Time) (Web
 	if json.Unmarshal(body, &v) != nil || v.ID == "" || v.Data.Object.ID == "" {
 		return Webhook{}, ErrInvalidSignature
 	}
-	if v.Livemode {
+	if v.Livemode != (mode == Live) {
 		return Webhook{}, ErrWrongEnvironment
 	}
 	account := v.Data.Object.Metadata["account_id"]
@@ -110,6 +117,13 @@ func VerifyStripeWebhook(body []byte, header, secret string, now time.Time) (Web
 	return Webhook{ID: v.ID, Type: v.Type, ObjectID: objectID, Status: v.Data.Object.Status, AccountID: account, OperationID: v.Data.Object.Metadata["operation_id"], CreatedAt: time.Unix(v.Created, 0).UTC()}, nil
 }
 func VerifyDiditWebhook(body []byte, headers http.Header, secret string, now time.Time) (Webhook, error) {
+	return verifyDiditWebhook(body, headers, secret, now, Sandbox)
+}
+
+func verifyDiditWebhook(body []byte, headers http.Header, secret string, now time.Time, mode Mode) (Webhook, error) {
+	if mode != Sandbox && mode != Live {
+		return Webhook{}, ErrWrongEnvironment
+	}
 	if len(body) > maxResponseBytes || !fresh(headers.Get("X-Timestamp"), now) {
 		return Webhook{}, ErrInvalidSignature
 	}
@@ -160,7 +174,7 @@ func VerifyDiditWebhook(body []byte, headers http.Header, secret string, now tim
 	}
 	// Test events sent from a live console must never grant adult status. Sandbox
 	// environment and the locally persisted sandbox session are both required.
-	if v.Environment != "sandbox" || headers.Get("X-Didit-Test-Webhook") == "true" {
+	if v.Environment != string(mode) || headers.Get("X-Didit-Test-Webhook") == "true" {
 		return Webhook{}, ErrWrongEnvironment
 	}
 	timestamp, _ := strconv.ParseInt(headers.Get("X-Timestamp"), 10, 64)

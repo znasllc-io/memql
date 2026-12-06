@@ -235,6 +235,9 @@ func (s *dslStore) systemRead(ctx context.Context, name string, args map[string]
 //     (repository_cleanup.go) with dr.run.AccountID; a failed run's
 //     maintenance goal (maintenance.go) with the run's; a qualification's
 //     source fence (qualification.go) with its pipeline's.
+//   - A standing stage investigation acts on the person's instruction. It
+//     clears the driver's unattended mark and passes "" so current client
+//     access governs both admission and the subsequent evidence reads.
 //   - retention. A pass reads the producing work journal with "", because it
 //     is the owner's own row, which the boundary never hides from them; then
 //     the pipeline run and everything after it with the account the engine

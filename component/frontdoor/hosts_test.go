@@ -41,7 +41,7 @@ func TestRoleHostsSpellTheRoleSet(t *testing.T) {
 	for _, tc := range []struct{ role, want string }{
 		{"api", "api.example.test"},
 		{"identity", "identity.example.test"},
-		{"mcp", "mcp.example.test"},
+		{"utcp", "utcp.example.test"},
 	} {
 		if got := RoleHost(Role(tc.role), domain); got != tc.want {
 			t.Errorf("RoleHost(%q) = %q, want %q", tc.role, got, tc.want)
@@ -186,7 +186,7 @@ func TestCertificateSANsAreExactlyTheExactHosts(t *testing.T) {
 	want := []string{
 		RoleHost(RoleAPI, domain),
 		RoleHost(RoleIdentity, domain),
-		RoleHost(RoleMCP, domain),
+		RoleHost(RoleUTCP, domain),
 		OsHost(domain),
 		VSCodeHost(domain),
 		Apex(domain),

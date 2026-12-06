@@ -110,15 +110,6 @@ func PointVersionStatement(siteID string, target Target, ref, artifactID string)
 		b.WriteString(langparser.QuoteString(siteID))
 		b.WriteString(", bundleRef: ")
 	case TargetCandidate:
-		if strings.TrimSpace(artifactID) != "" {
-			return "", fmt.Errorf("edge: a candidate publish carries no artifactId -- %s's artifactId is the provenance of the bundle it serves", siteID)
-		}
-		// setSiteCandidate, not updateSiteBundle with a second field: its
-		// guard (component/memql/platform_site_preview_guard.go) is what
-		// refuses a candidate equal to the serving version, and on a
-		// storefront any candidate that is NOT the serving version, and its
-		// capability is `preview` -- preparing a version is one grant, putting
-		// it in front of the public is another.
 		b.WriteString("mutation setSiteCandidate(siteId: ")
 		b.WriteString(langparser.QuoteString(siteID))
 		b.WriteString(", candidateRef: ")

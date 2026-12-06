@@ -41,13 +41,13 @@ const (
 //
 // It is the ONLY writer of actions for its session, which is what lets the
 // seq counter live in memory here: the other writer into the same run is the
-// MCP node, on another replica, and it allocates by reading the count this
+// UTCP node, on another replica, and it allocates by reading the count this
 // type publishes onto the session row.
 type sessionRecording struct {
 	recorder SessionRecorder
 	contents ContentStore
 	// store is the session row, which is the SEQ ALLOCATOR both writers
-	// share. It is not an optimisation to skip: the MCP node counts from the
+	// share. It is not an optimisation to skip: the UTCP node counts from the
 	// row and this side counting in memory collide systematically -- an app
 	// that calls MemQL before its first recorded action, which is ordinary,
 	// takes seq 0 and so does the action.
@@ -199,6 +199,9 @@ func (s *sessionRecording) recordAction(ctx context.Context, action ActionEvent)
 	}
 	seq := s.allocateSeq(ctx)
 
+	if action.Tool == StepTypeUTCP && action.UTCP != nil {
+		action.Args = map[string]any{"server": action.UTCP.Server, "tool": action.UTCP.Tool, "arguments": action.Args}
+	}
 	refs, omitted := s.storeContents(ctx, action)
 	argsRef, args := s.spillArgs(ctx, action)
 	action.Args = args
@@ -290,7 +293,7 @@ func (s *sessionRecording) spillArgs(ctx context.Context, action ActionEvent) (s
 }
 
 // allocateSeq takes the next step position from the SESSION ROW, which is the
-// one piece of state this replica and the MCP node both see.
+// one piece of state this replica and the UTCP node both see.
 //
 // A FAILURE FALLS BACK TO A LOCAL COUNTER rather than dropping the action. An
 // engine blip during a session should cost the recording its ordering
@@ -328,7 +331,7 @@ func (s *sessionRecording) allocateSeq(ctx context.Context) int {
 // HOLDER'S HEARTBEAT.
 //
 // It no longer writes the step count: that is the allocator's, and a second
-// writer of the same field would undo an allocation the MCP node had already
+// writer of the same field would undo an allocation the UTCP node had already
 // taken. The drop count has one writer -- this one -- so it is published from
 // here.
 //

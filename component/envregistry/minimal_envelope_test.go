@@ -56,7 +56,7 @@ func TestNoAIVariableIsRequiredByAnyNodeType(t *testing.T) {
 
 	nodeTypes := []string{
 		"identity", "bff", "agent", "planner",
-		"workbench", "mcp", "edge",
+		"workbench", "utcp", "edge",
 	}
 
 	checked := 0

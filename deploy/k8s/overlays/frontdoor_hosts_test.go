@@ -44,7 +44,7 @@
 //	under this regime the omission is the bug.
 //
 // The two overlays are in the MIXED state today, deliberately: letsencrypt-prod
-// still issues the exact-host certificate for api / identity / mcp / os /
+// still issues the exact-host certificate for api / identity / utcp / os /
 // vscode and the apex, and letsencrypt-dns01 issues one additional certificate for the
 // sites plane. Nothing here waves that through as a special case --
 // TestBothOverlaysDeclareTheDNS01Issuer states it, so a regression to either
@@ -91,7 +91,7 @@ var generatedOverlays = []string{cloudOverlay, entryOverlay}
 // select by Secret name.
 var frontDoorIngressNames = []string{
 	"api-front-door", "api-front-door-grpc", "identity-front-door",
-	"mcp-front-door", "os-front-door", "vscode-front-door", "edge-front-door",
+	"utcp-front-door", "os-front-door", "vscode-front-door", "edge-front-door",
 }
 
 // hostsIn returns every Ingress rule host in a rendered stream. Parsed by line

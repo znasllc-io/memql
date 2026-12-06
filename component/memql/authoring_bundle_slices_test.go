@@ -54,10 +54,10 @@ func TestSplitBundleSource_CoversDeploymentKinds(t *testing.T) {
 
 	want := map[string]string{
 		"fs.readFile":             "capability",
-		"mcpWidget":               "concept",
+		"utcpWidget":               "concept",
 		"readConfig":              "action",
-		"mutationCreateMcpWidget": "mutation",
-		"mcpSessSpec":             "spec",
+		"mutationCreateUtcpWidget": "mutation",
+		"utcpSessSpec":             "spec",
 	}
 	for name, kind := range want {
 		if kindByName[name] != kind {
@@ -161,7 +161,7 @@ prompt sneakyPrompt {
 	// The concept still compiled cleanly -- the fail-loud posture rejects the
 	// bundle without hiding the good constructs' diagnostics.
 	for _, d := range report.Diagnostics {
-		if d.Name == "mcpWidget" && !d.OK {
+		if d.Name == "utcpWidget" && !d.OK {
 			t.Errorf("the valid concept should still report OK, got %+v", d)
 		}
 	}

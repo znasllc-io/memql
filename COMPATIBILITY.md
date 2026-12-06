@@ -10,6 +10,10 @@ a single global version number — repos version independently
 (see [VERSIONING.md](VERSIONING.md)) and coherence is maintained by
 explicit pins rather than lockstep.
 
+## Web deployment destinations
+
+Starting with 0.33.0, repository builds, CI bundle uploads and Library zip uploads stage web builds in the sandbox. Publish the reviewed candidate in Deployables to update production. Existing production domains and bundles keep their addresses. Configure sandbox runtime settings separately. Install the engine before publishing a CallKey client that hands simulated provider operations to the sandbox overlay.
+
 ## Fleet pipeline resource contract
 
 The shared-capacity implementation requires
@@ -47,7 +51,7 @@ Every product built on MemQL follows the same constellation (see
 
 | Source | Role |
 |---|---|
-| `znasllc-io/memql` (this repo) | The engine + node-type binaries (bff / voice / cognition / agent / planner / workbench / mcp / identity) and the wire protocol. **Upstream.** |
+| `znasllc-io/memql` (this repo) | The engine + node-type binaries (bff / voice / cognition / agent / planner / workbench / utcp / identity) and the wire protocol. **Upstream.** |
 | the product's **carrier** repo | Imports MemQL's Go packages, registers its DSL subtree + product integrations through the plugin-SDK seams, and builds the deployable backend (carrier) images. Owns the product's deploy/release estate. |
 | the product's **frontend** repo | The SPA and its client-side deploy config. |
 | `cockpit/` in `znasllc-io/memql` | The **fleet worker CLI** (display name "MemQL Cockpit"), installed as the `memql` command; the worker run-mode binary. A gRPC client with independent release artifacts. |

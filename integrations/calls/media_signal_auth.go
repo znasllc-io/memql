@@ -30,6 +30,7 @@ type mediaSignalBinding struct {
 	JoinedAt                               time.Time
 	GrantID, ApprovalDigest                string
 	LeaseID                                string
+	ViewingID                              string
 }
 
 func (b mediaSignalBinding) valid() bool {
@@ -37,6 +38,9 @@ func (b mediaSignalBinding) valid() bool {
 		return false
 	}
 	if b.Kind == string(callrules.KindSampler) {
+		if b.ViewingID != "" {
+			return b.LeaseID == "" && b.SeatID == "" && b.SessionID == "" && b.GrantID != "" && b.ApprovalDigest != ""
+		}
 		return b.LeaseID != "" && b.SeatID == "" && b.SessionID == "" && b.GrantID == ""
 	}
 	return (b.Kind == string(callrules.KindPerson) || b.Kind == string(callrules.KindAgent) || b.Kind == string(callrules.KindAvatar)) && b.SeatID != "" && b.SessionID != "" && !b.JoinedAt.IsZero() && b.LeaseID == "" && (b.GrantID == "") == (b.ApprovalDigest == "")
@@ -244,6 +248,9 @@ func (s *Service) checkMediaBindingSeats(ctx context.Context, r roomRow, b media
 	}
 	if !deadline.IsZero() && !s.now().Before(deadline) {
 		return accountRefusal("media_admission_closed")
+	}
+	if b.ViewingID != "" {
+		return s.cameraCaptureBinding(ctx, r, b)
 	}
 	if b.Kind == string(callrules.KindSampler) {
 		j, e := s.store.processing(ctx, r.OwnerUserID, r.AccountID, r.ID)

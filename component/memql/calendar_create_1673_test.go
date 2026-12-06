@@ -33,7 +33,7 @@ func dslCalendarMutationsSource(t *testing.T) string {
 // calendarCreate.allDay is a boolean field with NO schema default.
 //
 // Original bug + the now-superseded partial fix: @default("false") put a
-// string "default" into the boolean field's JSON schema, so some LLM/MCP
+// string "default" into the boolean field's JSON schema, so some LLM/UTCP
 // clients called the tool with allDay="false" (string); and the handler
 // interpolated `"$args.allDay"` into a MemQL query string, so allDay arrived
 // as the string literal "false" -> createCalendarEvent rejected it
@@ -81,7 +81,7 @@ func TestCalendarCreate1673_AllDayBoolDefault(t *testing.T) {
 	}
 
 	// No "default" key may land in the JSON schema -- a string default
-	// ("false") confuses LLMs / MCP clients into passing allDay as a string.
+	// ("false") confuses LLMs / UTCP clients into passing allDay as a string.
 	// The mutation handles the absent field via coalesce(args.allDay, false).
 	if defVal, exists := allDayProp["default"]; exists {
 		t.Errorf("calendarCreate.allDay schema has \"default\": %v (%T); want no default key", defVal, defVal)

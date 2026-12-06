@@ -20,7 +20,7 @@ from one that does not. Design record:
 Every engine node holds `NodeService.Stream` gRPC streams to some of the
 others: the bffs open streams to identity, the workbench, the agents and the
 planners; agents, planners and the workbench open one to a parent bff; an edge
-or an mcp opens one to its parent. A routing rule
+or an utcp opens one to its parent. A routing rule
 (`node.RegisterRoutingRule`) decides which bus events a node broadcasts:
 graph writes to the concepts other replicas read live, cache invalidations,
 readiness registrations, `providers.reload.*` and so on. An event without a
@@ -202,19 +202,19 @@ not hearing shows up without opening anything else.
    them. Look at the slow peer's CPU and its event subscribers.
 4. **Hop-limited copies.** Some path in this mesh is longer than sixteen links.
    The shipped topology has no such path, so look for a node whose parent is
-   another edge or mcp in a long chain.
+   another edge or utcp in a long chain.
 5. **During a rollout,** old pods not hearing new ones is expected (see
    above) and resolves when the rollout completes.
 
 A node with no `MEMQL_PARENT_ADDRESS` discovers its parent from the node rows
-(the mcp does, in the shipped topology), and discovery never picks identity:
+(the utcp does, in the shipped topology), and discovery never picks identity:
 identity relays nothing, so a node whose only stream led there would never
 hear anything.
 
 ## Where it is tested
 
 - `component/node/mesh_delivery_test.go` builds the cloud's own dial topology
-  over real gRPC loopback streams, plus a product bff and an mcp, and asserts
+  over real gRPC loopback streams, plus a product BFF and a UTCP node, and asserts
   that a broadcast from every origin reaches every participant exactly once,
   with identity hearing none.
 - `component/node/mesh_relay_test.go` covers the suppression rules: publish
@@ -224,4 +224,4 @@ hear anything.
 - `app/mesh_delivery_consumers_test.go` proves the three consumers end to end
   over the transport: readiness converges on every node, a site write evicts
   every edge's resolver cache, and a providers reload re-resolves on the
-  product bff, the edge and the mcp.
+  product bff, the edge and the utcp.

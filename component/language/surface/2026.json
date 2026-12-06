@@ -377,8 +377,8 @@
         "ConceptField"
       ]
     },
-    "mcp": {
-      "name": "mcp",
+    "utcp": {
+      "name": "utcp",
       "form": "no arguments",
       "on": [
         "Automation",
@@ -3173,7 +3173,7 @@
       "id",
       "inputArtifactIds",
       "kind",
-      "mcpEndpoint",
+      "utcpEndpoint",
       "ownerUserId",
       "producedArtifactIds",
       "prompt",

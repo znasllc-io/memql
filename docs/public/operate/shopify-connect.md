@@ -51,7 +51,8 @@ To reconnect, add the store again from **Settings → Connections → Shopify**.
 store's staff approve the app in Shopify, and MemQL restores the store, including
 one Shopify already purged. Websites bound to it reconnect without being bound
 again. MemQL checks the store's Storefront token and obtains a new one only when
-Shopify refuses the old one.
+Shopify refuses the old one, or when the staff approved a Storefront scope the
+old token was not obtained with, which it does not carry.
 
 ## Sandbox first, client store later
 
@@ -98,13 +99,23 @@ expected deliverables are tracked in
 
 The shared storefront flow requests `unauthenticated_read_product_listings`,
 `unauthenticated_read_checkouts`, `unauthenticated_write_checkouts`,
-`unauthenticated_read_customers`, `write_products`, `read_inventory`,
-`read_locations`, `read_orders`, `read_customers`, `write_customers`,
-`read_discounts`, and `read_returns`. Register those scopes on the app.
+`unauthenticated_read_customers`, `unauthenticated_read_selling_plans`,
+`write_products`, `read_inventory`, `read_locations`, `read_orders`,
+`read_customers`, `write_customers`, `read_discounts`, and `read_returns`.
+Register those scopes on the app.
 It asks for `write_products` rather than `read_products` because product-content
 delivery writes product metafields; `write_products` includes the catalog reads.
 Only a missing Storefront scope refuses a connection, so a grant without
 `write_products` still connects and product-content delivery fails later.
+The exception is `unauthenticated_read_selling_plans`, which lets the storefront
+read subscription plans. It joined the list after stores had connected, so a
+grant without it still connects: the storefront reads no plans until its staff
+approve it, which Shopify asks of them the next time they open the app
+([When the list grows](shopify-connector.md#when-the-list-grows)). The store does
+not read Needs attention for it, because it changes what the storefront shows,
+not what MemQL records. The first connect whose approval includes it obtains a
+new Storefront token that carries it, also for a store whose staff approved it
+before MemQL recorded what each token carries.
 The complete Shopify mirror has additional optional scope requirements; connecting
 a storefront does not request finance, staff, payment-method, or historical-order
 access for that wider mirror.

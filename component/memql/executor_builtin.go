@@ -287,6 +287,20 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	if !ok || handler == nil {
 		return nil, fmt.Errorf("unknown builtin executor %q", expr.Executor)
 	}
+	if dynamicGoalAction(ctx) {
+		if !goalBuiltinDelegatesOrReads(expr.Executor) {
+			_, key, err := e.resolveBuiltinConstruct(expr)
+			if err != nil {
+				return nil, err
+			}
+			if err := e.reviewDynamicGoalAction(ctx, "builtin", key, expr.Args); err != nil {
+				return nil, err
+			}
+		}
+		// The reviewed or explicitly delegated native call owns its internal writes. Any subsequent
+		// model-directed tool or workExecute call marks the boundary again.
+		ctx = context.WithValue(ctx, dynamicGoalActionKey{}, false)
+	}
 	nodes, err := handler(ctx, expr.Args, target)
 	if err != nil {
 		return nodes, err
@@ -705,7 +719,7 @@ func (e *MemQLEngine) evaluateFunctionsExpression(ctx context.Context) ([]memory
 	return []memorynodes.MemoryNode{node}, nil
 }
 
-// evaluateToolsExpression returns MCP-compatible tool definitions.
+// evaluateToolsExpression returns UTCP-compatible tool definitions.
 // Per RFC: returns name, description, and inputSchema for AI model compatibility.
 func (e *MemQLEngine) evaluateToolsExpression(ctx context.Context) ([]memorynodes.MemoryNode, error) {
 	if e.tools == nil {
@@ -719,13 +733,13 @@ func (e *MemQLEngine) evaluateToolsExpression(ctx context.Context) ([]memorynode
 
 	toolList := e.tools.List()
 
-	// Build MCP-compatible tool list (name + description + inputSchema)
-	mcpTools := make([]map[string]any, 0, len(toolList))
+	// Build UTCP-compatible tool list (name + description + inputSchema)
+	utcpTools := make([]map[string]any, 0, len(toolList))
 	for _, tool := range toolList {
 		if tool == nil {
 			continue
 		}
-		mcpTool := map[string]any{
+		utcpTool := map[string]any{
 			"name":        tool.Name,
 			"description": tool.Description,
 		}
@@ -733,19 +747,19 @@ func (e *MemQLEngine) evaluateToolsExpression(ctx context.Context) ([]memorynode
 		if len(tool.InputSchema) > 0 {
 			var schema any
 			if err := json.Unmarshal(tool.InputSchema, &schema); err == nil {
-				mcpTool["inputSchema"] = schema
+				utcpTool["inputSchema"] = schema
 			}
 		}
-		mcpTools = append(mcpTools, mcpTool)
+		utcpTools = append(utcpTools, utcpTool)
 	}
 
 	resultPayload := map[string]any{
-		"tools": mcpTools,
-		"count": len(mcpTools),
+		"tools": utcpTools,
+		"count": len(utcpTools),
 	}
 
 	schemaBytes, err := json.Marshal(map[string]any{
-		"description": "MCP-compatible tool list from tools() builtin.",
+		"description": "UTCP-compatible tool list from tools() builtin.",
 	})
 	if err != nil {
 		return nil, err
@@ -773,8 +787,8 @@ func (e *MemQLEngine) evaluateToolsExpression(ctx context.Context) ([]memorynode
 // Searches functions first, then tools. Returns all metadata and configuration.
 // functionHelpPayload builds the describeFunction/help introspection payload for
 // a named function. Its `inputSchema` is rendered by FunctionInputJSONSchema --
-// the SAME single source of truth the @mcp typed-wrapper surface uses
-// (memql#1713) -- so describeFunction and the typed MCP wrappers can never
+// the SAME single source of truth the @utcp typed-wrapper surface uses
+// (memql#1713) -- so describeFunction and the typed UTCP wrappers can never
 // advertise a divergent contract. The legacy flat `argsSchema` list is retained
 // for back-compat (also derived from the same fields) but the authoritative
 // machine-readable contract is `inputSchema`.
@@ -811,7 +825,7 @@ func functionHelpPayload(fn *Function) map[string]any {
 		payload["argsSchema"] = argsSchema
 	}
 	// inputSchema is the authoritative JSON-Schema contract, generated from the
-	// single source of truth shared with the @mcp typed wrappers. Always present
+	// single source of truth shared with the @utcp typed wrappers. Always present
 	// (an args-less function yields {"type":"object"}).
 	payload["inputSchema"] = FunctionInputJSONSchema(fn)
 	if strings.TrimSpace(fn.UsageDoc) != "" {

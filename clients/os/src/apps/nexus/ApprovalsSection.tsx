@@ -1,3 +1,4 @@
+import { GoalPlanReview, isGoalExecutionApproval } from "./GoalPlanReview";
 import { approvalLabel, approvalMatches, isFailureQuestion, isRepositoryReview } from "./approvalSearch";
 export { isFailureQuestion } from "./approvalSearch";
 import { LoadMore } from "../../kit/LoadMore";
@@ -223,7 +224,7 @@ export function ApprovalsSection({
         return idTail(approval.id) === idTail(id) && approvalIsPending(approval);
       })),
     ...(selectedApprovalId && (!selected
-      || (selected.kind === "scopeElevation" && selected.decision === "approved")
+      || (selected.decision === "approved" && (selected.kind === "scopeElevation" || isGoalExecutionApproval(selected)))
       || (selected.kind === "feedback" && (selected.subject?.progressLimit === true || isReportingFailure(selected.subject)) && selected.decision === "answered")) ? [selectedApprovalId] : []),
   ])].sort().join("\n") : "";
   useEffect(() => {
@@ -257,6 +258,7 @@ export function ApprovalsSection({
     // A changed artifact also needs a fresh choice, including remembered access.
   }, [selectedApprovalId, selected?.artifactHash]);
 
+  const goalPlan = selected !== null && isGoalExecutionApproval(selected);
   const isFeedback = selected?.kind === "feedback";
   const failure = selected !== null && isFailureQuestion(selected);
   const permission = !failure && selected?.kind === "scopeElevation" ? computerPermission(selected.subject) : null;
@@ -286,7 +288,7 @@ export function ApprovalsSection({
       onAct: () => { void decide.refreshPermission(approvalResume.approvalId); } });
   } else if (approvalResume) {
     acts.push({ label: approvalResume.feedbackAnswer?.value === "abandon" ? "Stop saved work" : "Resume work", tone: "primary", busy: decide.deciding === idTail(approvalResume.approvalId),
-      onAct: () => { void decide.decide(approvalResume.approvalId, approvalResume.feedbackAnswer ? "answered" : "approved", approvalResume.feedbackAnswer ?? approvalResume.permissionAnswer, undefined, !!approvalResume.feedbackAnswer); } });
+      onAct: () => { void decide.decide(approvalResume.approvalId, approvalResume.feedbackAnswer ? "answered" : "approved", approvalResume.feedbackAnswer ?? approvalResume.permissionAnswer ?? (approvalResume.goalDigest ? { planDigest: approvalResume.goalDigest } : undefined), undefined, !!approvalResume.feedbackAnswer); } });
   } else if (selected && permission && selected.decision === "" && selectedRun && runWaitsForApproval(selectedRun, selected.id) && (lapsed || permissionReview)) {
     if (onDiscussInAsk && selected.kind !== "budget") acts.push({ label: "Discuss in Ask", text: true, onAct: () => onDiscussInAsk(selected.id) });
     if (lapsed || permissionReview === "review" || permissionReview === "expired") acts.push({ label: "Review again", tone: "primary", busy: decide.deciding === idTail(selected.id), onAct: () => { void decide.refreshPermission(selected.id); } });
@@ -316,7 +318,7 @@ export function ApprovalsSection({
           },
         });
       }
-    } else {
+    } else if (!goalPlan) {
       const labels = decisionLabels(selected);
       // A DECIDED PROMOTION MOVES THE LADDER ON ITS OWN: the procedure is a
       // feed, so its page and its row follow the answer without a re-read.
@@ -399,6 +401,7 @@ export function ApprovalsSection({
           {snapshot.error ? <Notice tone="error" sentence="Could not refresh this approval." detail={snapshot.error} />
             : snapshot.state === "disconnected" || snapshot.state === "degraded" ? <Notice tone="warn" sentence="Not connected to live approvals." next="This is the last known state." /> : null}
           {selected === null ? <Notice tone="info" sentence={approvalResume ? "This request was approved. Resume this work when you are ready." : snapshot.state === "seeding" ? "Loading this approval." : snapshot.state === "live" && !snapshot.error ? "This approval is no longer waiting." : "This approval is unavailable."} next="Back returns to your approvals." />
+            : goalPlan && !selected.decision ? <GoalPlanReview approval={selected} disabled={!canDecide || snapshot.state !== "live" || !!snapshot.error} />
             : answerInAsk ? <p className="os-nexus-approval-ask">{selected.question}</p>
             : <ApprovalDetail
               approval={selected}

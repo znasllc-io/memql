@@ -631,6 +631,13 @@ func (s *Service) invitationAuthority(ctx context.Context, sess callrules.Sessio
 		if err != nil {
 			return site, target, key, start, false, err
 		}
+		// NOBODY IS INVITED TO A PRIVATE CALL, by a person or by an agent: it has no guest
+		// link for the mail to carry (private_visit.go's file note). Asked before the link
+		// is looked up, so the refusal says why rather than that the token is wrong, and
+		// again by the send's own authority check under its gates.
+		if h.room.private() {
+			return site, target, key, start, false, privateRefusal()
+		}
 		pepper, err := s.pepperOr(ctx, callrules.ErrNoSession)
 		if err != nil {
 			return site, target, key, start, false, err

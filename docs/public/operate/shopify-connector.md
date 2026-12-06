@@ -145,6 +145,7 @@ missing, and a domain it does not reach is never an error.
 | Scope | What it is used for |
 |---|---|
 | `unauthenticated_read_product_listings`, `unauthenticated_read_checkouts`, `unauthenticated_write_checkouts`, `unauthenticated_read_customers` | The storefront: reading its catalog and holding a cart. Without them no Storefront token can be minted. |
+| `unauthenticated_read_selling_plans` | The storefront: reading products' subscription plans. Asked for and not required: a store whose grant lacks it still connects, and its storefront reads no plans until its staff approve it ([When the list grows](#when-the-list-grows)). Its absence never makes a store Needs attention: it changes what the storefront shows, not what MemQL records. |
 | `write_products` | Products, variants and collections, and the `memql` metafields product-content delivery writes. It includes `read_products`. |
 | `read_inventory` | Inventory items and levels, inventory transfers and inventory shipments. |
 | `read_locations` | Locations. |
@@ -193,12 +194,16 @@ pressing Backfill.
 
 ### When the list grows
 
-A release can add scopes to what a managed connection asks for -- this one
-added `read_customers`, `write_customers`, `read_discounts` and `read_returns`.
-Then:
+A release can add scopes to what a managed connection asks for -- one added
+`read_customers`, `write_customers`, `read_discounts` and `read_returns`, and a
+later one `unauthenticated_read_selling_plans`. Then:
 
 1. **Register the new scopes on the app.** Add them to the app's access scopes
-   in its configuration at Shopify, beside the ones it already has.
+   in its configuration at Shopify, beside the ones it already has, as
+   required scopes and not `optional_scopes`: under Shopify-managed
+   installation an optional scope is granted only when the app sends the
+   merchant to Shopify's optional-scope request link, which Connect does not
+   do.
 2. **Each store approves again.** A store connected earlier approved the older
    list. Its Store page says "This store approved an older list of
    permissions.", with the scopes it lacks beneath, and -- for the store's
@@ -206,7 +211,11 @@ Then:
    admin and approve", which links to the store's apps page in its Shopify
    admin (`https://example-store.myshopify.com/admin/apps`). Somebody on the
    store's staff opens MemQL OS from there and approves the new list when
-   Shopify asks.
+   Shopify asks. `unauthenticated_read_selling_plans` is the exception on the
+   Store page: a store lacking only it reads as before, with no reason and no
+   "needs attention" email, because it changes what the storefront shows and
+   not what MemQL records. Shopify still asks the staff to approve it the next
+   time they open the app, as for any scope the app requires.
 3. **The rest is automatic.** The approval returns through the connect
    callback, which records the new grant and queues the backfill of each
    domain the new grant unlocked. Every kind Shopify had refused that the new
@@ -216,7 +225,25 @@ Then:
    every ten minutes; until then its lateness is measured from the approval,
    so it is not reported as a failed check. Then the store reads
    "Recording". A kind Shopify refuses again reads refused again from that
-   check, or from that backfill.
+   check, or from that backfill. A new Storefront scope gets a new Storefront
+   token: Shopify gives a token the app's Storefront scopes when it is
+   minted, so the callback mints one when the store's token was minted
+   without a Storefront scope the new grant holds, and seals it under the
+   store's own name. What a token was minted with is on the store's health
+   (`storefrontTokenScopes`), recorded for each token Connect mints; a token
+   with no record -- one minted before the record existed, one pasted on a
+   storefront's Store page, or one seeded from the environment -- is taken to
+   carry the four Storefront scopes Connect asked for before, and is replaced
+   once. So a store whose staff approved the selling plans before this was
+   recorded, or whose connect ended before its token was minted, gets the
+   token at its next connect, though its grant already reads approved. If
+   that mint fails the old token keeps serving, without the new scope, and
+   the rest of the connect still happens: the storefront is attached and the
+   webhooks the new grant allows are registered. The callback answers that
+   catalog access needs attention, and connecting again mints it: the record
+   still says the token lacks the scope. MemQL does not
+   delete a token it replaced, so each replacement counts toward the shop's
+   limit of 100 Storefront tokens.
 
 ---
 
@@ -974,7 +1001,9 @@ callback has the fresh grant on the row it clears `uninstalledAt` -- and, for a
 store `shop/redact` purged, `redactedAt`, returning the store to `configured`
 with nothing mirrored -- and audits it as `shopify_store_reinstalled`, naming
 what it cleared. It also asks the store whether the Storefront token it kept
-still works, and mints another only when the store refuses it.
+still works, and mints another only when the store refuses it -- or, without
+asking, when the fresh grant holds a Storefront scope the token was not minted
+with ([When the list grows](#when-the-list-grows)).
 
 ### Upgrading from the per-store compliance URL
 
@@ -1782,6 +1811,13 @@ holding `app:cluster/origins`. For Shopify:
   `read_all_orders`, and for a store whose orders no connect or boot pass has
   queued since this was recorded; the Store page then shows no "Orders
   since".
+- **health.storefrontTokenScopes** -- the Storefront scopes the store's
+  Storefront token was minted with, written by the connect that minted it
+  once the store points at it, and removed when a token is pasted on the
+  Store page. Absent for a token minted before this was recorded, pasted or
+  seeded; a connect whose grant holds a Storefront scope beyond the four
+  Connect asked for before then replaces it
+  ([When the list grows](#when-the-list-grows)).
 - **lastError** on a domain reading `not granted: shopify needs read_content`
   -- the store was connected without any scope that domain reads under. The
   sweep does not ask the origin about it (the answer is known here) and

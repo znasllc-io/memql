@@ -2,7 +2,7 @@ package memql
 
 // tool_gate_shipped_test.go -- the SHIPPED tree's tools, through the engine's
 // real gate (memql#5438): no tool is left on the deprecated @allowedRoles, the
-// agent-kind tools are never offered to a person over MCP, and the forge tools
+// agent-kind tools are never offered to a person over UTCP, and the forge tools
 // are offered by rank.
 
 import (
@@ -56,10 +56,10 @@ func TestTheShippedToolsFollowTheAxes(t *testing.T) {
 	teamTier := []string{"forgeActiveProjects", "forgeResolveProject", "forgeSubmitRequest", "forgeMyRequests",
 		"forgeRequestById", "forgeRecordMentoring", "forgeAttachToRequest"}
 	for _, role := range []string{"owner", "developer", "admin", "writer", "reader"} {
-		ctx := personOverMCP(role)
+		ctx := personOverUTCP(role)
 		for _, tool := range eng.Tools().List() {
 			if agentKind[tool.Name] && eng.ToolListed(ctx, tool) {
-				t.Errorf("%s over MCP is offered agent-kind tool %s", role, tool.Name)
+				t.Errorf("%s over UTCP is offered agent-kind tool %s", role, tool.Name)
 			}
 		}
 		for _, name := range teamTier {
@@ -68,7 +68,7 @@ func TestTheShippedToolsFollowTheAxes(t *testing.T) {
 				t.Fatalf("forge tool %s: %v", name, err)
 			}
 			if !eng.ToolListed(ctx, tool) {
-				t.Errorf("%s over MCP is not offered team tool %s", role, name)
+				t.Errorf("%s over UTCP is not offered team tool %s", role, name)
 			}
 		}
 		for _, name := range developerTier {
@@ -77,7 +77,7 @@ func TestTheShippedToolsFollowTheAxes(t *testing.T) {
 				t.Fatalf("forge tool %s: %v", name, err)
 			}
 			if got, want := eng.ToolListed(ctx, tool), role != "reader"; got != want {
-				t.Errorf("%s over MCP offered developer tool %s = %v, want %v", role, name, got, want)
+				t.Errorf("%s over UTCP offered developer tool %s = %v, want %v", role, name, got, want)
 			}
 		}
 	}

@@ -73,26 +73,6 @@ func startChild(dir string, argv []string, extraEnv []string) (*child, error) {
 	return startChildStdin(dir, argv, extraEnv, false)
 }
 
-// startChildStdin is startChild with the stdin decision stated out loud.
-//
-// WHO IS ALLOWED TO TYPE AT AN APP. The rule this preserves is not "a
-// child never gets a stdin"; it is that the ENGINE'S STREAM never
-// reaches one. An app a remote caller can type at is a much larger trust
-// question than an app handed a prompt and left to run, and nothing in
-// this package forwards a chunk, a control or a credential into a
-// child's input. A local JSON-RPC client that owns BOTH ends of a pipe
-// it opened is not that: it is the protocol. `codex app-server` and
-// `codex mcp-server` speak JSON-RPC 2.0 over the child's stdio, so for
-// them a closed stdin is not a safety property -- it is a client with no
-// way to say anything, and the session dies at the handshake. Claude print
-// turns also opt in to send one finite text prompt followed by EOF; the
-// harness owns that write, without forwarding interactive engine input.
-//
-// So the pipe is OPT-IN and the default stays closed, because the
-// default's failure mode is the useful one: a prompt-on-stdin app whose
-// stdin is closed fails fast, where the same app holding an open pipe
-// nobody will ever write to hangs until the wall-clock limit and reports
-// nothing at all.
 func startChildStdin(dir string, argv []string, extraEnv []string, stdin bool) (*child, error) {
 	if len(argv) == 0 {
 		return nil, errors.New("app session: empty command")
