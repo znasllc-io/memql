@@ -365,6 +365,49 @@ query mediaServer callsMediaServerById {
   shape   callsMediaServerFull
 }
 
+/// One worker credential by the digest of the token a worker presented, as the cluster acting. The digest names one row
+/// (the shared lookup table's key 34); the resolver then checks revocation and expiry itself. actor.userId scoping is
+/// not the fix: a client-callable lookup by digest is an oracle for guessed secrets, and what @serverOnly withholds is the WIRE.
+@serverOnly
+@actor
+@unbounded("worker credential by digest -- a digest names one row")
+@cache(0)
+query workerCredential callsWorkerCredentialByDigest {
+  args {
+    digest  string!
+  }
+  filter  row => row.digest == args.digest && actor.isClusterOwner == true
+  shape   callsWorkerCredentialFull
+}
+
+/// One worker credential by its own id, as the cluster acting: what every processing call re-reads, so a revocation
+/// stops the worker at its next call. actor.userId scoping is not the fix: the caller is a worker with no person behind it, and
+/// what @serverOnly withholds is the WIRE.
+@serverOnly
+@actor
+@unbounded("worker credential by id -- bounded to a single row (id is the row's own primary key)")
+@cache(0)
+query workerCredential callsWorkerCredentialById {
+  args {
+    id  string!
+  }
+  filter  row => row.id == args.id && actor.isClusterOwner == true
+  shape   callsWorkerCredentialFull
+}
+
+/// Every worker credential, newest first, as the cluster acting: the owner's list in Deployables. A cluster has a
+/// handful (one per worker fleet), so one page of 100 is the whole of it. actor.userId scoping is not the fix: the list is
+/// the cluster owner's, served through a builtin that judges the person, and what @serverOnly withholds is the WIRE.
+@serverOnly
+@actor
+@cache(0)
+query workerCredential callsWorkerCredentialsAll {
+  filter  row => row.digest != nil && actor.isClusterOwner == true
+  sort "row.createdAt", "desc"
+  paginate 100
+  shape   callsWorkerCredentialFull
+}
+
 /// One policy row by its own id. The calls integration reads it before it writes, and to answer a request that names it. actor.userId scoping is not the fix: the calls integration runs as the site owner or the cluster, so a caller term would decide nothing, and what @serverOnly withholds is the WIRE.
 @serverOnly
 @unbounded("policy by id -- bounded to a single row (id is the row's own primary key)")

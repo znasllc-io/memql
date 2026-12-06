@@ -480,6 +480,16 @@ Added for steps 2 to 4 (2026-11-30):
 - the account authority lock's hold during the day-one pass, on data the size of
   production's.
 
+## Known limit closed: the calls speech worker (2026-12-06)
+
+Client approval left the speech worker unable to process a deployable in a client account,
+because it read the site as the operator, a cluster owner, whom the boundary refuses there. The
+worker credential (`mql_cwk_`,
+[calls-worker-credential.md](../../public/operate/auth/calls-worker-credential.md)) reads the
+site as the deployment, only where that deployable turned processing on, and the boundary itself
+is unchanged: the cluster owner's own sign-in is still refused a client account it is not in.
+Test: `TestWorkerProcessesAClientAccountDeployableWithoutAdmittingTheOperator`.
+
 ## Left to the builder
 
 - How approval is recorded on a membership row. The held branch added

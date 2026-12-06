@@ -1110,6 +1110,15 @@ disable auth; it fatals the node.
 `Authorization: Operator <key>` bearer that admits a stream as a synthetic
 cluster owner. No fallback: an unseeded cluster refuses operator streams.
 
+**The calls speech worker has its own narrow credential** (`mql_cwk_`, calls
+capacity E10): `Authorization: CallsWorker <token>` on the same stream, refused
+under `Bearer`. It may run only `callsProcessingRooms`, `callsProcessingLease`
+and `callsProcessingPublish`, on deployables with `processingEnabled`, in any
+account (read as the deployment, so the client boundary does not apply). Only a
+person's own session whose STORED role is owner and holding `execute
+app:deployables/calls` mints, lists or revokes one. Revocation and expiry stop it
+at the next call. [calls-worker-credential.md](docs/public/operate/auth/calls-worker-credential.md).
+
 See [docs/public/operate/auth/](docs/public/operate/auth/):
 [access-model.md](docs/public/operate/auth/access-model.md) ·
 [user-provisioning.md](docs/public/operate/auth/user-provisioning.md) ·

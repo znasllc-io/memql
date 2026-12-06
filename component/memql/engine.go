@@ -865,6 +865,17 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		return nil, err
 	}
 	metricName = plan.SourceFunction
+	// THE SPEECH WORKER'S PIN (calls_worker_pin.go). A worker context may run a top-level
+	// BUILTIN call and nothing else here: the builtin itself is then judged by name at
+	// refuseBuiltinBelowRequiredCapability, where only the three processing builtins pass. A
+	// query (including one that expands other constructs), a mutation, a logic or a literal
+	// is refused before any gate a person's role could answer. (A top-level builtin's plan has
+	// no SourceFunction, which is why the name is not read here.)
+	if _, worker := auth.CallsWorkerFrom(ctx); worker {
+		if _, isBuiltin := plan.Root.(*BuiltinFunctionExpression); !isBuiltin {
+			return nil, fmt.Errorf("%s: a calls worker credential may run only callsProcessingRooms, callsProcessingLease and callsProcessingPublish", CodeCapabilityNotHeld)
+		}
+	}
 
 	// SURFACE AUTHORIZATION (epic memql#4832, D6; epic memql#5166, D11).
 	// Every construct this call expanded that declares an actor-rank floor

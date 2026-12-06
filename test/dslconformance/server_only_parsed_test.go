@@ -348,6 +348,9 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/queries.memql", Name: "callsScheduledCallDigestsById"}:   true,
 		{Path: "calls/queries.memql", Name: "callsMediaServerById"}:            true,
 		{Path: "calls/queries.memql", Name: "callsPolicyById"}:                 true,
+		{Path: "calls/queries.memql", Name: "callsWorkerCredentialByDigest"}:   true,
+		{Path: "calls/queries.memql", Name: "callsWorkerCredentialById"}:       true,
+		{Path: "calls/queries.memql", Name: "callsWorkerCredentialsAll"}:       true,
 		{Path: "calls/queries.memql", Name: "callsActiveMediaServers"}:         true,
 		{Path: "calls/queries.memql", Name: "callsMediaServersNotRemoved"}:     true,
 		{Path: "calls/queries.memql", Name: "callsBookingsWithoutReserve"}:     true,
@@ -367,6 +370,8 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/mutations.memql", Name: "updateCallsScheduledCall"}:      true,
 		{Path: "calls/mutations.memql", Name: "createCallsMediaServer"}:        true,
 		{Path: "calls/mutations.memql", Name: "updateCallsMediaServer"}:        true,
+		{Path: "calls/mutations.memql", Name: "createCallsWorkerCredential"}:   true,
+		{Path: "calls/mutations.memql", Name: "updateCallsWorkerCredential"}:   true,
 		{Path: "calls/mutations.memql", Name: "createCallsPolicy"}:             true,
 		{Path: "calls/mutations.memql", Name: "updateCallsPolicy"}:             true,
 		// Private history reads/writes need authenticated per-key scope, archive confirmations and replica gates; actor.userId is only the site owner.

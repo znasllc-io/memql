@@ -328,7 +328,14 @@ is a synthetic cluster owner, broader than today's device sign-in. So a narrow o
   the capacity notices say so; rotation is mint, install, revoke.
 
 The worker's bridge (`cmd/memql-call-worker-bridge`) sends this scheme and reconnects when its
-stream drops; today it connects once.
+stream drops.
+
+**Built (E10), with these differences from the text above.** The token is 32 random bytes of
+unpadded base64url (43 characters), not `callrules.NewToken`'s base32. `callsWorkerCredentialCreate`
+takes `expiresInDays` (90 by default and at most), and the engine pins the three constructs
+ahead of the capability gate (`calls_worker_pin.go`). Room discovery for a worker answers
+`processing_not_available` when processing is off, where the cluster owner's path returns an
+empty list. Reference: [calls-worker-credential.md](../../public/operate/auth/calls-worker-credential.md).
 
 ## Notices
 

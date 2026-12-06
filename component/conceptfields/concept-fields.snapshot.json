@@ -1828,6 +1828,24 @@
       }
     },
     {
+      "concept": "v1:calls:workerCredential",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "digest",
+        "expiresAt",
+        "firstUsedAt",
+        "label",
+        "mintedBy",
+        "revokedAt"
+      ],
+      "required": [
+        "digest",
+        "expiresAt",
+        "label",
+        "mintedBy"
+      ]
+    },
+    {
       "concept": "v1:calls:workflowQuestion",
       "file": "calls/concepts.memql",
       "fields": [
@@ -3689,6 +3707,7 @@
           "appSession",
           "authCode",
           "badgeIdentity",
+          "callsWorkerCredential",
           "clusterSettings",
           "config",
           "delegation",

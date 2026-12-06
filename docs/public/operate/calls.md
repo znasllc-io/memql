@@ -4208,13 +4208,16 @@ Not verified: the live candidate walk past 100 open rooms (the paging is tested 
 values), and the dropped span's wall-clock placement is the receipt time, not the
 track's own.
 
-**A known limit, on a deployable in a client account.** The worker's lease, publish
-and room discovery read the site as the operator, a cluster owner, and the client
-boundary refuses a cluster owner the site of a client account that never admitted
-them. On such a deployable, processing and transcription answer
-`processing_not_available`. Deployables in the primary account are not affected. The
-follow-up gives the media worker access limited to the deployables that turned
-processing on.
+**The worker's own credential.** A production worker presents a `mql_cwk_` credential
+(`Authorization: CallsWorker <token>`), not the operator's. It reaches these three calls on every
+deployable whose processing switch is on, in any account, and nothing else; the deployable's
+switch is the consent. A client account's deployable is therefore served, while a cluster
+owner's own sign-in is still read through the client boundary. Only a person's own session whose
+stored role is owner, holding `execute app:deployables/calls`, mints, lists or revokes one; when
+account switching lands that stays the stored role. Processing off, or no such deployable,
+answers `processing_not_available` (room discovery included, where the owner's path returns an
+empty list); a revoked or expired credential answers `processing_worker_credential_revoked` at
+its next call. Reference: [calls worker credential](auth/calls-worker-credential.md).
 
 #### Continuous capture: the lease
 

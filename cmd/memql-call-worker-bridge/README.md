@@ -5,8 +5,10 @@ Build with `go build -o /absolute/private/path/memql-call-worker-bridge
 media worker to the existing MemQL typed Go SDK. It is not a public agent tool,
 HTTP service, arbitrary-query proxy or replacement for native authorization.
 
-Configure `MEMQL_WORKER_ENDPOINT` and `MEMQL_WORKER_OPERATOR_TOKEN` privately in
-the environment. Use verified HTTPS/gRPC TLS; `MEMQL_WORKER_CA_FILE` optionally
+Configure `MEMQL_WORKER_ENDPOINT` and exactly one of `MEMQL_WORKER_CALLS_CREDENTIAL`
+(a `mql_cwk_` worker credential, sent as `Authorization: CallsWorker`; preferred) and
+`MEMQL_WORKER_OPERATOR_TOKEN` privately in the environment. Both set, or neither, refuses
+to start. The stream redials when it drops. Use verified HTTPS/gRPC TLS; `MEMQL_WORKER_CA_FILE` optionally
 supplies a PEM trust store. An explicit `MEMQL_WORKER_ALLOW_LOCAL=1` permits
 plaintext only to loopback addresses for local port-forwarding. Credentials never
 belong in arguments, URLs, process output or worker result records. Native calls

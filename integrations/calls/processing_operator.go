@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/znasllc-io/memql/component/auth"
 	callrules "github.com/znasllc-io/memql/component/calls"
@@ -39,13 +40,40 @@ const processingVisualPublicationLimit = 10
 // Results are ephemeral to a run: only a transcribed call's segments are saved, natively, as
 // its transcript (transcript_capture.go). Refuse run contexts before parsing anything because a
 // run journal persists its statements and results, including tokens or captions.
-func (i *Integration) processingOperator(ctx context.Context, args map[string]any, allowed ...string) (*siteView, string, error) {
+//
+// WHO MAY CALL THE THREE PROCESSING BUILTINS. Two kinds of caller, and no other.
+//
+//   - A CLUSTER OWNER's own session (the path before E10, unchanged, client boundary included):
+//     the site is read under the caller, so a deployable of a client account that never admitted
+//     the owner reads as absent and answers processing_not_available.
+//   - A SPEECH WORKER's credential (auth.CallsWorker, Task E10). It is judged here, on EVERY
+//     call, never trusted from the stream's admission: the stored credential is re-read fresh and
+//     must be unrevoked and unexpired (workerStands), so a revoked worker stops at its next call
+//     on any replica. It reaches any deployable, in any account, whose calls policy has
+//     processingEnabled on, read as the deployment under internal origin because the worker is no
+//     person and the client boundary judges people; a deployable with processing off answers
+//     processing_not_available, and so does one that does not exist (a worker learns nothing about
+//     which ids exist). The engine's pin (component/memql calls_worker_pin.go) has already refused
+//     every other construct, so this is the only place the worker's reach is decided.
+//
+// It returns the context the rest of the call must run under (the worker marker cleared, so
+// the engine does not refuse the call's own inner reads: the pin guards what a worker may ask
+// for, not what the engine does to answer), the site, and the lease owner string: the cluster
+// owner's user:identity as before, or worker:<credentialId>:<managerId> for a worker. A lease
+// belongs to the credential AND the manager that holds it, so two credentials running one
+// manager id never renew each other's leases (engine Ruling 5, carried from E9). A publish
+// carries no manager id: its owner ends in ":" and the lease path completes it from the lease's
+// recorded manager (leaseOwnedBy).
+//
+// Tested: worker_credential_db_test.go; processing_db_test.go for the cluster owner's path.
+func (i *Integration) processingOperator(ctx context.Context, args map[string]any, allowed ...string) (context.Context, *siteView, string, error) {
 	if e := refuseInARun(ctx, "Processing is available only to the trusted worker outside runs."); e != nil {
-		return nil, "", e
+		return ctx, nil, "", e
 	}
+	worker, isWorker := auth.CallsWorkerFrom(ctx)
 	a, ok := auth.AccessFromContext(ctx)
-	if !ok || a == nil || !a.IsClusterOwner() {
-		return nil, "", accountRefusal("processing_operator_required")
+	if !isWorker && (!ok || a == nil || !a.IsClusterOwner()) {
+		return ctx, nil, "", accountRefusal("processing_operator_required")
 	}
 	for k := range args {
 		found := false
@@ -55,25 +83,102 @@ func (i *Integration) processingOperator(ctx context.Context, args map[string]an
 			}
 		}
 		if !found {
-			return nil, "", callrules.ErrInvalid
+			return ctx, nil, "", callrules.ErrInvalid
 		}
 	}
 	siteID, ok := args["siteId"].(string)
 	if !ok || siteID == "" || len(siteID) > 128 {
-		return nil, "", callrules.ErrInvalid
+		return ctx, nil, "", callrules.ErrInvalid
 	}
 	roomID, ok := args["roomId"].(string)
 	if !ok || roomID == "" || len(roomID) > 128 {
-		return nil, "", callrules.ErrInvalid
+		return ctx, nil, "", callrules.ErrInvalid
+	}
+	if isWorker {
+		return i.workerProcessingCaller(ctx, worker, siteID, args)
 	}
 	site, e := i.siteFor(memql.ContextWithFreshRead(ctx), siteID)
 	if e != nil {
-		return nil, "", accountRefusal("processing_not_available")
+		return ctx, nil, "", accountRefusal("processing_not_available")
 	}
-	return site, a.UserId + ":" + a.IdentityId, nil
+	return ctx, site, a.UserId + ":" + a.IdentityId, nil
+}
+
+// workerProcessingCaller is processingOperator's worker half (see its note).
+func (i *Integration) workerProcessingCaller(ctx context.Context, w auth.CallsWorker, siteID string, args map[string]any) (context.Context, *siteView, string, error) {
+	if e := i.workerStands(ctx, w); e != nil {
+		return ctx, nil, "", e
+	}
+	inner := auth.WithoutCallsWorker(ctx)
+	site, e := i.workerSite(inner, siteID)
+	if e != nil {
+		return ctx, nil, "", e
+	}
+	manager := ""
+	if v, present := args["managerId"]; present && v != nil {
+		// parseManagerReport validates the whole report; the owner only needs the id, and
+		// only a valid one, or the call is invalid.
+		m, ok := v.(string)
+		if !ok || !managerIDPattern.MatchString(m) {
+			return ctx, nil, "", callrules.ErrInvalid
+		}
+		manager = m
+	}
+	return inner, site, workerLeaseOwner(w.CredentialID, manager), nil
+}
+
+// workerLeaseOwner is a worker's lease owner string: the credential and the manager.
+func workerLeaseOwner(credentialID, managerID string) string {
+	return "worker:" + credentialID + ":" + managerID
+}
+
+// leaseOwnedBy says whether a stored lease belongs to the actor a call names. For a worker's
+// publish (owner ending in ":", no manager id on the call) the lease's own recorded manager
+// completes it; everything else is plain equality.
+func leaseOwnedBy(lease processingLeaseState, actor string) bool {
+	if strings.HasPrefix(actor, "worker:") && strings.HasSuffix(actor, ":") {
+		return lease.Owner == actor+lease.Manager
+	}
+	return lease.Owner == actor
+}
+
+// credentialOfLeaseOwner is the worker credential a lease owner string names, empty for the
+// cluster owner's own path (workerReport.CredentialID, engine Ruling 5).
+func credentialOfLeaseOwner(owner string) string {
+	rest, ok := strings.CutPrefix(owner, "worker:")
+	if !ok {
+		return ""
+	}
+	credential, _, _ := strings.Cut(rest, ":")
+	return credential
+}
+
+// workerSite reads the deployable a worker names, as the deployment, and answers it only
+// when its calls policy has processing on. Absent, unreadable, system-owned and processing-off
+// are one answer, processing_not_available.
+func (i *Integration) workerSite(ctx context.Context, siteID string) (*siteView, error) {
+	cluster, err := asCluster(ctx)
+	if err != nil {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	site, err := i.store.siteForCaller(memql.ContextWithFreshRead(cluster), siteID)
+	if err != nil {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	if site == nil || site.SystemOwned {
+		return nil, accountRefusal("processing_not_available")
+	}
+	policy, err := i.store.PolicyFor(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, site.ID)
+	if err != nil {
+		return nil, accountRefusal("processing_unavailable")
+	}
+	if !policy.ProcessingEnabled {
+		return nil, accountRefusal("processing_not_available")
+	}
+	return site, nil
 }
 func (i *Integration) handleProcessingLease(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	site, actor, e := i.processingOperator(ctx, args, "siteId", "roomId", "leaseId", "reset", "maxTracks", "managerId", "capacityTalkers", "backlogSeconds", "oldestLagMs")
+	ctx, site, actor, e := i.processingOperator(ctx, args, "siteId", "roomId", "leaseId", "reset", "maxTracks", "managerId", "capacityTalkers", "backlogSeconds", "oldestLagMs")
 	if e != nil {
 		return nil, e
 	}
@@ -116,7 +221,7 @@ func (i *Integration) handleProcessingLease(ctx context.Context, args map[string
 	return i.node("processingLease", payload)
 }
 func (i *Integration) handleProcessingPublish(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	site, actor, e := i.processingOperator(ctx, args, "siteId", "roomId", "leaseId", "revision", "event")
+	ctx, site, actor, e := i.processingOperator(ctx, args, "siteId", "roomId", "leaseId", "revision", "event")
 	if e != nil {
 		return nil, e
 	}
@@ -252,7 +357,7 @@ func (s *Service) processingLeaseFor(ctx context.Context, site callrules.SiteRef
 	leasedOther, leasedNow := 0, 0
 	if report != nil {
 		defer func() {
-			err := s.store.touchWorkerReport(fresh, workerReport{ManagerID: report.ManagerID, Capacity: report.capacityHundredths(), Leased: leasedNow,
+			err := s.store.touchWorkerReport(fresh, workerReport{ManagerID: report.ManagerID, CredentialID: credentialOfLeaseOwner(actor), Capacity: report.capacityHundredths(), Leased: leasedNow,
 				BacklogSeconds: report.BacklogSeconds, OldestLag: report.OldestLag, At: s.now()})
 			if err != nil {
 				s.logger.Warn("calls: a speech manager's report was not stored", "manager", report.ManagerID, "err", err)
@@ -288,11 +393,17 @@ func (s *Service) processingLeaseFor(ctx context.Context, site callrules.SiteRef
 	// managers share the operator's identity, so the owner check alone would let one renew
 	// or reset the other's lease by naming its id; the manager recorded on the lease is
 	// what keeps their rooms apart (TestAdmissionLeaseOnAnotherManagersRoomIsBusy).
-	otherManager := alive && report != nil && j.Lease.Manager != "" && j.Lease.Manager != report.ManagerID
-	if alive && (leaseID != j.Lease.ID || actor != j.Lease.Owner || otherManager) {
+	//
+	// A CALL WITH NO MANAGER ID IS NOT ANY MANAGER (E10, engine Ruling 5 carried from E9): it may
+	// not renew a lease another manager holds. Before, an absent report skipped this check, so a
+	// bare call by the shared operator identity could renew (and so take over) a lease the
+	// manager recorded on it; a lease granted with no manager records none and is unaffected.
+	// A worker's owner string carries its manager too, which settles the same question per credential.
+	otherManager := alive && j.Lease.Manager != "" && (report == nil || j.Lease.Manager != report.ManagerID)
+	if alive && (leaseID != j.Lease.ID || !leaseOwnedBy(j.Lease, actor) || otherManager) {
 		return none, accountRefusal("processing_lease_busy")
 	}
-	if reset && (!alive || leaseID != j.Lease.ID || actor != j.Lease.Owner) {
+	if reset && (!alive || leaseID != j.Lease.ID || !leaseOwnedBy(j.Lease, actor)) {
 		return none, accountRefusal("processing_lease_expired")
 	}
 	seats, e := s.store.seatsForRoom(fresh, site.OwnerUserID, site.AccountID, roomID)
@@ -589,9 +700,17 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 	if e := refuseInARun(ctx, "Processing is available only to the trusted worker outside runs."); e != nil {
 		return nil, e
 	}
+	worker, isWorker := auth.CallsWorkerFrom(ctx)
 	a, ok := auth.AccessFromContext(ctx)
-	if !ok || a == nil || !a.IsClusterOwner() {
+	if !isWorker && (!ok || a == nil || !a.IsClusterOwner()) {
 		return nil, accountRefusal("processing_operator_required")
+	}
+	if isWorker {
+		// The worker half of processingOperator (its note): judged fresh on every call.
+		if e := i.workerStands(ctx, worker); e != nil {
+			return nil, e
+		}
+		ctx = auth.WithoutCallsWorker(ctx)
 	}
 	for k := range args {
 		if k != "siteId" && k != "cursor" {
@@ -613,9 +732,18 @@ func (i *Integration) handleProcessingRooms(ctx context.Context, args map[string
 		}
 		paged = true
 	}
-	site, e := i.siteFor(memql.ContextWithFreshRead(ctx), siteID)
+	var site *siteView
+	var e error
+	if isWorker {
+		site, e = i.workerSite(ctx, siteID)
+	} else {
+		site, e = i.siteFor(memql.ContextWithFreshRead(ctx), siteID)
+		if e != nil {
+			return nil, accountRefusal("processing_not_available")
+		}
+	}
 	if e != nil {
-		return nil, accountRefusal("processing_not_available")
+		return nil, e
 	}
 	p, e := i.store.PolicyFor(ctx, site.OwnerUserID, site.AccountID, site.ID)
 	if e != nil {

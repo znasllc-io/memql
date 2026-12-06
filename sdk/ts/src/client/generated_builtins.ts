@@ -1166,6 +1166,71 @@ QueryClient.prototype.callsTestKeyCreate = function (this: QueryClient, args: Ca
   return this.executeNamed("callsTestKeyCreate", buildCallsTestKeyCreate(args), opts);
 };
 
+/** A person's own signed-in session only: the credential's token is shown ONCE in the reply and exists nowhere else, so a run (whose journal would keep it), the operator credential, a connector and any machine are refused. The caller's STORED role must be owner, read fresh (a session's claim of it does not count), and they must hold `execute app:deployables/calls`. */
+export interface CallsWorkerCredentialCreateArgs {
+  /** The owner's name for the worker, 1 to 64 characters. */
+  label: string;
+  /** Days until it expires, 1 to 90. Absent means 90. */
+  expiresInDays?: number;
+}
+
+export function buildCallsWorkerCredentialCreate(args: CallsWorkerCredentialCreateArgs): string {
+  const parts: string[] = [];
+  parts.push("label: " + renderMemQLValue(args.label));
+  if (args.expiresInDays !== undefined) parts.push("expiresInDays: " + renderMemQLValue(args.expiresInDays));
+  return "builtin callsWorkerCredentialCreate(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsWorkerCredentialCreate(args: CallsWorkerCredentialCreateArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsWorkerCredentialCreate = function (this: QueryClient, args: CallsWorkerCredentialCreateArgs = {} as CallsWorkerCredentialCreateArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsWorkerCredentialCreate", buildCallsWorkerCredentialCreate(args), opts);
+};
+
+/** Revoke one speech worker credential: a worker holding it stops at its next call. Idempotent. */
+export interface CallsWorkerCredentialRevokeArgs {
+  credentialId: string;
+}
+
+export function buildCallsWorkerCredentialRevoke(args: CallsWorkerCredentialRevokeArgs): string {
+  const parts: string[] = [];
+  parts.push("credentialId: " + renderMemQLValue(args.credentialId));
+  return "builtin callsWorkerCredentialRevoke(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsWorkerCredentialRevoke(args: CallsWorkerCredentialRevokeArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsWorkerCredentialRevoke = function (this: QueryClient, args: CallsWorkerCredentialRevokeArgs = {} as CallsWorkerCredentialRevokeArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsWorkerCredentialRevoke", buildCallsWorkerCredentialRevoke(args), opts);
+};
+
+/** The owner's list of speech worker credentials: label, minter, expiry, revocation and first use, never a token or digest. */
+export interface CallsWorkerCredentialsArgs {
+}
+
+export function buildCallsWorkerCredentials(args: CallsWorkerCredentialsArgs): string {
+  void args;
+  return "builtin callsWorkerCredentials()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsWorkerCredentials(args?: CallsWorkerCredentialsArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsWorkerCredentials = function (this: QueryClient, args: CallsWorkerCredentialsArgs = {} as CallsWorkerCredentialsArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsWorkerCredentials", buildCallsWorkerCredentials(args), opts);
+};
+
 /** Generate an event-email rule's automation construct and arm it (memql#4829). The generator is a DETERMINISTIC template over the rule's form -- the LLM authoring path stays off, because a rule that mails strangers is not a place for a model to improvise and a deterministic generator is one a person can read the output of. The generated .memql goes through the ordinary authoring pipeline: bundle, validate, activate. Activation takes effect IMMEDIATELY rather than at next boot. The rule row records the bundle and construct it produced; on refusal it records the engine's own sentence on lastError and the rule goes to 'failed' rather than silently staying draft. */
 export interface CampaignActivateEmailRuleArgs {
   /** The rule to generate and arm. The caller must own it: the generated construct runs under the AUTHOR's envelope, so who armed it decides what it can read. */

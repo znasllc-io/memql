@@ -446,6 +446,49 @@ mutation mediaServer updateCallsMediaServer {
   }
 }
 
+/// Create a worker credential row. @serverOnly: only the calls integration, having checked that the caller is a person's own
+/// session holding the stored owner role, writes it, and it carries the digest and never the token. The row is the cluster's,
+/// so no owner is stamped. actor.userId scoping is not the fix: the integration writes as the cluster, and what @serverOnly
+/// withholds is the WIRE.
+@serverOnly
+mutation workerCredential createCallsWorkerCredential {
+  args {
+    credentialId  string!
+    versionTime  datetime
+    label  string!
+    mintedBy  string!
+    digest  string!
+    expiresAt  datetime!
+  }
+  insert {
+    accept { label, mintedBy, digest, expiresAt }
+    stamp {
+      id: args.credentialId
+      createdAt: args.versionTime ?? now
+    }
+  }
+}
+
+/// Update a worker credential row (read-merge-validate-write): revoke it, or stamp its first use. Only these two fields ever
+/// change; its digest, expiry and minter never move. @serverOnly for createCallsWorkerCredential's reason: actor.userId scoping is not the fix (the writer is the
+/// calls integration, which judged the person), and what @serverOnly withholds is the WIRE.
+@serverOnly
+mutation workerCredential updateCallsWorkerCredential {
+  args {
+    credentialId  string!
+    versionTime  datetime
+    revokedAt  datetime
+    firstUsedAt  datetime
+  }
+  update {
+    accept { revokedAt, firstUsedAt }
+    stamp {
+      id: args.credentialId
+      createdAt: args.versionTime ?? now
+    }
+  }
+}
+
 /// Create a policy row, one per site. @serverOnly: only the calls integration, having checked what the caller proved, writes it. `ownerUserId` is STAMPED from the actor (the site's owner) and is not an argument. actor.userId scoping is not the fix: the calls integration runs as the site owner or the cluster, so a caller term would decide nothing, and what @serverOnly withholds is the WIRE.
 @actor
 @serverOnly

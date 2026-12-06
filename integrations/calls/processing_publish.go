@@ -283,7 +283,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		}
 		ending = true
 	}
-	if j == nil || j.Lease.ID == "" || j.Lease.ID != leaseID || j.Lease.Owner != actor || revision < 1 || revision > j.Epoch {
+	if j == nil || j.Lease.ID == "" || j.Lease.ID != leaseID || !leaseOwnedBy(j.Lease, actor) || revision < 1 || revision > j.Epoch {
 		return nil, accountRefusal("processing_lease_expired")
 	}
 	// The packet's expiry: the lease's for a live track, the end of the grace for speech

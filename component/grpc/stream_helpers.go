@@ -90,7 +90,7 @@ func contextWithSystemActor(ctx context.Context) context.Context {
 // (docs/public/operate/auth/account-tokens.md) and is asserted by
 // component/identity/accounttoken's own tests.
 func hasReservedTokenPrefix(token string) bool {
-	for _, p := range []string{"mql_pat_", "mql_wkr_", "mql_acct_"} {
+	for _, p := range []string{"mql_pat_", "mql_wkr_", "mql_acct_", auth.CallsWorkerTokenPrefix} {
 		if strings.HasPrefix(token, p) {
 			return true
 		}

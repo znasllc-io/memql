@@ -252,6 +252,37 @@ builtin callsTranscriptPurged {
   stateVersion  string!  @description("The state version callTranscriptPurge answered: every removal of words recorded at or before it is marked purged.")
 }
 
+/// A person's own signed-in session only: the credential's token is shown ONCE in the reply and exists nowhere else, so a run (whose
+/// journal would keep it), the operator credential, a connector and any machine are refused. The caller's STORED role must be owner, read
+/// fresh (a session's claim of it does not count), and they must hold `execute app:deployables/calls`.
+@sdk
+@executor("integration.calls.workerCredentialCreate")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Mint a speech worker credential (mql_cwk_...). Owner only, in a person's own session, outside runs. The token is returned once and never stored; it reaches every deployable with processing on, through the three processing builtins only. Expires in at most 90 days.")
+builtin callsWorkerCredentialCreate {
+  /// The owner's name for the worker, 1 to 64 characters.
+  label string!
+  /// Days until it expires, 1 to 90. Absent means 90.
+  expiresInDays int
+}
+
+/// The owner's list of speech worker credentials: label, minter, expiry, revocation and first use, never a token or digest.
+@sdk
+@executor("integration.calls.workerCredentials")
+@requiresCapability("execute", "app:deployables/calls")
+@description("List speech worker credentials without any token or digest. Owner only, in a person's own session, outside runs.")
+builtin callsWorkerCredentials {
+}
+
+/// Revoke one speech worker credential: a worker holding it stops at its next call. Idempotent.
+@sdk
+@executor("integration.calls.workerCredentialRevoke")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Revoke a speech worker credential. Owner only, in a person's own session, outside runs. The worker stops at its next call.")
+builtin callsWorkerCredentialRevoke {
+  credentialId string!
+}
+
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second
 /// room-wide subscribe-only sampler token and an exact allowlist of the tracks with
 /// processing authority. Worker must filter publication SID AND participant identity.

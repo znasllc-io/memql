@@ -1,0 +1,115 @@
+package main
+
+import (
+	"context"
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
+
+	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
+	"github.com/znasllc-io/memql/sdk/go/client"
+)
+
+const workerToken = "mql_cwk_0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
+
+// helloServer answers a ClientHello and records the Authorization header of every stream. The
+// first stream is dropped after its hello (a server roll or a mesh hop); later ones stay open.
+type helloServer struct {
+	memqlv1.UnimplementedMemqlServiceServer
+	mu      sync.Mutex
+	headers []string
+}
+
+func (s *helloServer) Stream(stream memqlv1.MemqlService_StreamServer) error {
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	s.mu.Lock()
+	s.headers = append(s.headers, md.Get("authorization")...)
+	first := len(s.headers) == 1
+	s.mu.Unlock()
+	msg, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	if err = stream.Send(&memqlv1.MemqlServerMessage{CorrelateTo: msg.GetMessageId(),
+		Payload: &memqlv1.MemqlServerMessage_ServerHello{ServerHello: &memqlv1.ServerHello{NodeId: "n"}}}); err != nil {
+		return err
+	}
+	if first {
+		return nil
+	}
+	<-stream.Context().Done()
+	return nil
+}
+
+func (s *helloServer) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.headers...)
+}
+
+func startHelloServer(t *testing.T) (*helloServer, string) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server, hello := grpc.NewServer(), &helloServer{}
+	memqlv1.RegisterMemqlServiceServer(server, hello)
+	go func() { _ = server.Serve(lis) }()
+	t.Cleanup(server.Stop)
+	return hello, "grpc://" + lis.Addr().String()
+}
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+func TestBridgeSendsTheCallsWorkerScheme(t *testing.T) {
+	hello, endpoint := startHelloServer(t)
+	cfg, err := configuration(env(map[string]string{"MEMQL_WORKER_ENDPOINT": endpoint, "MEMQL_WORKER_ALLOW_LOCAL": "1", "MEMQL_WORKER_CALLS_CREDENTIAL": workerToken}))
+	require.NoError(t, err)
+	require.Equal(t, "CallsWorker", cfg.AuthScheme)
+	_, closeConn, err := connect(context.Background(), cfg)
+	require.NoError(t, err)
+	defer closeConn()
+	require.Equal(t, []string{"CallsWorker " + workerToken}, hello.seen())
+
+	// The operator token keeps the scheme it always had.
+	op, err := configuration(env(map[string]string{"MEMQL_WORKER_ENDPOINT": endpoint, "MEMQL_WORKER_ALLOW_LOCAL": "1", "MEMQL_WORKER_OPERATOR_TOKEN": "operator-token"}))
+	require.NoError(t, err)
+	require.Empty(t, op.AuthScheme)
+}
+
+func TestBridgeRefusesBothCredentials(t *testing.T) {
+	base := map[string]string{"MEMQL_WORKER_ENDPOINT": "https://api.example"}
+	for name, extra := range map[string]map[string]string{
+		"both":                     {"MEMQL_WORKER_CALLS_CREDENTIAL": workerToken, "MEMQL_WORKER_OPERATOR_TOKEN": "operator-token"},
+		"neither":                  {},
+		"a credential of no shape": {"MEMQL_WORKER_CALLS_CREDENTIAL": "not-a-worker-token"},
+	} {
+		m := map[string]string{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		_, err := configuration(env(m))
+		require.Error(t, err, name)
+		require.NotContains(t, err.Error(), workerToken, name)
+	}
+}
+
+func TestBridgeReconnectsAfterTheStreamDrops(t *testing.T) {
+	hello, endpoint := startHelloServer(t)
+	cfg, err := configuration(env(map[string]string{"MEMQL_WORKER_ENDPOINT": endpoint, "MEMQL_WORKER_ALLOW_LOCAL": "1", "MEMQL_WORKER_CALLS_CREDENTIAL": workerToken}))
+	require.NoError(t, err)
+	cfg.Reconnect = &client.ReconnectConfig{InitialDelay: 10 * time.Millisecond, MaxDelay: 50 * time.Millisecond, MaxAttempts: 20}
+	_, closeConn, err := connect(context.Background(), cfg)
+	require.NoError(t, err)
+	defer closeConn()
+	require.Eventually(t, func() bool { return len(hello.seen()) >= 2 }, 10*time.Second, 20*time.Millisecond, "the stream was not redialed")
+	for _, h := range hello.seen() {
+		require.Equal(t, "CallsWorker "+workerToken, h, "a redial changed the scheme or the credential")
+	}
+}

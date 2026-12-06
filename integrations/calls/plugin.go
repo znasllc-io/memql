@@ -98,6 +98,16 @@ func (a engineAdapter) Execute(ctx context.Context, query string) (any, error) {
 	return a.engine.Execute(ctx, query)
 }
 
+// StoredRoleIsOwner is the engine's read of a person's STORED role, which the speech worker
+// credential's mint gate asks (worker_credential.go). An engine that cannot answer is no owner:
+// the gate fails closed.
+func (a engineAdapter) StoredRoleIsOwner(ctx context.Context, userID string) (bool, error) {
+	if reader, ok := a.engine.(storedOwnerReader); ok {
+		return reader.StoredRoleIsOwner(ctx, userID)
+	}
+	return false, nil
+}
+
 // RecordedAccountOfRow is the engine's own read of the account a row records, which the
 // store asks for a room's site on the first save of the room's media journal. An engine
 // that cannot answer it says the row records none, which marks nothing.
@@ -303,6 +313,26 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Description: "Set any of a deployable's calls limits; a limit not named keeps its value. Durations are whole seconds. Returns the effective limits.",
 			Handler:     i.handlePolicySet,
 			ArgsSchema:  policySetArgsSchema(),
+		},
+		{
+			Name:        "workerCredentialCreate",
+			Description: "Mint a speech worker credential (mql_cwk_...). A person's own session holding the stored owner role, outside runs. The token is returned once and never stored.",
+			Handler:     i.handleWorkerCredentialCreate,
+			ArgsSchema: map[string]string{
+				"label":         "string (required) -- the owner's name for the worker, 1 to 64 characters.",
+				"expiresInDays": "integer (optional) -- 1 to 90; absent means 90.",
+			},
+		},
+		{
+			Name:        "workerCredentials",
+			Description: "List speech worker credentials, never a token or digest. Owner only, in a person's own session.",
+			Handler:     i.handleWorkerCredentials,
+		},
+		{
+			Name:        "workerCredentialRevoke",
+			Description: "Revoke a speech worker credential; the worker stops at its next call. Owner only, in a person's own session.",
+			Handler:     i.handleWorkerCredentialRevoke,
+			ArgsSchema:  map[string]string{"credentialId": "string (required) -- the credential to revoke."},
 		},
 		{
 			Name:        "mediaServers",

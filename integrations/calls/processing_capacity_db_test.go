@@ -68,7 +68,7 @@ func TestLeaseRefusedPastTheManagersTalkLoad(t *testing.T) {
 	require.NotNil(t, got)
 	require.Equal(t, 300, got.Capacity)
 	require.Equal(t, 206, got.Leased)
-	require.Empty(t, got.CredentialID, "the credential id stays empty until E10 (Ruling 5)")
+	require.Empty(t, got.CredentialID, "the cluster owner path names no credential; a worker lease fills it (worker_credential_db_test.go)")
 
 	// A renewal is never refused for load, even when the manager now declares less than it
 	// carries: ending a lease would cut speech mid-call.

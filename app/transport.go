@@ -20,6 +20,7 @@ import (
 	"github.com/znasllc-io/memql/component/memql/sense"
 	"github.com/znasllc-io/memql/component/server"
 	"github.com/znasllc-io/memql/component/server/memqlws"
+	"github.com/znasllc-io/memql/integrations/calls"
 )
 
 // transportBase creates the gRPC server, WebSocket bridge, and gateway middleware.
@@ -275,7 +276,20 @@ func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 	// where a PAT does not. This is what lets the in-cluster deploy gate
 	// run its authenticated query. See component/grpc/
 	// service_account_stream_interceptor.go.
-	serviceAccountChecked := memqlgrpc.NewServiceAccountStreamInterceptor(operatorChecked, a.identityVerifier, a.Logger)
+	// Calls speech worker: Authorization "CallsWorker mql_cwk_..." is resolved against the
+	// credential's own row, never the verifier, and pinned to the three processing constructs
+	// (component/grpc/calls_worker_stream_interceptor.go; docs/public/operate/auth/
+	// calls-worker-credential.md). The calls integration is looked up per stream, not captured,
+	// because integrations are wired after the transport; a node without it answers
+	// Unavailable and admits nothing.
+	workerChecked := memqlgrpc.NewCallsWorkerAwareStreamInterceptor(operatorChecked, func(ctx context.Context, token string) (auth.CallsWorker, error) {
+		integration, ok := a.engine.IntegrationByName("calls").(*calls.Integration)
+		if !ok || integration == nil {
+			return auth.CallsWorker{}, auth.ErrCallsWorkerUnavailable
+		}
+		return integration.ResolveWorkerCredential(ctx, token)
+	}, a.Logger)
+	serviceAccountChecked := memqlgrpc.NewServiceAccountStreamInterceptor(workerChecked, a.identityVerifier, a.Logger)
 	// Anonymous: a stream carrying NO credential at all, on a cluster
 	// whose operator opted into having an anonymous surface (epic
 	// memql#4541, D4). Default OFF, and off it is a pass-through --

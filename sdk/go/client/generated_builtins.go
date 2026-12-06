@@ -1550,6 +1550,72 @@ func CallsTestKeyCreateBuild(args CallsTestKeyCreateArgs) string {
 	return b.String()
 }
 
+// CallsWorkerCredentialCreate -- A person's own signed-in session only: the credential's token is shown ONCE in the reply and exists nowhere else, so a run (whose journal would keep it), the operator credential, a connector and any machine are refused. The caller's STORED role must be owner, read fresh (a session's claim of it does not count), and they must hold `execute app:deployables/calls`.
+type CallsWorkerCredentialCreateArgs struct {
+	// The owner's name for the worker, 1 to 64 characters.
+	Label string
+	// Days until it expires, 1 to 90. Absent means 90.
+	ExpiresInDays    int
+	ExpiresInDaysSet bool // set true to send an explicit zero; nonzero values are always sent
+}
+
+// CallsWorkerCredentialCreate calls the engine builtin callsWorkerCredentialCreate.
+func (qc *QueryClient) CallsWorkerCredentialCreate(ctx context.Context, args CallsWorkerCredentialCreateArgs) (*Result, error) {
+	call := CallsWorkerCredentialCreateBuild(args)
+	return qc.executeNamed(ctx, "callsWorkerCredentialCreate", call)
+}
+
+func CallsWorkerCredentialCreateBuild(args CallsWorkerCredentialCreateArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsWorkerCredentialCreate(")
+	b.WriteString("label: ")
+	b.WriteString(quoteMemQL(args.Label))
+	if args.ExpiresInDaysSet || args.ExpiresInDays != 0 {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("expiresInDays: ")
+		b.WriteString(fmt.Sprintf("%v", args.ExpiresInDays))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsWorkerCredentialRevoke -- Revoke one speech worker credential: a worker holding it stops at its next call. Idempotent.
+type CallsWorkerCredentialRevokeArgs struct {
+	CredentialId string
+}
+
+// CallsWorkerCredentialRevoke calls the engine builtin callsWorkerCredentialRevoke.
+func (qc *QueryClient) CallsWorkerCredentialRevoke(ctx context.Context, args CallsWorkerCredentialRevokeArgs) (*Result, error) {
+	call := CallsWorkerCredentialRevokeBuild(args)
+	return qc.executeNamed(ctx, "callsWorkerCredentialRevoke", call)
+}
+
+func CallsWorkerCredentialRevokeBuild(args CallsWorkerCredentialRevokeArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsWorkerCredentialRevoke(")
+	b.WriteString("credentialId: ")
+	b.WriteString(quoteMemQL(args.CredentialId))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsWorkerCredentials -- The owner's list of speech worker credentials: label, minter, expiry, revocation and first use, never a token or digest.
+type CallsWorkerCredentialsArgs struct {
+}
+
+// CallsWorkerCredentials calls the engine builtin callsWorkerCredentials.
+func (qc *QueryClient) CallsWorkerCredentials(ctx context.Context, args CallsWorkerCredentialsArgs) (*Result, error) {
+	call := CallsWorkerCredentialsBuild(args)
+	return qc.executeNamed(ctx, "callsWorkerCredentials", call)
+}
+
+func CallsWorkerCredentialsBuild(args CallsWorkerCredentialsArgs) string {
+	_ = args
+	return "builtin callsWorkerCredentials()"
+}
+
 // CampaignActivateEmailRule -- Generate an event-email rule's automation construct and arm it (memql#4829). The generator is a DETERMINISTIC template over the rule's form -- the LLM authoring path stays off, because a rule that mails strangers is not a place for a model to improvise and a deterministic generator is one a person can read the output of. The generated .memql goes through the ordinary authoring pipeline: bundle, validate, activate. Activation takes effect IMMEDIATELY rather than at next boot. The rule row records the bundle and construct it produced; on refusal it records the engine's own sentence on lastError and the rule goes to 'failed' rather than silently staying draft.
 type CampaignActivateEmailRuleArgs struct {
 	// The rule to generate and arm. The caller must own it: the generated construct runs under the AUTHOR's envelope, so who armed it decides what it can read.

@@ -86,6 +86,12 @@ type liveEngine struct{ e *memql.MemQLEngine }
 
 func (l liveEngine) Execute(ctx context.Context, q string) (any, error) { return l.e.Execute(ctx, q) }
 
+// StoredRoleIsOwner is the engine's own stored-role read, which the worker credential's mint
+// gate asks (worker_credential.go).
+func (l liveEngine) StoredRoleIsOwner(ctx context.Context, userID string) (bool, error) {
+	return l.e.StoredRoleIsOwner(ctx, userID)
+}
+
 func bootEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB, *Integration) {
 	t.Helper()
 	s := &sharedBoot

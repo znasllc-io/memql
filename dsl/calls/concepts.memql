@@ -298,6 +298,27 @@ concept scheduledCall {
   @relationship(type="references", as="bookedWith", field="keyId", target=key, direction="outgoing")
 }
 
+/// A SPEECH WORKER CREDENTIAL (calls capacity Task E10; docs/public/operate/auth/calls-worker-credential.md):
+/// what the media worker presents as `Authorization: CallsWorker mql_cwk_<43>` on the worker stream. CLUSTER-OWNED and
+/// NAMING NO SITE, on the owner's decision of 2026-12-06: the worker reaches every deployable, in any account, whose
+/// calls policy has processingEnabled on, through exactly the three processing builtins and nothing else. Only the
+/// token's digest (calls.Digest under the key pepper) is stored; the token is shown once at minting and never again.
+/// `mintedBy` is the person who minted it, for the audit trail and the list. A credential is revoked by `revokedAt` and
+/// stops at the worker's next call; `expiresAt` is at most 90 days after minting. `firstUsedAt` is stamped once, on the
+/// first stream that presents it. Server-written and client-unreadable.
+@serverWritten
+@rowAuthz(clusterOwner)
+@displayCard(primary="label", secondary="mintedBy")
+@belongsTo(cluster)
+concept workerCredential {
+  label  string!  @maxLength(64)  @description("The minting owner's name for the worker, shown in the list.")
+  mintedBy  string!  @description("The id of the person who minted it; the credential grants that person's authority to nobody.")
+  digest  string!  @maxLength(64)  @pattern("^[0-9a-f]{64}$")  @description("calls.Digest of the whole token under the key pepper; the token itself is never stored.")
+  expiresAt  datetime!
+  revokedAt  datetime
+  firstUsedAt  datetime
+}
+
 /// A MEDIA SERVER: one LiveKit-compatible server rooms are placed on. CLUSTER-OWNED: the cluster owner
 /// manages the fleet, and no site owns one. `credentialSecret` NAMES a secret (it is not the secret): the
 /// value is read through the secret store at use. Server-written and client-unreadable.
