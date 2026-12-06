@@ -483,11 +483,16 @@ told, so a pool hovering at 80% is not told on every crossing. **Known approxima
 transcribed call nobody speaks in has the same hold, so a silent one can read as unserved and
 cost one hourly notice.
 
-**Sending (`callsCapacityNotify`).** The kind is claimed under the gate
-`calls.capacity.notice.<kind>` and the gate is released before sending (a mail takes seconds).
-A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
+**Sending (`callsCapacityNotify`).** The kind is claimed under two gates taken in one call: its
+own, `calls.capacity.notice.<kind>`, and `calls.capacity.notice.emailcap`, shared by every kind.
+Both are held through the mail and the record, so the day's count of mails is read and spent
+under one lock: two different kinds sent at once from two replicas against a day already at 3
+yield one mail and one capped notice, never a fifth mail. A notice is rare and a mail takes
+seconds, so the serialization costs nothing that matters. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
 any real cadence), and sends nothing. A failed send records nothing and is tried again after 30
-minutes. Mail goes to the person the primary account names as its owner, an active user holding
+minutes. **Known limit:** a failed mail also skips the Discord post for that window; posting on
+failure would repeat the post at every 30-minute retry (each claim has its own request id), and
+recording a Discord-only notice would stop the mail from being retried. Mail goes to the person the primary account names as its owner, an active user holding
 the owner role (`MemQLEngine.NamedPrimaryOwner`), and nobody else; with none, or no address,
 the notice is settled (recorded, nothing sent) so it is not asked about again. At most 4 emails
 go in any 24 hours besides the monthly report: a notice past the cap still goes to Discord and
@@ -498,7 +503,13 @@ holds the URL), and nothing is staged while that secret does not exist. The glob
 at capacity now, transcription trouble, a full pool). The notice log and claims are the
 `calls_capacity_notice_log` and `calls_capacity_notice_claims` tables (migration
 `20261206030000`). Not verified in production: no real webhook or mailbox was configured.
-Tests: `integrations/calls/capacity_notices_db_test.go`, `app/calls_capacity_notices_wiring_test.go`.
+The transcription report counts dropped-speech events under their recorded key
+`transcription_behind:talk_load`. Tests: the shipped automations are run by the engine's own
+executor (`TestTheShipped...`), the cap under concurrency
+(`TestTheEmailCapHoldsAcrossKindsOnTwoReplicas`), the behind key
+(`TestTranscriptionBehindEventsReachTheReportAndTheNotice`),
+`component/memql/account_stand_in_db_test.go` (`NamedPrimaryOwner`),
+`integrations/calls/capacity_notices_db_test.go`, `app/calls_capacity_notices_wiring_test.go`.
 
 What the repair reads, and why (Ruling 34). A room's hold is judged on every 30-second pass,
 from the open rooms the reconcile pass already read (a room that is not among them is read by

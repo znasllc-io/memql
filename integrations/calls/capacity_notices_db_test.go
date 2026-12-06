@@ -33,17 +33,23 @@ import (
 //
 // runPass is the notifyCallsCapacity automation's body spelled in Go: it asks the report, runs
 // the same logics the automation runs through the engine's own logic runner, and sends each
-// notice through the real builtin handler. TestTheNoticeAutomationsCallWhatThePassRuns holds the
-// automation source to that shape, so the two cannot drift silently.
+// notice through the real builtin handler. It exists for the cadence tests, which need to move
+// the clock between passes; the SHIPPED automations are run by the engine's own executor in
+// TestTheShippedNoticeAutomationSendsThroughTheEngine and its monthly sibling, so a wrong field
+// name or an actor mismatch cannot hide behind this replica. TestTheNoticeAutomationsCallWhatThePassRuns
+// holds the automation source to the replica's shape.
 
 // noticeSink is the fake notifier: what would have been mailed.
 type noticeSink struct {
 	mu   sync.Mutex
 	sent []CapacityNotice
 	err  error
+	// delay holds a send open, so two concurrent sends overlap the way two slow mails do.
+	delay time.Duration
 }
 
 func (n *noticeSink) notify(_ context.Context, c CapacityNotice) error {
+	time.Sleep(n.delay)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.err != nil {
@@ -409,6 +415,15 @@ func TestDiscordRowNamesTheSecretNotTheURL(t *testing.T) {
 		return
 	}
 	ctx := context.Background()
+	// The fake sealed secret and the staged row live in the shared table: take both away when
+	// the test ends, by the secret's name and by the staged row's concept, never by a scan of
+	// every row.
+	t.Cleanup(func() {
+		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", globalSecretConcept).
+			Where("payload->>'name' = ?", noticeDiscordSecret).Exec(context.Background())
+		_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", "v1:platform:outboundRequest").
+			Where("payload::text LIKE ?", "%Subject "+cw.suffix+"%").Exec(context.Background())
+	})
 	const hook = "https://discord.test/api/webhooks/1234/TOKENMARKERNEVERINARROW"
 	require.NoError(t, cw.calls.store.sealSecret(ctx, noticeDiscordSecret, hook, "capacity notice test webhook"))
 	got, err := cw.calls.handleCapacityNotify(automationCtx(noticeAutomation, cw.suffix), map[string]any{
@@ -419,6 +434,7 @@ func TestDiscordRowNamesTheSecretNotTheURL(t *testing.T) {
 
 	var payloads []string
 	require.NoError(t, cw.db.NewSelect().TableExpr(`"MemoryNodes"`).ColumnExpr(`payload::text`).
+		Where("concept = ?", "v1:platform:outboundRequest").
 		Where(`payload::text LIKE ?`, "%Subject "+cw.suffix+"%").Scan(ctx, &payloads))
 	require.NotEmpty(t, payloads, "no staged row")
 	joined := strings.Join(payloads, "\n")
@@ -427,6 +443,7 @@ func TestDiscordRowNamesTheSecretNotTheURL(t *testing.T) {
 	require.Contains(t, joined, "<@&4242>", "the mention leads the post")
 	require.NotContains(t, joined, "TOKENMARKERNEVERINARROW")
 	require.NotContains(t, joined, "discord.test")
+	// The webhook URL may sit only in the sealed secret's ciphertext, never in plain text.
 	require.Zero(t, countRowsContaining(t, cw, "TOKENMARKERNEVERINARROW"), "the webhook URL is readable in a stored row")
 }
 
@@ -515,4 +532,112 @@ func TestTheNoticeAutomationsCallWhatThePassRuns(t *testing.T) {
 	} {
 		require.Contains(t, src, want)
 	}
+}
+
+// runShipped runs the SHIPPED automation by name through the engine's own loader and executor,
+// which install the automation's own engine actor and call the engine's own builtin dispatch,
+// into the integration the engine registered (the shared boot's), moved onto the world's clock
+// with the world's fake notifier. A wrong field name, a nil test or an actor-name mismatch with
+// noticeAutomation fails here, which the Go replica above could not see.
+func (cw *callWorld) runShipped(name string, sink *noticeSink) *automations.AutomationExecution {
+	cw.t.Helper()
+	reg := sharedBoot.in
+	prevClock, prevNotify, prevVar := reg.clock, reg.capacityNotifier(), reg.resolveVariable
+	reg.clock, reg.resolveVariable = cw.clock.Now, cw.calls.resolveVariable
+	reg.SetCapacityNotifier(sink.notify)
+	cw.t.Cleanup(func() { reg.clock, reg.resolveVariable = prevClock, prevVar; reg.SetCapacityNotifier(prevNotify) })
+	previous := cw.eng.LogicRunner()
+	cw.eng.SetLogicRunner(automations.NewLogicRunner(cw.eng, steps.NewRegistry(), cw.eng.Logger))
+	defer cw.eng.SetLogicRunner(previous)
+
+	loader := automations.NewLoader(automations.LoaderOptions{Logger: cw.eng.Logger})
+	automation, err := loader.LoadByName(name)
+	require.NoError(cw.t, err)
+	exec := automations.NewExecutor(automations.ExecutorOptions{Engine: cw.eng, Logger: cw.eng.Logger, StepRegistry: steps.NewRegistry()})
+	defer exec.Close()
+	result, err := exec.Execute(context.Background(), automation, "test")
+	require.NoError(cw.t, err)
+	require.Equal(cw.t, "completed", result.Status, "the shipped automation %s failed: %s", name, result.Error)
+	return result
+}
+
+// TestTheShippedNoticeAutomationSendsThroughTheEngine: the real notifyCallsCapacity, run by the
+// engine's executor as itself, mails the hot notice once and records it.
+func TestTheShippedNoticeAutomationSendsThroughTheEngine(t *testing.T) {
+	cw, sink := noticeWorld(t, "noteshipped")
+	if cw == nil {
+		return
+	}
+	cw.fill(cw.farBase(), 60, worldSeats*80/100, 0)
+	cw.runShipped("notifyCallsCapacity", sink)
+	require.Equal(t, []string{"hot:seats"}, sink.kinds(), "the shipped automation mailed something else")
+	cw.runShipped("notifyCallsCapacity", sink)
+	require.Len(t, sink.kinds(), 1, "told again on the next pass")
+}
+
+// TestTheShippedMonthlyAutomationSendsTheReport: the real reportCallsCapacityMonthly mails the
+// monthly kind and nothing else.
+func TestTheShippedMonthlyAutomationSendsTheReport(t *testing.T) {
+	cw, sink := noticeWorld(t, "noteshippedm")
+	if cw == nil {
+		return
+	}
+	cw.runShipped("reportCallsCapacityMonthly", sink)
+	require.Equal(t, []string{noticeMonthlyKind}, sink.kinds())
+	require.Contains(t, sink.last().Body, "Week 1:")
+}
+
+// TestTranscriptionBehindEventsReachTheReportAndTheNotice: a dropped-speech event recorded by
+// the real recording path (noteDroppedRange, dimension talk_load) is counted by the report,
+// judged "behind" by the logic and named in the body. Before the fix the report read the
+// undimensioned key and always counted 0.
+func TestTranscriptionBehindEventsReachTheReportAndTheNotice(t *testing.T) {
+	cw, sink := noticeWorld(t, "notebehind")
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	cw.calls.service.noteDroppedRange(ctx, roomRow{SiteID: cw.site}, &processingJournal{}, processingEvent{}, cw.clock.Now())
+	nodes, err := cw.calls.handleCapacityReport(automationCtx(noticeAutomation, cw.suffix), nil, 0)
+	require.NoError(t, err)
+	report := nodeMap(t, nodes[0].Payload)
+	speech := report["transcription"].(map[string]any)
+	require.EqualValues(t, 1, speech["behindEvents"], "the recorded event was not counted")
+	plan := cw.runLogic("capacityTranscriptionNotices", map[string]any{"transcription": speech, "destination": report["destination"]})
+	require.NotNil(t, plan["behind"], "no behind notice for a recorded dropped-speech event")
+	cw.runPass(cw.calls)
+	require.Contains(t, sink.kinds(), "transcription_behind")
+	require.Contains(t, sink.last().Body, "1 dropped-speech events")
+}
+
+// TestTheEmailCapHoldsAcrossKindsOnTwoReplicas: with the day already at 3 mails, two DIFFERENT
+// kinds sent at once from two service instances yield one mail and one capped notice, not two
+// mails (a fifth would break the owner's cap).
+func TestTheEmailCapHoldsAcrossKindsOnTwoReplicas(t *testing.T) {
+	cw, sinkA := noticeWorld(t, "notecapconc")
+	if cw == nil {
+		return
+	}
+	other, sinkB := noticeReplica(t, cw)
+	for _, k := range []string{"over:seats", "over:calls", "over:talk_load"} {
+		notifyDirect(t, cw, k)
+	}
+	sinkA.mu.Lock()
+	sinkA.sent = nil
+	sinkA.mu.Unlock()
+	sinkA.delay, sinkB.delay = 400*time.Millisecond, 400*time.Millisecond
+	var wg sync.WaitGroup
+	for in, k := range map[*Integration]string{cw.calls: "hot:seats", other: "hot:calls"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := in.handleCapacityNotify(automationCtx(noticeAutomation, cw.suffix), map[string]any{"kind": k, "subject": "s " + k, "body": "b " + k}, 0)
+			require.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 1, len(sinkA.kinds())+len(sinkB.kinds()), "the day went past four mails: %v %v", sinkA.kinds(), sinkB.kinds())
+	var n int
+	require.NoError(t, cw.db.QueryRowContext(context.Background(), `SELECT count(*) FROM calls_capacity_notice_log WHERE emailed`).Scan(&n))
+	require.Equal(t, 4, n)
 }

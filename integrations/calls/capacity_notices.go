@@ -457,6 +457,14 @@ func (s *Service) capacityReport(ctx context.Context, now time.Time) (map[string
 // called unavailable.
 const uncoveredAfter = 2 * time.Minute
 
+// behindDimension is the dimension noteDroppedRange records a dropped-speech event under
+// (capacityEventCounts keys an event "kind:dimension"), so the report reads the same key.
+const behindDimension = "talk_load"
+
+// noticeEmailCapGate is the one gate every kind takes beside its own, so the 4-a-day mail cap
+// is counted and spent under one lock across kinds and replicas.
+const noticeEmailCapGate = "calls.capacity.notice.emailcap"
+
 func (s *Service) transcriptionReport(ctx context.Context, now time.Time, last map[string]noticeLast) (map[string]any, error) {
 	reports, err := s.store.workerReports(ctx, now.Add(-workerReportWindow))
 	if err != nil {
@@ -504,7 +512,7 @@ func (s *Service) transcriptionReport(ctx context.Context, now time.Time, last m
 	}
 	return map[string]any{
 		"configured": s.talkLoad > 0, "rooms": needing, "uncoveredRooms": uncovered, "oldestUncoveredSeconds": oldest,
-		"behindEvents": counts[eventTranscriptionBehind], "maxLagSeconds": maxLag, "maxBacklogSeconds": maxBacklog, "workers": workers,
+		"behindEvents": counts[eventTranscriptionBehind+":"+behindDimension], "maxLagSeconds": maxLag, "maxBacklogSeconds": maxBacklog, "workers": workers,
 		"last": map[string]any{
 			"behind":      map[string]any{"ageSeconds": ageSeconds(last["transcription_behind"].At, now)},
 			"unavailable": map[string]any{"ageSeconds": ageSeconds(last["transcription_unavailable"].At, now)},
@@ -593,13 +601,17 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 	now := i.now()
 	ledger := memql.ContextWithFreshRead(ctx)
 
-	// Under the kind's gate: judge, then claim.
-	release, err := s.gates(ctx, "calls.capacity.notice."+kind)
+	// Under the kind's gate AND the shared cap gate, taken in one call (sorted, so two kinds
+	// never deadlock): judge, claim, count the day's mail, send, record. The cap gate is held
+	// across the one mail on purpose: counting under a gate released before the send let two
+	// kinds both read 3 and both send (a fourth and a fifth). A notice is rare and a mail is
+	// seconds, so the serialization costs nothing that matters.
+	release, err := s.gates(ctx, "calls.capacity.notice."+kind, noticeEmailCapGate)
 	if err != nil {
 		return nil, i.failed("capacityNotify", kind, err)
 	}
+	defer release()
 	reason, claimedAt := func() (string, time.Time) {
-		defer release()
 		lasts, e := s.store.lastNotices(ledger)
 		if e != nil {
 			err = e
@@ -628,7 +640,7 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 		return i.node("capacityNotify", map[string]any{"sent": false, "reason": reason})
 	}
 
-	// Outside the gate: mail, then Discord.
+	// Still under both gates: mail, then Discord.
 	emailed := false
 	sentToday, err := s.store.noticeEmailsSince(ledger, now.Add(-24*time.Hour))
 	if err != nil {
@@ -642,6 +654,9 @@ func (i *Integration) handleCapacityNotify(ctx context.Context, args map[string]
 		case errors.Is(e, ErrNoCapacityNoticeRecipient):
 			// Settled: nobody to mail, so record it and stop asking.
 		default:
+			// Known limit: a failed mail also skips this window's Discord post. Posting on
+			// failure would repeat the post at every 30-minute retry (each claim has its own
+			// request id), and recording a Discord-only notice would stop the mail retry.
 			i.logger.Warn("calls: a capacity notice could not be mailed; it is tried again later", "component", pluginName, "kind", kind, "reason", failureReason(e))
 			return i.node("capacityNotify", map[string]any{"sent": false, "reason": "send_failed"})
 		}
