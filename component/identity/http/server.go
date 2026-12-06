@@ -4,7 +4,7 @@
 //
 // Routes mounted by Server.Mount:
 //
-//	POST /auth/magic-link  -- issue a magic link (or access request)
+//	POST /auth/magic-link  -- issue a magic link (or access request); application/json bodies only
 //	GET  /auth/complete    -- consume a magic link, redirect to client
 //	POST /oauth/token      -- redeem auth code for tokens
 //	POST /register         -- RFC 7591 dynamic client registration (public clients)
@@ -344,7 +344,9 @@ func (s *Server) effectiveTokenSettings(ctx context.Context) identity.LiveTokenS
 // POST /auth/magic-link is additionally wrapped in s.Abuse when one
 // is configured: per-IP rate limit, Cloudflare Turnstile verification,
 // disposable-email blocklist, MX-record validation, and risk scoring.
-// See component/identity/abuse for the per-defense breakdown.
+// See component/identity/abuse for the per-defense breakdown. Its
+// media-type check (requireJSONBody) runs before that stack, and both
+// run inside cors(), so an allowlisted client can read their refusals.
 func (s *Server) Mount(mux *http.ServeMux) {
 	if s == nil || mux == nil {
 		return
@@ -364,13 +366,27 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /.well-known/webauthn", wrap(s.handleWebAuthnOrigins))
 
-	magicLink := http.HandlerFunc(s.cors(s.handleMagicLink))
-	var magicLinkHandler http.Handler = magicLink
+	// POST /auth/magic-link, outside in: cors(), the media-type check, the
+	// anti-abuse stack, the handler.
+	//
+	// EVERY ANSWER THE ROUTE GIVES IS WRITTEN INSIDE cors() (2026-12-06;
+	// TestAnAllowlistedClientCanReadTheAntiAbuseRefusals): the handler's, the
+	// type check's refusal and the stack's. The stack used to wrap
+	// cors(handleMagicLink), so its refusals carried no CORS headers and the
+	// browser kept them from an allowlisted client, which saw a failed fetch
+	// where the API had refused. cors() adds headers and refuses nothing, so
+	// running it first costs a request the stack refuses at most the granted-
+	// origins read, which is cached (cors.go).
+	//
+	// The type check goes outside the anti-abuse stack, so a request it
+	// refuses spends nothing of its IP address's budget (magic_link.go).
+	var magicLink http.Handler = http.HandlerFunc(s.handleMagicLink)
 	if s.Abuse != nil {
-		magicLinkHandler = s.Abuse.Wrap(magicLink)
+		magicLink = s.Abuse.Wrap(magicLink)
 	}
+	magicLink = s.requireJSONBody(magicLink)
 
-	mux.Handle("POST /auth/magic-link", wrapHandler(magicLinkHandler))
+	mux.Handle("POST /auth/magic-link", wrapHandler(http.HandlerFunc(s.cors(magicLink.ServeHTTP))))
 	mux.HandleFunc("OPTIONS /auth/magic-link", wrap(s.cors(s.handleOptions)))
 	// GET /auth/complete is mounted by component/identity/web now
 	// (memql#4302). It renders a confirmation page rather than consuming a

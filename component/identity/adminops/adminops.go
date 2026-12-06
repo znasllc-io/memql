@@ -519,7 +519,9 @@ func (a actor) userContext() auth.UserContext {
 // Audit
 // ---------------------------------------------------------------------------
 
-// emit writes exactly one audit event and returns its correlation id.
+// emit writes exactly one audit event and returns its correlation id. The
+// event names the address the request came from when the transport handed
+// one over (ContextWithSourceIP, source_ip.go).
 func (s *Service) emit(
 	ctx context.Context,
 	category identity.AuditCategory,
@@ -547,6 +549,7 @@ func (s *Service) emit(
 		TargetId:      targetID,
 		TargetEmail:   targetEmail,
 		Detail:        detail,
+		SourceIP:      sourceIPFrom(ctx),
 		Outcome:       outcome,
 		FailureReason: failureReason,
 		CorrelationId: eventID,

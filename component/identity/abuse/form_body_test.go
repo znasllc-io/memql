@@ -1,6 +1,7 @@
 package abuse
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -145,5 +146,54 @@ func TestRejectRendersHTMLForTheBrowserPath(t *testing.T) {
 		http.StatusTooManyRequests, FailureRateLimited, "203.0.113.1", "a@b.test", nil)
 	if ct := rec2.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("API rejection Content-Type = %q, want application/json", ct)
+	}
+}
+
+// THE JSON API KEEPS ITS ENVELOPE WHEN THE BROWSER RENDERER IS SET
+// (2026-12-06).
+//
+// One instance serves both issue routes, and the app sets RenderReject on it
+// for /login (app/integrations_identity.go). reject used to ask the renderer
+// whatever the route, so in production POST /auth/magic-link answered its
+// refusals with identity's HTML error page, which none of that API's clients
+// parse. The renderer is the browser route's; the API keeps the envelope.
+func TestTheJSONAPIKeepsItsEnvelopeWhenTheBrowserRendererIsSet(t *testing.T) {
+	rendered := 0
+	m := &Middleware{
+		RenderReject: func(w http.ResponseWriter, _ *http.Request, status int, _ string) {
+			rendered++
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte("<p>Too many sign-in attempts</p>"))
+		},
+	}
+
+	api := httptest.NewRecorder()
+	m.reject(api, httptest.NewRequest(http.MethodPost, "/auth/magic-link", strings.NewReader("")),
+		http.StatusTooManyRequests, FailureRateLimited, "203.0.113.1", "a@b.test", nil)
+	if rendered != 0 {
+		t.Errorf("the browser renderer answered POST /auth/magic-link")
+	}
+	if api.Code != http.StatusTooManyRequests {
+		t.Errorf("status %d, want 429", api.Code)
+	}
+	if ct := api.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("API refusal Content-Type = %q, want application/json", ct)
+	}
+	var envelope struct {
+		Error   string `json:"error"`
+		ErrorId string `json:"errorId"`
+	}
+	if err := json.Unmarshal(api.Body.Bytes(), &envelope); err != nil || envelope.Error != "request_blocked" || envelope.ErrorId == "" {
+		t.Errorf("API refusal body %q (decode error %v), want the request_blocked envelope with an errorId", api.Body.String(), err)
+	}
+
+	// The browser route still gets the renderer, so the check above is the
+	// route deciding and not a renderer that is never called.
+	page := httptest.NewRecorder()
+	m.reject(page, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("")),
+		http.StatusTooManyRequests, FailureRateLimited, "203.0.113.1", "a@b.test", nil)
+	if rendered != 1 {
+		t.Errorf("the browser renderer answered POST /login %d times, want once", rendered)
 	}
 }

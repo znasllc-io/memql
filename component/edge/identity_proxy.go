@@ -6,6 +6,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+
+	"github.com/znasllc-io/memql/component/edge/visit"
 )
 
 // identityXHRPaths are the identity JSON endpoints a browser must hit
@@ -99,6 +101,26 @@ func (h *Handler) serveIdentityXHR(w http.ResponseWriter, r *http.Request, site 
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
+			// IDENTITY HEARS THE VISITOR, NOT THE INGRESS (2026-12-06;
+			// TestIdentityKeysAnOSSignInOnItsVisitor). Rewrite has already
+			// dropped the X-Forwarded-For the ingress wrote, and SetXForwarded
+			// puts this hop's peer there: the ingress controller pod.
+			// Identity's per-IP sign-in budget reads that header, so every
+			// MemQL OS sign-in, which arrives through here, drew on the budget
+			// of one of a few pods, and anybody could spend it. Its audit
+			// and session rows recorded the pod as the person's address too.
+			//
+			// The address sent is the one the edge's own limits use
+			// (visit.ClientAddress): the right-most entry, the ingress's
+			// record of who connected, else the peer. A caller cannot choose
+			// it whether the ingress replaces the header or appends to it;
+			// copying the header on, the obvious fix, would hand identity the
+			// left-most entry, which a caller writes behind an ingress that
+			// appends. It goes alone, so identity finds the visitor however
+			// it reads the header.
+			if addr, ok := visit.ClientAddress(pr.In); ok {
+				pr.Out.Header.Set("X-Forwarded-For", addr.Unmap().String())
+			}
 			// Fetch omits Origin on same-origin GET. Supply the actual browser
 			// host for this safe read only; identity still checks its configured
 			// OS origin. Never synthesize an Origin for a write or replace one.

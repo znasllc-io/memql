@@ -12,6 +12,12 @@ import (
 )
 
 // extractRequestMeta extracts transport-level metadata from a gRPC stream context.
+//
+// Its ClientIP becomes geo.ip on every row written on the stream, so it is not
+// the address a security record names, and the two differ on purpose: it
+// ignores the bff WebSocket bridge's vouch (a MemQL OS stream reads as the
+// bridge's loopback) and takes the LEFT-most forwarded entry.
+// streamSourceAddress (source_address.go) is the one a security record reads.
 func extractRequestMeta(ctx context.Context) *nodeMetadata.RequestMeta {
 	rm := &nodeMetadata.RequestMeta{
 		Protocol: "grpc",

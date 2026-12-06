@@ -204,10 +204,47 @@ the page reports no token with nothing in identity's logs to explain it.
 `identityApiBaseUrl` is published EMPTY, which means same-origin: the browser
 resolves `/oauth/token`, `/auth/refresh`, `/auth/logout` and
 `/.well-known/jwks.json` against the site that served the page, and
-`component/edge`'s `serveIdentityXHR` forwards exactly those four paths to the
-identity binary. Sibling hosts that share a wildcard certificate and an IP
-otherwise HTTP/2-coalesce, and a Mac browser's `POST /oauth/token` lands on
-this site's SPA fallback -- 200 HTML, no access token (memql#4154).
+`component/edge`'s `serveIdentityXHR` forwards those four paths to the
+identity binary, along with the GitHub and Shopify completions, the identity
+pages MemQL OS asks for in its own representation (`/login` among them) and
+its passkey ceremonies (`identityXHRPaths`, `identityUIPaths`,
+`isIdentityPasskeyRequest` in `component/edge/identity_proxy.go`). Sibling
+hosts that share a wildcard certificate and an IP otherwise HTTP/2-coalesce,
+and a Mac browser's `POST /oauth/token` lands on this site's SPA fallback --
+200 HTML, no access token (memql#4154).
+
+**Identity hears the visitor's address** (2026-12-06). The relay hands
+identity one `X-Forwarded-For` entry: the address the edge's own limits use,
+the right-most entry the front door wrote, else the edge's peer
+(`visit.ClientAddress`). Identity's per-IP sign-in budget reads that header,
+and its audit and session rows record it. The relay used to send its own peer
+there, the ingress controller pod, so every sign-in from MemQL OS drew on the
+budget of one of a few pods, which anybody could spend, and identity recorded
+that pod as each person's address. Copying the front door's header on instead
+would let a caller choose the address behind an ingress that appends to the
+header. The test is `TestIdentityKeysAnOSSignInOnItsVisitor`
+(`component/edge/identity_proxy_client_address_test.go`).
+
+**The bff hears it too, and admin actions record it** (2026-12-06). The
+relay to the bff (`newBFFProxy`: the stream, shopper forms, access codes and
+calls) sends the same single entry where it used to send the ingress pod
+(`TestTheBFFHearsTheVisitor`, `component/edge/proxy_client_address_test.go`).
+The bff's WebSocket bridge opens each browser's stream to its own process, so
+the stream itself comes from loopback. The bridge therefore vouches for the
+address its request came from, in stream metadata carrying a key only that
+process holds, so a client cannot vouch for itself
+(`TestTheBridgeVouchesForTheAddressItsRequestCameFrom`,
+`component/server/memqlws/client_address_test.go`). Every identity admin
+action (`IdentityAdminMsg`: roles and profiles, invitations, enrolment links,
+recovery keys, tokens, cluster settings) records that address on each audit
+event it writes, and an enrolment link's row records it too
+(`TestAnAdminActionNamesTheAddressItCameFrom`,
+`component/grpc/identity_admin_source_address_test.go`). The rows a person
+writes do not: the `geo.ip` in their metadata stays the stream's own view,
+the bridge's loopback address, because the privacy notice describes a network
+address on security records and not on what a person writes. A caller inside
+the cluster can still reach the bff without passing the ingress and write the
+header itself; what it can misstate is where it was, never who it is.
 
 ### Clusters with authentication disabled
 
