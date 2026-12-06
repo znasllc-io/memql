@@ -8,6 +8,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 )
 
 // adminCookieName is the cookie that carries the JWT for an
@@ -39,23 +40,44 @@ type claimsCtxKey struct{}
 //   - Not a person's own session -> 403 with audit event
 //     admin_auth_forbidden, reason caller_class_<class>.
 //   - Wrong role     -> 403 with audit event admin_auth_forbidden.
+//   - Session no longer stands -> 401 with audit event admin_auth_failed,
+//     reason the refusal (session revoked / not found, account not active,
+//     token revoked).
+//   - Session could not be checked -> 503 with Retry-After, audit event
+//     admin_auth_failed, reason session_check_unavailable.
 //
 // # Which tokens it admits
 //
 // A person's own signed-in session (identity.IsPersonsOwnSession) whose role
-// claim is owner or admin. The class is decided before the role, and on its
-// own: the machine classes used to be refused here only because none of their
-// mints writes a role claim, which is an accident of the mints and not a
-// decision of the gate, and a class that did carry one was admitted. It
-// matters beyond this gate because handleEstablish, which asks the same
-// question, plants the token as memql_admin, the cookie every /me/* page
-// reads. Measured before the fix: a role-bearing token of an undefined class
-// was admitted here and established there (person_session_class_test.go).
+// claim is owner or admin, and whose session still stands. The class is
+// decided before the role, and on its own: the machine classes used to be
+// refused here only because none of their mints writes a role claim, which is
+// an accident of the mints and not a decision of the gate, and a class that
+// did carry one was admitted. It matters beyond this gate because
+// handleEstablish, which asks the same questions, plants the token as
+// memql_admin, the cookie every /me/* page reads. Measured before the fix: a
+// role-bearing token of an undefined class was admitted here and established
+// there (person_session_class_test.go).
 //
-// Known limitation: this gate does not ask whether the session still stands
-// (component/identity/verifier/standing.go). Behind it is only the 410 that
-// says where the console went, and the /me/* pages that read the cookie
-// handleEstablish sets do ask.
+// # The session must still stand
+//
+// A verified signature says the token was minted and has not expired. Whether
+// its person has since signed out, been deactivated, or had their access
+// changed is on the rows, and this gate asks the question the /me/* pages ask,
+// through the same function (identityweb.Server.SessionStanding, which reads
+// the session by the token's `sid` and the person by its `sub`). It is asked
+// last, so a token refused for its class or role costs no read. Until
+// 2026-12-06 it was not asked here, and a token of a session its person had
+// signed out of was admitted for the rest of its life
+// (session_standing_test.go).
+//
+//   - A refusal is answered as an expired token is: 401, and a browser that
+//     presented the token as its cookie has the cookie cleared, since nothing
+//     will admit that token again.
+//   - A check that could not be made is neither: 503 with Retry-After, and no
+//     cookie is touched (writeStandingUnavailable). Going ahead would let a
+//     revoked session in whenever the database is slow; a 401 would sign out
+//     a session nothing is known to be wrong with.
 func (s *AdminServer) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := extractAdminToken(r)
@@ -104,6 +126,37 @@ func (s *AdminServer) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			})
 			s.writeAuthError(w, r, http.StatusForbidden,
 				"Your account is signed in but does not have admin access.")
+			return
+		}
+
+		// Last: the one question that reads rows (see "The session must still
+		// stand" above).
+		if err := s.WebServer.SessionStanding(r.Context(), claims); err != nil {
+			if verifier.StandingRefused(err) {
+				s.audit(r, identity.AuditEvent{
+					Category:      identity.AuditCategoryAdmin,
+					Action:        "admin_auth_failed",
+					ActorUserId:   claims.Subject,
+					ActorEmail:    claims.Email,
+					ActorRole:     claims.Role,
+					Outcome:       identity.AuditOutcomeFailure,
+					FailureReason: err.Error(),
+				})
+				s.writeAuthError(w, r, http.StatusUnauthorized,
+					"Your session has ended. Sign in again to continue.")
+				return
+			}
+			s.Logger.Warn("admin gate: the session could not be checked", "error", err)
+			s.audit(r, identity.AuditEvent{
+				Category:      identity.AuditCategoryAdmin,
+				Action:        "admin_auth_failed",
+				ActorUserId:   claims.Subject,
+				ActorEmail:    claims.Email,
+				ActorRole:     claims.Role,
+				Outcome:       identity.AuditOutcomeFailure,
+				FailureReason: sessionCheckUnavailable,
+			})
+			s.writeStandingUnavailable(w, r)
 			return
 		}
 
@@ -219,6 +272,29 @@ func (s *AdminServer) writeAuthError(w http.ResponseWriter, r *http.Request, sta
 	}
 	target := "/admin/login?flash=" + urlQueryEscape(message) + "&flash_kind=error"
 	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+// sessionCheckUnavailable is the audit reason, and the JSON error code, for a
+// session check that could not be made. It is the code identity's bearer
+// routes answer with (component/identity/http, session_standing.go), so a
+// caller learns one word for it.
+const sessionCheckUnavailable = "session_check_unavailable"
+
+// writeStandingUnavailable answers a request whose session could not be
+// checked: 503 with Retry-After. It is not a verdict on the token, so no
+// cookie is touched and the caller tries again; a reload works once the rows
+// can be read.
+func (s *AdminServer) writeStandingUnavailable(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Retry-After", "1")
+	if wantsJSON(r) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"` + sessionCheckUnavailable + `","message":"the session could not be checked just now; try again"}`))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = w.Write([]byte("We couldn't check your session just now. Please try again in a moment.\n"))
 }
 
 // wantsJSON returns true when the caller signalled it wants JSON

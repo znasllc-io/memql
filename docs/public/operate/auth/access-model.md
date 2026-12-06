@@ -469,15 +469,20 @@ first two is deliberate:
 **On the identity node the check is each route's own, and a test holds it
 there.** Identity verifies its own tokens, so no middleware stands in front of
 its handlers. Its pages and bearer routes each call the same decision with
-the claims they verified (`sessionStanding` in `component/identity/web`,
-`sessionStands` in `component/identity/http`). Four of them turn a token into
+the claims they verified (`SessionStanding` in `component/identity/web`,
+`sessionStands` in `component/identity/http`), and the admin gate and
+`/admin/establish` ask the web one, because establish sets the token it is
+given as the cookie the pages read. Five of them turn a token into
 something that outlives it: the device approval page mints a new session for
 another device, a pairing code is redeemed for a worker token, a passkey is a
-new way into the account, and a badge grant puts an operator on a shared
-station. Two source gates fail the build on a function in either package that
-verifies a token and never asks about its session
+new way into the account, a badge grant puts an operator on a shared
+station, and `/admin/establish` makes the token the browser's sign-in on the
+identity origin, from which single sign-on mints a session for each site the
+person then opens. Three source gates fail the build on a function in one of
+those packages that verifies a token and never asks about its session
 (`TestEveryPageThatVerifiesATokenAsksWhetherItsSessionStands`,
-`TestEveryBearerRouteAsksWhetherTheSessionStands`). A JSON route answers a
+`TestEveryBearerRouteAsksWhetherTheSessionStands`,
+`TestEveryAdminRouteThatVerifiesATokenAsksWhetherItsSessionStands`). A JSON route answers a
 refusal with `401` and one of `session_revoked`, `session_not_found`,
 `account_not_active` or `token_revoked`, the codes an in-stream rotation
 uses, and a check that could not be made with `503 session_check_unavailable`;
@@ -870,6 +875,7 @@ they suspend.
 | Identity's own pages and badge grants | `component/identity/web/session_standing_test.go`, `component/identity/http/badge_grant_test.go` |
 | Identity's own routes admit a person's own session and no other class: the `/me/*` pages, `/device` and single sign-on; the bearer routes; the admin gate; the PAT verifier's JWT path | `person_session_class_test.go` in `component/identity/web`, `component/identity/http`, `component/identity/admin` and `component/identity/pat` |
 | Device approval, pairing codes and passkey registration, and that no route of either package verifies a token without asking | `component/identity/web/device_standing_test.go`, `component/identity/http/routes_standing_test.go` |
+| The admin gate and `/admin/establish` admit only a session that still stands, and establish takes a token only from identity's own origin | `component/identity/admin/session_standing_test.go`, `component/identity/admin/establish_origin_test.go` |
 | A live cluster (not run in CI; needs a throwaway session) | `test/clustere2e/session_revocation_test.go` |
 
 #### The index on `tokenHash`

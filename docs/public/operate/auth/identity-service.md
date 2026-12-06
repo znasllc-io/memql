@@ -124,7 +124,8 @@ the security-headers middleware.
 | `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | a person's own session that still stands (Bearer or admin cookie) | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
 | `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | a person's own session that still stands (Bearer or admin cookie) | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
 | `GET`/`POST /me/tokens`, `POST /me/tokens/revoke` | a person's own session that still stands (Bearer or admin cookie) | PAT issuance and revocation. Mounts only when the PAT adapter is wired |
-| `GET /admin/*` | a person's own session with role owner or admin | The sign-in pages, and an `/admin/` root that answers `410 Gone`; every page moved to the console |
+| `GET /admin/*` | a person's own session that still stands, with role owner or admin | The sign-in pages, and an `/admin/` root that answers `410 Gone`; every page moved to the console |
+| `POST /admin/establish` | a person's own session that still stands, with role owner or admin, posted from identity's own origin | Sets the token as the `memql_admin` cookie the `/me/*` pages and single sign-on read. CSRF-exempt: a post from any other origin, a deployable under the cluster's domain included, is refused `403` before the token is read |
 | `GET /static/` | none | Cached UI assets |
 
 ## Required environment variables
@@ -504,7 +505,7 @@ that need a signed-in person, the single sign-on fast path and
 `POST /auth/badge/grant` each read the session by the token's `sid` and the
 person by its `sub`, and serve only a session that is not revoked, whose
 person is active, and whose token is not behind the person's counter
-(`component/identity/web/me_tokens.go`, `sessionStanding`). They used to look
+(`component/identity/web/me_tokens.go`, `SessionStanding`). They used to look
 the session up by the bearer's hash, which matched the cookie stamped at
 sign-in and no token minted by a refresh. When the rows cannot be read the
 page answers `503` and touches no cookie; the single sign-on probe answers
@@ -525,6 +526,37 @@ with `503 session_check_unavailable` and `Retry-After`. The device page sends
 a refused session to sign in, as it does a signed-out visitor, and that
 bounce does not spend the page's guess budget. An enrolment token and a
 recovery key are not sessions and are not asked about one.
+
+**The admin gate and `/admin/establish` ask too, and establish takes a token
+only from identity's own origin.** `/admin/establish` sets the token it is
+posted as the `memql_admin` cookie, which every `/me/*` page and the single
+sign-on probe read, so it signs a browser in on the identity origin. Until
+2026-12-06 it set a token of a session its person had signed out of, and it
+took the post from any page: a page on another site, or a deployable under
+the cluster's domain, could post its author's own owner or admin token and
+sign the visitor's browser into that account (login CSRF; a browser keeps a
+cookie set by the response to a top-level form post from another site,
+`SameSite=Lax` included). Now, in order:
+
+- a post whose `Sec-Fetch-Site` is `cross-site` or `same-site`, or, from a
+  browser that sends no `Sec-Fetch-Site`, whose `Origin` names another host,
+  is refused `403` before the token is read, recorded as
+  `admin_establish_forbidden` with `cross_origin_request` (net/http's
+  `CrossOriginProtection`). A request carrying neither header is a program
+  presenting a token it holds and is admitted. The double-submit check could
+  not stand in for this: a sibling site can set a `memql_csrf` cookie of its
+  own for the parent domain;
+- the class and role are checked as before;
+- the session must still stand, through the same function the `/me/*` pages
+  ask. A refusal sets no cookie (`admin_establish_forbidden` with the reason),
+  and neither does a check that could not be made (`admin_establish_failed`,
+  `session_check_unavailable`); both return to `/admin/login` with an error.
+
+The gate in front of `/admin/` asks the same question last, after the class
+and the role. A refusal is a `401` (`admin_auth_failed` with the reason), and
+a browser that presented the token as its `memql_admin` cookie has the cookie
+cleared; a check it could not make is a `503` with `Retry-After` that touches
+no cookie.
 
 **Only a person's own session, never another class.** Every route above that
 acts for the person a token names admits a person's own signed-in session
@@ -557,9 +589,8 @@ answers:
 An absent class is a person's because every token minted for a person omits
 the claim and every other mint writes its own. It is not trusted on its own:
 the session its `sid` names must still stand, as above, and a token with no
-`sid` is refused. Two places do not read the rows yet: the admin gate (only
-the `410` root is behind it) and the JWT path of the PAT verifier, which no
-caller uses.
+`sid` is refused. One place does not read the rows yet: the JWT path of the
+PAT verifier, which no caller uses.
 
 `/me/` and `/me/settings` render whether or not there is a caller, and draw
 one or two cards from the caller's own row when there is: the sign-in

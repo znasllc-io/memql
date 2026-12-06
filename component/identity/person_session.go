@@ -55,7 +55,7 @@ import (
 //
 // # Who asks
 //
-// The four page verifiers in component/identity/web (through sessionStanding),
+// The four page verifiers in component/identity/web (through SessionStanding),
 // every bearer route in component/identity/http (sessionStands, and the three
 // routes that answer a class refusal with a code of their own), the admin gate
 // and its establish and sign-out handlers (component/identity/admin), and the

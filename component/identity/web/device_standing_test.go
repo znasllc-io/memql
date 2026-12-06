@@ -166,7 +166,7 @@ func TestARefusedSessionDoesNotSpendTheGuessBudget(t *testing.T) {
 //
 // This package verifies tokens itself in a handful of places, and the device
 // page was the one that forgot the second question. So this reads the source:
-// a function that calls VerifyAccessToken must also call sessionStanding.
+// a function that calls VerifyAccessToken must also call SessionStanding.
 func TestEveryPageThatVerifiesATokenAsksWhetherItsSessionStands(t *testing.T) {
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(".")
@@ -201,10 +201,10 @@ func TestEveryPageThatVerifiesATokenAsksWhetherItsSessionStands(t *testing.T) {
 				continue
 			}
 			verifiers = append(verifiers, fn.Name.Name)
-			if !calls["sessionStanding"] {
+			if !calls["SessionStanding"] {
 				t.Errorf("%s (%s) verifies an access token and never asks whether its session still stands.\n"+
 					"A signature says the token was minted and has not expired; it does not say the person has since\n"+
-					"signed out, lost the role it was minted with, or been deactivated. Call s.sessionStanding with the\n"+
+					"signed out, lost the role it was minted with, or been deactivated. Call s.SessionStanding with the\n"+
 					"claims (me_tokens.go).", fn.Name.Name, name)
 			}
 		}

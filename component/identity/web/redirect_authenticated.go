@@ -96,7 +96,7 @@ func (s *Server) hasValidSession(r *http.Request) bool {
 // without closing this one would leave "sign out everywhere" reassuring and
 // wrong for the remaining life of an access token.
 //
-// It asks sessionStanding, as requireUser does, and reads the session by the
+// It asks SessionStanding, as requireUser does, and reads the session by the
 // token's `sid`. It used to hash the cookie and look the row up by that hash,
 // which matched the cookie stamped at sign-in and no refreshed bearer.
 //
@@ -123,7 +123,7 @@ func (s *Server) sessionClaims(r *http.Request) *identity.AccessTokenClaims {
 	if err != nil {
 		return nil
 	}
-	if err := s.sessionStanding(r.Context(), claims); err != nil {
+	if err := s.SessionStanding(r.Context(), claims); err != nil {
 		return nil
 	}
 	return claims

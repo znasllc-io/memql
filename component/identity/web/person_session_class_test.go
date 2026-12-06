@@ -28,7 +28,7 @@ import (
 // THE FAULT. Identity verifies its own tokens with JWTIssuer.VerifyAccessToken,
 // which checks the signature, the issuer, the audience and the expiry and reads
 // nothing about the token's class. The one function every page here asks next,
-// sessionStanding, answered "stands" for every class but a person's own, on the
+// SessionStanding, answered "stands" for every class but a person's own, on the
 // reasoning that a class with no session row has nothing to check. That is the
 // right answer on a mesh node, where another interceptor pins each machine
 // class to its own narrow surface. Nothing pins them here. So a delegated
@@ -515,7 +515,7 @@ func (e clientAndStanding) Execute(ctx context.Context, q string) (*memqlengine.
 	return e.client.Execute(ctx, q)
 }
 
-// THE DECISION, STATED ONCE: sessionStanding refuses every class but a
+// THE DECISION, STATED ONCE: SessionStanding refuses every class but a
 // person's own, and what it says is a refusal, never "could not check".
 func TestSessionStandingRefusesEveryClassButAPersonsOwn(t *testing.T) {
 	f := newClassFixture(t)
@@ -528,11 +528,11 @@ func TestSessionStandingRefusesEveryClassButAPersonsOwn(t *testing.T) {
 		return claims
 	}
 
-	if err := f.s.sessionStanding(context.Background(), verify(f.personToken(t))); err != nil {
+	if err := f.s.SessionStanding(context.Background(), verify(f.personToken(t))); err != nil {
 		t.Fatalf("the person's own live session was refused: %v", err)
 	}
 	for _, other := range otherClassTokens(t, f.iss) {
-		err := f.s.sessionStanding(context.Background(), verify(other.token))
+		err := f.s.SessionStanding(context.Background(), verify(other.token))
 		if err == nil {
 			t.Errorf("%s stands as a person's session", other.name)
 			continue
@@ -555,7 +555,7 @@ func TestSessionStandingRefusesEveryClassButAPersonsOwn(t *testing.T) {
 		if claims.Class != "" {
 			t.Fatalf("a person's token carries class %q; this test is about the omitted claim", claims.Class)
 		}
-		if err := f.s.sessionStanding(context.Background(), claims); err == nil || !verifier.StandingRefused(err) {
+		if err := f.s.SessionStanding(context.Background(), claims); err == nil || !verifier.StandingRefused(err) {
 			t.Errorf("a classless token naming no session answered %v, want a refusal", err)
 		}
 	})
@@ -570,7 +570,7 @@ func TestSessionStandingRefusesEveryClassButAPersonsOwn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := g.s.sessionStanding(context.Background(), claims); !verifier.StandingRefused(err) {
+			if err := g.s.SessionStanding(context.Background(), claims); !verifier.StandingRefused(err) {
 				t.Errorf("%s with the rows unreadable: %v, want a refusal", other.name, err)
 			}
 		}
