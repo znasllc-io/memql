@@ -11,7 +11,8 @@ import (
 
 // Required checks and publication now execute through the native manifest.
 // Repository-owned Actions must not silently return beside that delivery path.
-// CODEOWNERS, Dependabot's package updates and CodeQL configuration remain.
+// CODEOWNERS, Dependabot's alerts-only configuration and CodeQL configuration
+// remain.
 func TestRepositoryCISourceIsNative(t *testing.T) {
 	if len(engineManifest(t).Pipeline.Stages) == 0 {
 		t.Fatal("native pipeline has no stages")

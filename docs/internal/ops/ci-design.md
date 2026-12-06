@@ -307,7 +307,7 @@ grpc `v1.81.0-dev -> v1.83.0`, otel `v1.41.0 -> v1.44.0`, `go-jose/v3` dropped,
 +20 packages. `scripts/modsplit/mkmods.py` now seeds each new module with the
 root's pins before tidying, which makes the neutrality structural. Every
 subsequent tier must keep it: a `go.mod` diff that changes an external version
-is a dependency bump, and dependency bumps are dependabot's PRs, not this
+is a dependency bump, and dependency bumps are changes of their own, not this
 epic's.
 
 #### O4 decided: `component/identity` stays in `platform`, minus its admin app (memql#3243)

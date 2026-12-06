@@ -87,8 +87,11 @@ Every `default branch` ruleset carries `deletion`, `non_fast_forward`,
 - **Pull requests are off.** The Pull requests tab is hidden and nobody can open
   one. Existing pull requests are hidden, not closed or deleted, and their
   branches stay. Dependabot proposes updates as pull requests, so dependency
-  bumps are now pushed by the owner. When pull requests were turned off,
-  `memql-znas#297` (Jesus's website release 3) was still open; its branch
+  bumps are now pushed by the owner. On `memql` Dependabot only raises alerts
+  (2026-12-05): with no pull request to open, its updates had become branches
+  that nothing tested or deleted, so its security updates are off and
+  `.github/dependabot.yml` declares no updates. When pull requests were turned
+  off, `memql-znas#297` (Jesus's website release 3) was still open; its branch
   `epic/znas-io-release-3-services-memql` remains and can be merged into `main`
   by the owner.
 
