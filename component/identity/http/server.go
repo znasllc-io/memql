@@ -330,7 +330,8 @@ func (s *Server) effectiveTokenSettings(ctx context.Context) identity.LiveTokenS
 // POST /auth/magic-link is additionally wrapped in s.Abuse when one
 // is configured: per-IP rate limit, Cloudflare Turnstile verification,
 // disposable-email blocklist, MX-record validation, and risk scoring.
-// See component/identity/abuse for the per-defense breakdown.
+// See component/identity/abuse for the per-defense breakdown. Its
+// media-type check (requireJSONBody) runs before that stack.
 func (s *Server) Mount(mux *http.ServeMux) {
 	if s == nil || mux == nil {
 		return
@@ -355,6 +356,9 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	if s.Abuse != nil {
 		magicLinkHandler = s.Abuse.Wrap(magicLink)
 	}
+	// The type check goes outside the anti-abuse stack, so a request it
+	// refuses spends nothing of its IP address's budget (magic_link.go).
+	magicLinkHandler = s.requireJSONBody(magicLinkHandler)
 
 	mux.Handle("POST /auth/magic-link", wrapHandler(magicLinkHandler))
 	mux.HandleFunc("OPTIONS /auth/magic-link", wrap(s.cors(s.handleOptions)))

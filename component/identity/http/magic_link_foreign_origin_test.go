@@ -13,6 +13,7 @@ import (
 
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/abuse"
 	"github.com/znasllc-io/memql/component/identity/magiclink"
 	memqlengine "github.com/znasllc-io/memql/component/memql"
 )
@@ -110,6 +111,14 @@ type jsonAPIFixture struct {
 
 func newJSONAPIFixture(t *testing.T) *jsonAPIFixture {
 	t.Helper()
+	return newJSONAPIFixtureWith(t, 0)
+}
+
+// newJSONAPIFixtureWith attaches the anti-abuse stack with a budget of
+// perHour links per IP address and every other check off, when perHour is
+// above zero.
+func newJSONAPIFixtureWith(t *testing.T, perHour int) *jsonAPIFixture {
+	t.Helper()
 	engine := &magicLinkIssueEngine{}
 	store := &identity.Store{Engine: engine, Logger: slog.Default()}
 	cfg := identity.Config{
@@ -126,6 +135,9 @@ func newJSONAPIFixture(t *testing.T) *jsonAPIFixture {
 		Cfg:      cfg,
 		Store:    store,
 		MLIssuer: &magiclink.Issuer{Cfg: cfg, Store: store, Logger: slog.Default()},
+	}
+	if perHour > 0 {
+		srv.Abuse = &abuse.Middleware{Logger: slog.Default(), IPLimiter: abuse.NewIPRateLimiter(perHour, nil)}
 	}
 	f := &jsonAPIFixture{engine: engine, mux: http.NewServeMux()}
 	srv.Mount(f.mux)
@@ -298,6 +310,52 @@ func TestAPageOnAnotherSiteCannotStartASignInThroughTheJSONAPI(t *testing.T) {
 			t.Errorf("Access-Control-Allow-Origin %q, want %q: the client cannot read the refusal", got, jsonAPIAppOrigin)
 		}
 	})
+}
+
+// A REQUEST REFUSED FOR ITS TYPE SPENDS NONE OF THE VISITOR'S SIGN-IN BUDGET
+// (2026-12-06, server.go).
+//
+// The anti-abuse stack gives each IP address a few links an hour
+// (MEMQL_IDENTITY_RATE_LIMIT_PER_IP_PER_HOUR, 10 by default) and counts a
+// request before it looks at anything else. It wrapped the whole route, so it
+// also counted the requests the type check went on to refuse. A page on any
+// site could have each visitor's browser post until that address's budget was
+// spent, and the visitor, with everybody else behind the same address, got no
+// link until it refilled. Measured with only these tests applied to
+// afc395681: the visitor's own request was refused 429.
+func TestARequestRefusedForItsTypeSpendsNoSignInBudget(t *testing.T) {
+	const budget = 2
+	f := newJSONAPIFixtureWith(t, budget)
+	for i := 1; i <= budget+1; i++ {
+		rec := f.serve(jsonAPIPost{
+			contentType: "text/plain;charset=UTF-8", body: authorsSignInRequest(),
+			origin: jsonAPIAttackerOrigin, secFetchSite: "cross-site", secFetchMode: "no-cors",
+		}.request())
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("request %d from another site: status %d, want 415", i, rec.Code)
+		}
+	}
+	rec := f.serve(jsonAPIPost{contentType: "application/json", body: authorsSignInRequest()}.request())
+	if rec.Code != http.StatusOK || len(f.engine.issuedLinks()) != 1 {
+		t.Fatalf("the visitor's own request after %d refused ones: status %d, issued %v; want 200 and one link. Body: %s",
+			budget+1, rec.Code, f.engine.issuedLinks(), rec.Body.String())
+	}
+}
+
+// THE BUDGET STILL COUNTS EVERY REQUEST THAT IS READ.
+func TestTheSignInBudgetStillCountsEveryRequestThatIsRead(t *testing.T) {
+	const budget = 2
+	f := newJSONAPIFixtureWith(t, budget)
+	for i := 1; i <= budget; i++ {
+		if rec := f.serve(jsonAPIPost{contentType: "application/json", body: authorsSignInRequest()}.request()); rec.Code != http.StatusOK {
+			t.Fatalf("request %d of %d: status %d, want 200. Body: %s", i, budget, rec.Code, rec.Body.String())
+		}
+	}
+	rec := f.serve(jsonAPIPost{contentType: "application/json", body: authorsSignInRequest()}.request())
+	if rec.Code != http.StatusTooManyRequests || len(f.engine.issuedLinks()) != budget {
+		t.Fatalf("request %d: status %d, issued %d links; want 429 and %d",
+			budget+1, rec.Code, len(f.engine.issuedLinks()), budget)
+	}
 }
 
 // JSON TYPED AS JSON TAKES A PREFLIGHT, WHICH ONLY THE ALLOWLIST PASSES.

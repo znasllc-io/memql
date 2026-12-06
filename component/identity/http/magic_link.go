@@ -123,21 +123,30 @@ func (s *Server) magicLinkTTL() time.Duration {
 // the allowlist, so the check would repeat the allowlist, granted rows
 // included, that the preflight already applies.
 //
-// The check runs inside cors(), so an allowlisted client that sends the wrong
-// type gets the CORS headers it needs to read the refusal. It runs after the
-// abuse layer, so a refused request still counts against its IP address's
-// issue budget, as a refused POST /login does (its origin check also runs
-// after that layer). A missing or unparseable type is refused; capitals and
-// parameters such as a charset are not (mime.ParseMediaType lowercases the
-// type and returns parameters apart from it). Nothing is written and no cookie
-// is set for a refused request.
+// The refusal is answered through cors(), so an allowlisted client that sends
+// the wrong type gets the CORS headers it needs to read it. A missing or
+// unparseable type is refused; capitals and parameters such as a charset are
+// not (mime.ParseMediaType lowercases the type and returns parameters apart
+// from it). Nothing is written and no cookie is set for a refused request.
+//
+// THE CHECK RUNS BEFORE THE ANTI-ABUSE STACK (2026-12-06; Mount in server.go,
+// TestARequestRefusedForItsTypeSpendsNoSignInBudget). That stack gives each IP
+// address a few links an hour and counts a request before it reads anything
+// else, so behind it every refused request spent one: a page could have its
+// visitors' browsers spend their addresses' budgets, and the visitors, with
+// everybody else behind the same address, got no link until it refilled. A
+// request refused here asks for nothing, so there is nothing for the budget to
+// count. POST /login's origin check runs before the stack for the same reason
+// (component/identity/web/server.go).
 func bodyIsJSON(r *http.Request) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	return err == nil && mediaType == "application/json"
 }
 
-func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
-	if !bodyIsJSON(r) {
+// requireJSONBody passes next a request whose body is typed application/json
+// and refuses every other (bodyIsJSON, above).
+func (s *Server) requireJSONBody(next http.Handler) http.Handler {
+	refuse := s.cors(func(w http.ResponseWriter, r *http.Request) {
 		if s.Logger != nil {
 			s.Logger.Warn("identity-http: refusing a magic-link request whose body is not typed application/json",
 				slog.String("contentType", r.Header.Get("Content-Type")),
@@ -148,8 +157,19 @@ func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
 		}
 		s.writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
 			"request body must be application/json")
-		return
-	}
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !bodyIsJSON(r) {
+			refuse(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// handleMagicLink issues a link. Mount puts requireJSONBody in front of it, so
+// every body it reads is typed application/json.
+func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
 	var body magicLinkRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "request body must be JSON")

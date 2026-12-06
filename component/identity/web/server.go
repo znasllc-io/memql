@@ -214,8 +214,8 @@ type Server struct {
 	cspOrigins []string
 
 	// Abuse is the anti-abuse stack (per-IP velocity, Turnstile,
-	// disposable-domain blocklist, MX validation) wrapped around
-	// POST /login. The SAME instance component/identity/http wraps around
+	// disposable-domain blocklist, MX validation) on POST /login, after its
+	// origin check (Mount). The SAME instance component/identity/http puts on
 	// POST /auth/magic-link -- one stack, both issue paths, so a rule
 	// tightened for one cannot leave the other behind. Nil leaves the route
 	// ungated, which is what tests and engine-less binaries get.
@@ -409,7 +409,10 @@ func (s *Server) Mount(mux *http.ServeMux) {
 		Logger: s.Logger,
 	})
 
-	wrap := func(h http.HandlerFunc) http.HandlerFunc {
+	// wrapGated builds every page's chain, with gate, when there is one,
+	// between refuseOtherOrigins and the CSRF check (POST /login's anti-abuse
+	// stack, below).
+	wrapGated := func(h http.HandlerFunc, gate func(http.Handler) http.Handler) http.HandlerFunc {
 		// SystemActorHandlerFunc stamps "system:identity-svc" when
 		// no upstream auth has attached a TokenInfo. Identity's
 		// HTTP surface is an unauthenticated entry point by design,
@@ -427,14 +430,20 @@ func (s *Server) Mount(mux *http.ServeMux) {
 		// unsafe request of any kind from a page on another origin, a
 		// sibling site under the cluster's domain included, before the
 		// token or the handler is read (origin.go).
-		handler := func(w http.ResponseWriter, r *http.Request) {
+		var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if nativeRequest(r) || r.URL.Path == "/setup" {
 				CSRFMiddlewareFunc(CSRFOptions{Secure: &secure, Logger: s.Logger})(h)(w, r)
 			} else {
 				csrf(h)(w, r)
 			}
+		})
+		if gate != nil {
+			handler = gate(handler)
 		}
-		return identity.SystemActorHandlerFunc(SecurityHeadersHandlerFunc(s.cspHandlerFunc(s.nativeUI(s.refuseOtherOrigins(handler)))))
+		return identity.SystemActorHandlerFunc(SecurityHeadersHandlerFunc(s.cspHandlerFunc(s.nativeUI(s.refuseOtherOrigins(handler.ServeHTTP)))))
+	}
+	wrap := func(h http.HandlerFunc) http.HandlerFunc {
+		return wrapGated(h, nil)
 	}
 
 	for _, path := range []string{"/login", "/authorize", "/setup", "/check-email", "/error", "/logout-complete", "/enroll", "/recover", "/invitation", "/invitation/accept", "/device", "/me/", "/legal/", "/auth/complete", "/auth/landing", "/auth/magic-link/status", "/auth/magic-link/finish", "/auth/setup/state", "/auth/setup/passkey", "/auth/setup/resume"} {
@@ -477,11 +486,28 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	//
 	// Nil Abuse leaves the route exactly as it was, which is what tests and
 	// engine-less binaries get.
-	loginPost := http.Handler(http.HandlerFunc(wrap(s.handleLoginPost)))
+	//
+	// THE STACK RUNS AFTER THE ORIGIN CHECK (2026-12-06;
+	// TestAPostRefusedForItsOriginSpendsNoSignInBudget). It gives each IP
+	// address a few links an hour and counts a post before it reads anything
+	// else. Wrapped around the whole chain, it counted the posts
+	// refuseOtherOrigins went on to refuse, so a page on any site could have
+	// its visitors' browsers spend their addresses' budgets, and the visitors,
+	// with everybody else behind the same address, were told "Too many sign-in
+	// attempts" until the budget refilled. POST /auth/magic-link checks its
+	// media type before the same stack (component/identity/http/magic_link.go).
+	//
+	// It still runs before the CSRF check, which parses the form when a post
+	// carries its token there rather than in a header. The stack reads the
+	// body itself, for the address and the Turnstile token, and puts it back
+	// for what follows; after the form had been parsed there would be no body
+	// left to read. Inside nativeUI, its refusal now reaches MemQL OS with the
+	// CORS headers that let the OS read it; written outside, it had none.
+	var loginGate func(http.Handler) http.Handler
 	if s.Abuse != nil {
-		loginPost = s.Abuse.Wrap(loginPost)
+		loginGate = s.Abuse.Wrap
 	}
-	mux.Handle("POST /login", loginPost)
+	mux.HandleFunc("POST /login", wrapGated(s.handleLoginPost, loginGate))
 	// OAuth 2.1 authorization endpoint (advertised by the RFC 8414
 	// metadata document). A browser-based OAuth client opens this; it
 	// validates the code-flow params and funnels into the magic-link

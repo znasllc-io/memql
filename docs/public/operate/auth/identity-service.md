@@ -147,7 +147,10 @@ from one of three places (`component/identity/web/origin.go`):
 
 `/login` and `/auth/landing` are held to it although they skip the CSRF
 token, and `/admin/establish` makes the same check itself
-([What ends a session early](#what-ends-a-session-early)). A refusal is logged
+([What ends a session early](#what-ends-a-session-early)). On `/login` the
+check runs before the anti-abuse stack, so a post it refuses spends none of
+its IP address's sign-in budget
+([Optional anti-abuse knobs](#optional-anti-abuse-knobs)). A refusal is logged
 as `identity-web: refusing a request from another origin`, with the path, the
 `Origin` and the `Sec-Fetch-Site`.
 
@@ -194,10 +197,11 @@ allowlist ([Cross-origin access](#cross-origin-access-cors)), so a page
 elsewhere cannot have a body read there, and a program that types its body is
 not affected. The refusal is logged as `identity-http: refusing a magic-link
 request whose body is not typed application/json`, with the type, the
-`Origin`, the `Sec-Fetch-Site` and the client's IP address. It answers inside
+`Origin`, the `Sec-Fetch-Site` and the client's IP address. It answers through
 the CORS middleware, so a client on the allowlist that sends the wrong type
-can read why. It answers after the anti-abuse stack, so a refused request still
-counts against its IP address's issue budget, as a refused `POST /login` does.
+can read why. It answers before the anti-abuse stack, so a refused request
+spends none of its IP address's sign-in budget
+([Optional anti-abuse knobs](#optional-anti-abuse-knobs)).
 
 Until 2026-12-06 the route read any body as JSON. A page on any site could
 post its author's own address there as `text/plain`, a form type, multipart
@@ -464,6 +468,22 @@ and `application/x-www-form-urlencoded`; without that, gating `/login`
 would have *looked* done (the per-IP limiter runs before the body is read)
 while Turnstile, the blocklist and the MX check silently saw an empty
 address.
+
+**A request refused before it is read spends no budget** (2026-12-06). The stack counts a request against its IP address's budget
+before it reads anything else, so on each route it runs after the route's
+own refusal: on `/login` after the origin check
+([Requests from another site](#requests-from-another-site)), and on
+`/auth/magic-link` after the media-type check. It used to run first, so a
+page on any site could have its visitors' browsers post until their
+addresses' budgets were spent, and each visitor, with everybody else behind
+the same address, got no link until the budget refilled. On `/login` the
+stack still runs before the CSRF check, which can parse the form, so it can
+read the body and put it back. Its refusal of a post from MemQL OS now
+reaches the OS with the CORS headers it needs to read it. The tests are
+`TestAPostRefusedForItsOriginSpendsNoSignInBudget`
+(`component/identity/web/foreign_origin_test.go`) and
+`TestARequestRefusedForItsTypeSpendsNoSignInBudget`
+(`component/identity/http/magic_link_foreign_origin_test.go`).
 
 ### Audit actions the magic-link flow emits
 
