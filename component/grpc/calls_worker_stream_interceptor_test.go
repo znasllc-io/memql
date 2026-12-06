@@ -287,3 +287,16 @@ func TestOneSharedParseForTheWorkerHeader(t *testing.T) {
 		t.Fatal("a person's bearer judged a worker header")
 	}
 }
+
+// A panic inside the standing check (it runs on the watcher's goroutine) is recovered and
+// fails closed: the stream ends Unavailable after the unchecked limit, the process lives.
+func TestStandingCheckPanicFailsClosed(t *testing.T) {
+	t.Cleanup(SetCallsWorkerRecheckForTest(10*time.Millisecond, 5*time.Millisecond))
+	stands := func(context.Context, auth.CallsWorker) (bool, error) { panic("check blew up") }
+	intr := NewCallsWorkerStreamInterceptor(workerResolver(auth.CallsWorker{CredentialID: "c1"}, nil), stands, nil)
+	h := &blockingHandler{release: make(chan struct{})}
+	err := intr(nil, streamWithAuthHeader("CallsWorker "+goodWorkerToken), streamMethod, h.handle)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("got %v, want Unavailable", err)
+	}
+}

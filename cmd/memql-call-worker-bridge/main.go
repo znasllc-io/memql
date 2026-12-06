@@ -178,8 +178,11 @@ func run() int {
 	stopWatching := watchLoss(ctx, final)
 	defer closeConnection()
 	defer stopWatching()
-	// Cancellation also interrupts an idle pipe; the SDK owns cancellation of an
-	// in-flight RPC. The caller restarts after failure, without replaying results.
+	// Cancellation (SIGINT/SIGTERM) closes stdin, which ends a read on a file or a tty but does
+	// NOT wake a read blocked on an idle pipe: a signal while idle on a pipe is not acted on
+	// until the next line arrives (SIGTERM handling is deferred, owner decision pending). A lost
+	// connection does not rely on this: watchLoss above ends the process itself. The SDK owns
+	// cancellation of an in-flight RPC. The caller restarts after failure, without replaying results.
 	interruptRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer interruptRead()
 	err = serve(ctx, os.Stdin, os.Stdout, invoke)
@@ -190,8 +193,9 @@ func run() int {
 	return 0
 }
 
-// exitProcess ends the process on a lost connection; a variable only so a test can observe
-// the call without ending its own process.
+// exitProcess ends the process on a lost connection. It is a variable only as a seam; no
+// test replaces it: TestBridgeProcessExitsOnLossWithIdleStdin runs a child process through the
+// real os.Exit and checks the exit status.
 var exitProcess = os.Exit
 
 // watchLoss ends the process (status 1, one line on stderr) when final closes before the

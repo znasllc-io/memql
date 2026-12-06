@@ -489,8 +489,10 @@ func TestServeHTTPRefusesACallsWorkerCredential(t *testing.T) {
 	for _, header := range []string{"CallsWorker " + token, "CallsWorker\t" + token, "Bearer " + token} {
 		r := httptest.NewRequest(http.MethodGet, "/memql/ws", nil)
 		r.Header.Set("Authorization", header)
-		// The refusal comes before the identity is read, so a person's identity on the request
-		// (a cookie the verifier admitted) changes nothing.
+		// A person's identity, as the HTTP verifier puts it after admitting a cookie. Without
+		// it the upgrade is refused 401 anyway (public reads off), which would hide a missing
+		// refusal; with it, removing the refusal lets the upgrade proceed (426).
+		r = r.WithContext(auth.ContextWithToken(r.Context(), auth.BuildTokenInfo(map[string]any{"sub": "u1", "email": "u1@example.test", "role": "owner"})))
 		rec := httptest.NewRecorder()
 		(&Handler{}).ServeHTTP(rec, r)
 		require.Equal(t, http.StatusUnauthorized, rec.Code, header)

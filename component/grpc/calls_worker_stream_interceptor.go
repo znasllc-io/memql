@@ -180,6 +180,24 @@ func runWatched(ss grpc.ServerStream, w auth.CallsWorker, stands CallsWorkerStan
 	return err
 }
 
+// safeStands asks `stands` under a 10 s bound. The watcher runs on a goroutine of its own, where
+// a panic would take the process down with no recovery above it, so a panic is recovered here
+// and reported as a failed read: the check then fails closed through the same unchecked-limit
+// path (the stream ends Unavailable). The panic value is logged without the token.
+func safeStands(ctx context.Context, w auth.CallsWorker, stands CallsWorkerStanding, logger *slog.Logger) (ok bool, err error) {
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	defer func() {
+		if r := recover(); r != nil {
+			if logger != nil {
+				logger.Error("calls worker auth: the standing check panicked", "credentialId", w.CredentialID, "panic", r)
+			}
+			ok, err = false, errors.New("calls worker standing check panicked")
+		}
+	}()
+	return stands(checkCtx, w)
+}
+
 // watchStanding is the timer loop: it returns when ctx ends or after calling finish with a
 // verdict.
 func watchStanding(ctx context.Context, w auth.CallsWorker, stands CallsWorkerStanding, logger *slog.Logger, finish func(error)) {
@@ -192,9 +210,7 @@ func watchStanding(ctx context.Context, w auth.CallsWorker, stands CallsWorkerSt
 			return
 		case <-timer.C:
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		ok, err := stands(checkCtx, w)
-		cancel()
+		ok, err := safeStands(ctx, w, stands, logger)
 		if ctx.Err() != nil {
 			return
 		}
@@ -276,6 +292,10 @@ func (s *callsWorkerStream) Context() context.Context { return s.ctx }
 // that is left behind finishes when the RPC does (the interceptor returns the verdict), and
 // its message is never used.
 func (s *callsWorkerStream) RecvMsg(m any) error {
+	// A call after the stream ended must not start another read behind the one left over.
+	if err := s.ctx.Err(); err != nil {
+		return status.FromContextError(err).Err()
+	}
 	read := make(chan error, 1)
 	go func() { read <- s.ServerStream.RecvMsg(m) }()
 	select {
