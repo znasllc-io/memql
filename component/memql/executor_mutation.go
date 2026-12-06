@@ -1036,6 +1036,19 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if err := stampWorkScope(ctx, conceptMeta.Name, payload, priorPayload, existed); err != nil {
 			return nil, meta, err
 		}
+		// THE LIBRARY'S RECORD OF WORK IS MEMQL OS'S FOR EVERY WRITER (work_scope.go).
+		// The row-authz guard below refuses a deployable's session this write, and
+		// internal origin skips that guard, which is how the engine's own code
+		// writes on a caller's behalf. Such a write could otherwise change the
+		// record, or point it at something that is not Work, after which the
+		// deployable's session reads the title it was kept from. Asked here, on the
+		// stored row and before the merge, for the guard's reasons; a session with
+		// no destination is asked nothing.
+		if existed && conceptMeta.Name == conceptLibraryArtifact && currentWorkScope(ctx) != "" {
+			if err := e.WorkDestinationWriteRefusal(ctx, conceptMeta.Name, priorPayload); err != nil {
+				return nil, meta, err
+			}
+		}
 
 		// ROW-AUTHZ ON THE WRITE PATH (memql#3174). When the target
 		// concept declares a tier, the caller must satisfy it against

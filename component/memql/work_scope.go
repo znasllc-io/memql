@@ -62,6 +62,29 @@ func workScopeAdmitsRow(ctx context.Context, concept string, payload []byte) boo
 	return currentWorkScope(ctx) == ""
 }
 
+// WorkDestinationWriteRefusal answers, for a caller that must know before it
+// writes, whether the Work destination rules refuse this caller a write onto
+// this stored row: a Work row kept in another destination, or the Library's
+// record of Work from a session for a deployable. The transfer of a leaver's
+// rows asks it (integrations/identity ownership_transfer.go): it lists a
+// person's rows from the table, in every destination, and a row the write
+// would refuse is left with its reason rather than stopping the transfer half
+// way. It asks workScopeAdmitsRow, the function the write's own guard and
+// every read ask, so its answer is the write's
+// (TestWorkDestinationWriteRefusalIsWhatTheWriteReturns). nil says only that
+// these rules do not refuse it: the tier, the client boundary and the rest of
+// executeWrite still decide the write.
+func (e *MemQLEngine) WorkDestinationWriteRefusal(ctx context.Context, concept string, stored map[string]any) error {
+	payload, err := json.Marshal(stored)
+	if err != nil {
+		return fmt.Errorf("read the stored row's Work destination: %w", err)
+	}
+	if !workScopeAdmitsRow(ctx, concept, payload) {
+		return errWorkScope
+	}
+	return nil
+}
+
 // Scope the candidates before keyset pagination and LIMIT. An unbound filter
 // may reach a protected row even when no concept appeared in its syntax.
 func workScopeScan(ctx context.Context, q *bun.SelectQuery, concept string) *bun.SelectQuery {

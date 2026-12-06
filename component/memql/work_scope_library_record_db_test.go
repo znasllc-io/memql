@@ -454,3 +454,41 @@ func TestTheLibraryRuleAddsNothingToAMemQLOSScan(t *testing.T) {
 		"a deployable's read of another kind gained the Library's condition")
 	require.NotContains(t, workScopeScan(w.deployable, scan(), "v1:work:run").String(), "sourceConceptRef")
 }
+
+// THE RULE HOLDS FOR EVERY WRITER. The row-authz guard refuses a deployable's
+// session a write onto MemQL OS's record of Work, and internal origin skips
+// that guard: it is how the engine's own code writes on a caller's behalf (the
+// transfer of a leaver's rows is one such writer, and it finds its rows in the
+// table, not through a read). Left there, such a write could change the record,
+// or point it at something that is not Work, after which the deployable's
+// session reads the title it was kept from.
+func TestTheEnginesOwnWriteForADeployableDoesNotChangeARecordOfWork(t *testing.T) {
+	e, _, _ := sharedReadMergeEngine(t)
+	w := newLibraryRecordWorld(t, e)
+	event := w.event(w.os, "Dentist at three")
+	require.NoError(t, w.record(w.os, event, "record", "calendar_event", "Dentist at three"))
+	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, event))
+	require.Len(t, stored, 1)
+	recordID := fmt.Sprint(stored[0]["id"])
+	const byLens = `query libraryArtifactsByLens(lens:"record")`
+
+	engineFor := auth.ContextWithInternalOrigin(w.deployable)
+	for name, fields := range map[string]string{
+		"a field of it":           `{"summary":"Seen"}`,
+		"its owner":               fmt.Sprintf(`{"ownerUserId":%q}`, w.owner),
+		"its source, to a note":   fmt.Sprintf(`{"sourceConceptRef":%q}`, w.note()),
+		"its source, to no value": `{"sourceConceptRef":""}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := w.change(engineFor, recordID, fields)
+			require.ErrorIs(t, err, errWorkScope, "the engine's own write for a deployable's session changed MemQL OS's record of Work")
+			require.Empty(t, w.titles(w.deployable, byLens), "the record is readable from the deployable")
+		})
+	}
+	after := w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%q)`, recordID))
+	require.Len(t, after, 1)
+	require.Equal(t, event, after[0]["sourceConceptRef"], "the record was changed")
+
+	// MemQL OS's own engine writes go through as before.
+	require.NoError(t, w.change(auth.ContextWithInternalOrigin(w.os), recordID, `{"summary":"Seen"}`))
+}
