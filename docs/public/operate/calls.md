@@ -243,16 +243,15 @@ and is never read as "no limit".
   load, for its configured minutes;
 - a call with no configuration: the deployable's room (`maxPeople` plus `maxAgents`
   seats) and one call, for its booking's length when it is a booked call, 180 minutes for a
-  usage preview, and otherwise a day. Such a call has no end of its own; keeping its hold
-  ahead of it while the room is open is the hold repair's, which is not built yet, so for
-  now a call open longer than a day stops counting once its first day ends;
+  usage preview, and otherwise a day. Such a call has no end of its own, so the hold repair
+  keeps its hold ahead of it while the room is open (see "Keeping the ledger true" below);
 - a private room's visit: its configuration's seats (its `ParticipantLimit`) and one call.
 
 The hold goes after the room row says the call ended; a removal that fails is logged.
 Stopping a call's transcript sets its talk load to 0 for the rest of the call. Both are
-best effort for the same reason: a hold left behind over-counts, until its window ends
-for now (the hold repair that is to remove it sooner is not built yet), and never lets
-more in than the ledger carries.
+best effort for the same reason: a hold left behind over-counts until the repair pass
+removes it ([Keeping the ledger true](#keeping-the-ledger-true)), and never lets more in
+than the ledger carries.
 
 **A booked call always opens.** Its booking has held its time since it was made, so what
 filled the pool since (a server's seats lowered, another booked call opened late) is no
@@ -412,6 +411,39 @@ Regression tests are in `integrations/calls/capacity_open_db_test.go`, listed in
 `TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock`
 (`private_code_db_test.go`). A booking's alternatives:
 `TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills` (`capacity_booking_db_test.go`).
+
+### Keeping the ledger true
+
+A hold is written before the row it covers and removed after it, so a crash leaves a hold
+that over-counts and never a row that holds nothing. Two passes bring the ledger back to the
+rows (`integrations/calls/capacity_reconcile.go`):
+
+- **The repair**, inside the reconcile pass every 30 seconds. It **removes** a hold whose
+  source is gone, cancelled, ended, started (a booking), of another generation (a booking
+  that was moved) or still waiting for capacity (a room), once the hold is two minutes
+  old: a younger hold may only be a row not yet written. It **extends** the hold of a call
+  with no end of its own (no configuration, not booked, not a usage preview, not a
+  private room's visit) while its room is open: when under 12 hours of it is left it
+  is moved to a day from now, so a call open for three days still counts and no hold is ever
+  longer than 1,450 minutes. A call that is configured, booked or a preview is never
+  extended: its hold is as long as the call may run. It **trims** holds that ended more than
+  seven days ago. Each removal and extension is made under the cluster-wide admission gate
+  and the source's own gate, after reading both again.
+- **The audit**, daily at 04:50 (`auditCallsCapacity`) and on demand (`callsCapacityAudit`).
+  It gives a hold to every upcoming booking and every open, admitted call that has none,
+  **even where the pool is already past capacity**: the booking was accepted and the call is
+  running, and leaving them out would let the next decision overbook the pool. Each
+  restoration is counted as a `hold_restored` capacity event. A call whose opener waits for
+  capacity is given none, a private visit included. A booked call restored this way holds
+  from now to its booked end (ten minutes, marked `overrun`, once that has passed) and not the
+  window it first held. The audit is also how the ledger is first filled: **rooms and
+  bookings already open when this engine version first starts hold nothing until the audit
+  restores their holds**, so right after a release an operator can run `callsCapacityAudit`
+  once instead of waiting for 04:50 (and check the result with `callsCapacity`).
+
+Not verified against a live cluster: the repair's per-booking read costs one indexed read per
+booking hold every 30 seconds, which the near term and the schedule horizon bound; measure it
+before a deployable books far more than a few thousand calls ahead.
 
 ### Hosts
 
@@ -868,6 +900,20 @@ builtin callsMediaServers()
 - **`callsMediaServers`** lists the active media servers,
   `{id, provider, publicUrl, region, seats, state, createdAt}`: never a credential and
   never the control address.
+- **`callsCapacityAudit`**, **`callsCapacity`** and **`callsCapacityHolds`** are the capacity
+  ledger's operator acts, a cluster owner's and refused inside a run (the calls part is the
+  surface; the handler is the gate). `callsCapacityAudit()` restores the hold of every
+  upcoming booking and open call that has none and answers `{added}`; the engine's own
+  `auditCallsCapacity` automation runs it daily at 04:50 and an operator runs it once right
+  after a release. `callsCapacity(days)` (1 to 90, 14 when absent) answers, for each UTC day
+  from today, its peak seats, calls and talk load beside the installation's capacity:
+  `{destination: "default", days: [{day, peak, capacity}]}`. The pool is the installation's
+  one, but its limits are a commerce envelope's and the envelopes differ by destination, so
+  the read reports under the envelope of the DEFAULT destination (the one a deployable that
+  is neither the sandbox nor the production destination resolves, which is commerce off when
+  destinations are installed) and names it; the production destination's own limits are not
+  what it shows. `callsCapacityHolds(from, to)` lists the holds overlapping an RFC 3339
+  window of at most 62 days, soonest first, at most 500 with the `total`.
 - **`callsReservationBackfill`** is the one-time rollout of paid reservations (see the
   reserve rules under the wallet). A cluster owner's act, refused inside a run: it sets
   aside the maximum cost of each upcoming configured booking that has none, where the
@@ -1912,9 +1958,15 @@ reaches it.
   ends early lets a waiter in sooner, at that waiter's next poll. A waiting call's size is
   worked out from its deployable's policy as it is when the call is admitted, not when it
   opened.
-- Until the hold repair is built, a hold whose call ended without removing it, or whose
-  room was never written, counts until its window ends (a day for a call with no
-  configuration), and a call with no end of its own stops counting after its first day.
+- An orphan hold (one whose call ended without removing it, or whose room was never
+  written) counts until the repair pass removes it, which is at most about 2.5 minutes
+  after it was written: the repair runs every 30 seconds and leaves a hold under two
+  minutes old alone. A call open longer than a day keeps counting, because the repair
+  extends an open-ended call's hold while its room is open. Rooms already open when this
+  engine version first starts hold nothing until the audit restores their holds (the
+  bookings are covered the same way), so they are not counted in the meantime; an
+  operator can run `callsCapacityAudit` once right after a release rather than wait for
+  the 04:50 run.
 - The capacity count reads a media server's open rooms and the rooms open on it within
   the last day (a room's superseded versions are deleted after a day). A key's own reads,
   its open rooms when it starts a call and its bookings when it books or moves one, still

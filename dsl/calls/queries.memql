@@ -1259,6 +1259,18 @@ query scheduledCall callsBookingsWithoutReserve {
   shape callsScheduledCallFull
 }
 
+/// Every booking that has not started, ended or been cancelled and whose end has not passed, for the daily capacity audit (callsCapacityAudit), which restores a hold a booking should have and has not. Only the cluster's own walk scans across owners; the audit rereads each booking under its gates before it writes anything.
+/// actor.userId scoping is not the fix: the walk crosses owners by design, and what @serverOnly withholds is the WIRE.
+@serverOnly
+@actor
+@cache(0)
+query scheduledCall callsLiveBookings {
+  filter row => actor.isClusterOwner == true && row.status != "cancelled" && row.status != "ended" && row.status != "started" && row.end > now
+  sort "row.id", "asc"
+  paginate 50
+  shape callsScheduledCallFull
+}
+
 /// One saved private room, or a Callkey's list of them, by id. actor.userId scoping is not the fix: the native private room authority and internal origin are mandatory, and a room's own key is checked against the session that asks.
 @serverOnly
 @actor

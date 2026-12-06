@@ -1098,10 +1098,10 @@ func (s *Service) endRows(ctx context.Context, v roomView, reason string, now ti
 	// THE CALL'S CAPACITY HOLD GOES AFTER THE ROOM ROW SAYS IT ENDED (capacity_open.go's
 	// write order: a hold before its row, its removal after), so the ledger never shows a
 	// running call as free. Best effort: the end is written, and a hold left behind only
-	// over-counts, until its window ends or the hold repair finds no open room for it
-	// (plan task E8, repairHolds: not built yet, so until then the window's end).
+	// over-counts, until the hold repair finds the room ended and removes the hold once it is
+	// two minutes old (capacity_reconcile.go repairHolds; TestRepairRemovesOrphanHoldsAfterTwoMinutes).
 	if err := s.store.deleteHold(ctx, roomHoldID(v.room.ID)); err != nil {
-		s.logger.Warn("calls: an ended call's capacity hold was not released; it counts until its window ends",
+		s.logger.Warn("calls: an ended call's capacity hold was not released; it counts until the repair pass removes it or its window ends",
 			"room", v.room.ID, "err", err)
 	}
 	return nil

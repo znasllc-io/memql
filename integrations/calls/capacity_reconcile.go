@@ -1,0 +1,541 @@
+package calls
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+
+	callrules "github.com/znasllc-io/memql/component/calls"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/component/memql"
+)
+
+// The capacity ledger's repair, audit and operator reads (design
+// 2026-11-30-calls-capacity.md, "The reservation ledger" and "Operator reads"; plan task
+// E8). Holds are written before the row they cover and removed after it, so a crash leaves
+// a hold that over-counts and never a row that holds nothing; this file is the half that
+// brings the ledger back to the rows, in three passes with three different questions.
+//
+//	repairHolds   every 30 seconds, inside the reconcile pass: which holds no longer mean
+//	              anything (remove), which mean a call that is still open past its hold
+//	              (extend), which are old history (trim).
+//	auditHolds    once a day (auditCallsCapacity, 04:50) and once after a release: which
+//	              bookings and open calls have no hold and should (restore).
+//	capacityDays, the operator reads: what the ledger holds, for a runbook and for
+//	and the holds checking a rollout.
+//
+// WHY TWO PASSES AND NOT ONE. Removing is cheap and urgent (an orphan hold takes capacity
+// from people who ask), and each judgement is about one hold and its one source, so the
+// repair walks the holds. Restoring needs the opposite walk, from every open call and
+// upcoming booking to its hold, which reads every booking of every owner; that is a daily
+// cost, not a thirty-second one. The audit is also how the ledger is first filled: a call
+// that was open when this engine version first started holds nothing until the audit
+// restores its hold, and an operator can run it once after a release (callsCapacityAudit)
+// rather than wait for the 04:50 run.
+//
+// UNDER WHICH GATES. A hold that is removed, extended or restored is one a capacity
+// decision may be reading, so each action takes commerceGlobalGate (the gate every ledger
+// decision holds, so a decision reads the ledger either before or after the change, never
+// in the middle) and its source's own gate (the room's or the booking's), then reads the
+// hold and the source again and judges again: a pass that was slow to get here does not
+// act on what it saw a moment ago. A hold that needs nothing takes no gate. Two replicas
+// running a pass at once repeat each other and nothing else; the reconcile automation's
+// lease makes that rare, and the gates make it harmless.
+//
+// KNOWN LIMITS. Each pass reads each hold's source once per pass: a room from the open
+// rooms of the media servers (one read per server, as the reconcile pass already makes),
+// a booking by its id (one indexed read per booking hold, every 30 seconds). That is
+// linear in the bookings that hold anything, which the near term and the horizon bound.
+// A booked call that opened and has no hold is restored with a window to its booked end
+// (or a short overrun past it), not the window it first held: decisions only ever ask
+// about time from now on.
+//
+// Regression tests: capacity_reconcile_db_test.go.
+
+const (
+	// holdOrphanAge is how old a hold must be before its missing or finished source makes
+	// it an orphan: a hold is written before its row, so a younger one may simply be a row
+	// that has not been written yet (the write order's gap).
+	holdOrphanAge = 2 * time.Minute
+	// holdKeptAfterEnd is how long a hold stays in the table after its window ends, for
+	// diagnosis (callsCapacityHolds); a pass trims what ended before that.
+	holdKeptAfterEnd = 7 * 24 * time.Hour
+	// openEndedRefill is how little may be left of an open-ended room's hold before it is
+	// extended, and openEndedHold how far ahead it is extended to (a day: the length it was
+	// first written with). Extending only when under half a day is left keeps a long call
+	// to two writes a day instead of one every pass.
+	openEndedRefill = 12 * time.Hour
+	openEndedHold   = time.Duration(openEndedMinutes) * time.Minute
+	// repairPage is how many holds a pass reads at a time.
+	repairPage = 200
+	// bookingOverrunHold is the window restored for a booked call that has run past its
+	// booked end: ten minutes from now, marked overrun, so it still counts while it runs.
+	bookingOverrunHold = 10 * time.Minute
+)
+
+// holdVerdict is what the repair decides about one hold.
+type holdVerdict int
+
+const (
+	holdKeep holdVerdict = iota
+	holdRemove
+	holdExtend
+)
+
+// openEnded is whether a room has no end of its own: no configuration, not a booked
+// call (whose hold is its booking's length), not a usage preview (180 minutes) and not a
+// private room's visit (a configured call). Only such a room's hold is extended while it is
+// open; any other call's hold is exactly as long as the call may run.
+func openEnded(r roomRow) bool {
+	return r.UsageConfig == "" && r.ScheduledCallID == "" && !r.private() && r.FundingMode != usagePreviewMode
+}
+
+// judgeHold is the repair's decision about one hold at now, from the hold, its source row
+// (the room for a room hold, the booking for a booking hold; nil when there is none) and
+// nothing else. WHY EACH BRANCH:
+//
+//   - A booking hold stands only for the booking's CURRENT generation while the booking is
+//     scheduled. A cancelled, ended or started booking's hold is the one a failed release
+//     left (opening a booked call replaces it with the room's), and an old generation is
+//     the one a move's release left. Both only over-count, so they are removed once old.
+//   - A room hold stands while its room is open and admitted. An ended room's hold is
+//     the one a failed removal left; a room that still waits for capacity holds nothing by
+//     design (the opener's turn writes its hold, then the room), so a hold beside a waiting
+//     room is a crash between the two writes and goes once old.
+//   - An open-ended room's hold is extended while less than openEndedRefill of it is left.
+//   - An unknown kind is never touched.
+func judgeHold(h holdRow, room *roomRow, booking *bookingRow, now time.Time) (holdVerdict, time.Time) {
+	old := now.Sub(h.CreatedAt) >= holdOrphanAge
+	switch h.Kind {
+	case "booking":
+		if booking == nil || booking.status() != callrules.BookingScheduled || booking.CapacityGeneration != h.Generation {
+			if old {
+				return holdRemove, time.Time{}
+			}
+		}
+	case "room":
+		switch {
+		case room == nil || !room.open() || room.CapacityWaiting:
+			if old {
+				return holdRemove, time.Time{}
+			}
+		case openEnded(*room) && h.Window.End.Before(now.Add(openEndedRefill)):
+			return holdExtend, now.Add(openEndedHold)
+		}
+	}
+	return holdKeep, time.Time{}
+}
+
+// clusterRoom and clusterBooking read one row by id as the cluster, fresh, whoever owns it.
+// The callsRoomById and callsScheduledCallById filters admit the cluster owner's actor.
+func (s *Store) clusterRoom(ctx context.Context, roomID string) (*roomRow, error) {
+	cluster, err := clusterRowsAs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := langparser.RenderCall("callsRoomById", map[string]any{"id": memql.BareShortId(roomID)})
+	rows, err := s.read(cluster, "a call", call, err)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	room := roomFromRow(rows[0])
+	return &room, nil
+}
+
+func (s *Store) clusterBooking(ctx context.Context, bookingID string) (*bookingRow, error) {
+	cluster, err := clusterRowsAs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := langparser.RenderCall("callsScheduledCallById", map[string]any{"id": memql.BareShortId(bookingID)})
+	rows, err := s.read(cluster, "a booking", call, err)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	b := bookingFromRow(rows[0])
+	return &b, nil
+}
+
+// openRooms is every open room on every media server not removed, by id.
+func (s *Service) openRooms(ctx context.Context) (map[string]roomRow, error) {
+	servers, err := s.store.MediaServersNotRemoved(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]roomRow{}
+	for _, server := range servers {
+		rooms, err := s.store.openRoomsOn(ctx, server)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rooms {
+			out[r.ID] = r
+		}
+	}
+	return out, nil
+}
+
+// repairHolds is one repair pass over the ledger at now (see the file note): it removes
+// the holds whose source says they mean nothing, extends the holds of open-ended calls that
+// are still open, and trims holds that ended more than seven days ago. It tries every hold
+// and answers the first failure with the counts of what it did.
+func (s *Service) repairHolds(ctx context.Context, now time.Time) (removed, extended, trimmed int, err error) {
+	var first error
+	note := func(e error) {
+		if e != nil && first == nil {
+			first = e
+		}
+	}
+	for {
+		n, e := s.store.deleteHoldsEndedBefore(ctx, now.Add(-holdKeptAfterEnd), repairPage)
+		trimmed += n
+		if e != nil {
+			return removed, extended, trimmed, e
+		}
+		if n < repairPage {
+			break
+		}
+	}
+	open, err := s.openRooms(ctx)
+	if err != nil {
+		return removed, extended, trimmed, err
+	}
+	after := ""
+	for {
+		page, e := s.store.holdsPage(ctx, after, repairPage)
+		if e != nil {
+			return removed, extended, trimmed, e
+		}
+		for _, h := range page {
+			verdict, e := s.repairOne(ctx, h, open, now)
+			note(e)
+			switch verdict {
+			case holdRemove:
+				removed++
+			case holdExtend:
+				extended++
+			}
+		}
+		if len(page) < repairPage {
+			break
+		}
+		after = page[len(page)-1].HoldID
+	}
+	return removed, extended, trimmed, first
+}
+
+// holdSource reads the row a hold covers: from the open rooms already read when it is a
+// room's, by id otherwise (a room that is not open, or on a server not removed from the
+// list, and every booking). A missing source is (nil, nil, nil).
+func (s *Service) holdSource(ctx context.Context, h holdRow, open map[string]roomRow) (*roomRow, *bookingRow, error) {
+	switch h.Kind {
+	case "room":
+		if r, ok := open[memql.BareShortId(h.SourceID)]; ok {
+			return &r, nil, nil
+		}
+		room, err := s.store.clusterRoom(ctx, h.SourceID)
+		return room, nil, err
+	case "booking":
+		booking, err := s.store.clusterBooking(ctx, h.SourceID)
+		return nil, booking, err
+	}
+	return nil, nil, nil
+}
+
+// repairOne judges one hold and, when it needs repair, takes its gates, judges it again
+// from rows read under them and acts. It answers what it did.
+func (s *Service) repairOne(ctx context.Context, h holdRow, open map[string]roomRow, now time.Time) (holdVerdict, error) {
+	room, booking, err := s.holdSource(ctx, h, open)
+	if err != nil {
+		return holdKeep, err
+	}
+	if verdict, _ := judgeHold(h, room, booking, now); verdict == holdKeep {
+		return holdKeep, nil
+	}
+	sourceGate := roomGate(h.SourceID)
+	if h.Kind == "booking" {
+		sourceGate = bookingGate(h.SourceID)
+	}
+	release, err := s.gates(ctx, commerceGlobalGate, sourceGate)
+	if err != nil {
+		return holdKeep, err
+	}
+	defer release()
+	fresh, err := s.store.holdByID(ctx, h.HoldID)
+	if err != nil || fresh == nil {
+		return holdKeep, err
+	}
+	room, booking, err = s.holdSource(ctx, *fresh, map[string]roomRow{})
+	if err != nil {
+		return holdKeep, err
+	}
+	verdict, end := judgeHold(*fresh, room, booking, now)
+	switch verdict {
+	case holdRemove:
+		return verdict, s.store.deleteHold(ctx, fresh.HoldID)
+	case holdExtend:
+		return verdict, s.store.extendHold(ctx, fresh.HoldID, end)
+	}
+	return holdKeep, nil
+}
+
+// repairHoldsQuietly is the repair pass as the reconcile pass runs it: a replica with no
+// ledger database has no ledger to repair and answers nothing, and the counts are logged
+// when anything changed.
+func (s *Service) repairHoldsQuietly(ctx context.Context) error {
+	removed, extended, trimmed, err := s.repairHolds(ctx, s.now())
+	if removed+extended+trimmed > 0 {
+		s.logger.Info("calls: repaired the capacity ledger", "component", pluginName,
+			"removed", removed, "extended", extended, "trimmed", trimmed)
+	}
+	if errors.Is(err, errNoCapacityDB) {
+		return nil
+	}
+	return err
+}
+
+// ---------------------------------------------------------------------------
+// the audit
+// ---------------------------------------------------------------------------
+
+// auditHolds is the daily audit at now: every upcoming booking and every open, admitted call
+// that has no hold is given one, WRITTEN WITHOUT ASKING WHETHER IT FITS. The booking was
+// accepted and the call is running; refusing either now would change nothing but the ledger's
+// honesty, and a ledger that leaves them out lets the next decision overbook the pool. Each
+// restoration is counted as a hold_restored capacity event so the operator sees how often the
+// write order's failure window was hit. It answers how many holds it wrote and the first
+// failure.
+//
+// A CALL WHOSE OPENER WAITS FOR CAPACITY IS GIVEN NONE (Ruling 23): it holds nothing until
+// its turn admits it, private visits included, so a hold for it would take capacity from
+// callers ahead of it in the line.
+func (s *Service) auditHolds(ctx context.Context, now time.Time) (added int, err error) {
+	var first error
+	bookings, e := s.auditBookings(ctx, now)
+	added += bookings
+	if e != nil {
+		first = e
+	}
+	rooms, e := s.auditRooms(ctx, now)
+	added += rooms
+	if e != nil && first == nil {
+		first = e
+	}
+	return added, first
+}
+
+// auditBookings walks every upcoming booking (callsLiveBookings, a cluster-wide scan) and
+// restores the hold of each that lacks one for its current generation.
+func (s *Service) auditBookings(ctx context.Context, now time.Time) (int, error) {
+	added := 0
+	var first error
+	cursor := ""
+	for {
+		rows, next, err := s.store.lifecyclePage(ctx, "callsLiveBookings", cursor, 50)
+		if err != nil {
+			return added, err
+		}
+		for _, r := range rows {
+			b := bookingFromRow(r)
+			if b.ID == "" {
+				continue
+			}
+			site := callrules.SiteRef{OwnerUserID: memql.BareShortId(rowString(r, "ownerUserId")), AccountID: memql.BareShortId(rowString(r, "accountId")), SiteID: b.SiteID}
+			ok, err := s.restoreBookingHold(ctx, site, b, now)
+			if err != nil && first == nil {
+				first = err
+			}
+			if ok {
+				added++
+			}
+		}
+		if next == "" {
+			return added, first
+		}
+		cursor = next
+	}
+}
+
+// restoreBookingHold writes the hold a scheduled booking should have and has not.
+func (s *Service) restoreBookingHold(ctx context.Context, site callrules.SiteRef, hint bookingRow, now time.Time) (bool, error) {
+	if existing, err := s.store.holdByID(ctx, bookingHoldID(hint.ID, hint.CapacityGeneration)); err != nil || existing != nil {
+		return false, err
+	}
+	release, err := s.gates(ctx, commerceGlobalGate, bookingGate(hint.ID))
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	b, err := s.store.clusterBooking(ctx, hint.ID)
+	if err != nil || b == nil || b.status() != callrules.BookingScheduled || !now.Before(b.End) || b.SiteID != site.SiteID {
+		return false, err
+	}
+	if existing, err := s.store.holdByID(ctx, bookingHoldID(b.ID, b.CapacityGeneration)); err != nil || existing != nil {
+		return false, err
+	}
+	fresh := memql.ContextWithFreshRead(ctx)
+	policy, err := s.store.PolicyFor(fresh, site.OwnerUserID, site.AccountID, b.SiteID)
+	if err != nil {
+		return false, err
+	}
+	demand := callrules.UnconfiguredLoad(policy)
+	if b.UsageConfig != "" {
+		c, err := decodeUsageConfig(b.UsageConfig)
+		if err != nil {
+			return false, err
+		}
+		demand = callrules.ConfiguredLoad(c)
+	}
+	hold := holdRow{
+		HoldID: bookingHoldID(b.ID, b.CapacityGeneration), Pool: mediaPool, SiteID: b.SiteID, Kind: "booking",
+		SourceID: b.ID, Generation: b.CapacityGeneration, Window: callrules.BookingHoldWindow(b.Start, b.End), Load: demand,
+	}
+	if err := s.store.putHold(ctx, hold); err != nil {
+		return false, err
+	}
+	s.noteCapacityEvent(ctx, "hold_restored", "booking", b.SiteID, now)
+	return true, nil
+}
+
+// auditRooms restores the hold of every open, admitted call that lacks one.
+func (s *Service) auditRooms(ctx context.Context, now time.Time) (int, error) {
+	open, err := s.openRooms(ctx)
+	if err != nil {
+		return 0, err
+	}
+	ids := make([]string, 0, len(open))
+	for id := range open {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	added := 0
+	var first error
+	for _, id := range ids {
+		room := open[id]
+		if room.CapacityWaiting || !room.open() {
+			continue
+		}
+		ok, err := s.restoreRoomHold(ctx, room, now)
+		if err != nil && first == nil {
+			first = err
+		}
+		if ok {
+			added++
+		}
+	}
+	return added, first
+}
+
+// restoreRoomHold writes the hold an open, admitted call should have and has not. The window
+// is what the call still holds from now on: a configured call's is its configured length
+// from its start (nothing is written when that has passed: the call is about to end), an
+// open-ended call's is a day from now (the repair keeps it ahead of the call), and a booked
+// call's runs to its booked end, or ten minutes marked overrun when that has passed.
+func (s *Service) restoreRoomHold(ctx context.Context, hint roomRow, now time.Time) (bool, error) {
+	if existing, err := s.store.holdByID(ctx, roomHoldID(hint.ID)); err != nil || existing != nil {
+		return false, err
+	}
+	release, err := s.gates(ctx, commerceGlobalGate, roomGate(hint.ID))
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	room, err := s.store.clusterRoom(ctx, hint.ID)
+	if err != nil || room == nil || !room.open() || room.CapacityWaiting {
+		return false, err
+	}
+	if existing, err := s.store.holdByID(ctx, roomHoldID(room.ID)); err != nil || existing != nil {
+		return false, err
+	}
+	fresh := memql.ContextWithFreshRead(ctx)
+	policy, err := s.store.PolicyFor(fresh, room.OwnerUserID, room.AccountID, room.SiteID)
+	if err != nil {
+		return false, err
+	}
+	sh, err := s.waitingShape(fresh, *room, policy)
+	if err != nil {
+		return false, err
+	}
+	hold := holdRow{HoldID: roomHoldID(room.ID), Pool: mediaPool, SiteID: room.SiteID, Kind: "room", SourceID: room.ID, Load: sh.load}
+	switch {
+	case room.ScheduledCallID != "":
+		end := now.Add(bookingOverrunHold)
+		hold.Overrun = true
+		if b, err := s.store.clusterBooking(ctx, room.ScheduledCallID); err != nil {
+			return false, err
+		} else if b != nil && b.End.After(now) {
+			end, hold.Overrun = b.End, false
+		}
+		hold.Window = callrules.Interval{Start: now, End: end}
+	case openEnded(*room):
+		hold.Window = callrules.Interval{Start: now, End: now.Add(openEndedHold)}
+	default:
+		hold.Window = sh.window(room.callStart())
+	}
+	if !hold.Window.End.After(now) {
+		return false, nil
+	}
+	if err := s.store.putHold(ctx, hold); err != nil {
+		return false, err
+	}
+	s.noteCapacityEvent(ctx, "hold_restored", "room", room.SiteID, now)
+	return true, nil
+}
+
+// ---------------------------------------------------------------------------
+// the operator reads
+// ---------------------------------------------------------------------------
+
+// capacityDay is one UTC day of the ledger: the most the holds reserve at any instant of it,
+// per dimension, beside what the installation carries.
+type capacityDay struct {
+	Day      time.Time
+	Peak     callrules.Load
+	Capacity callrules.Capacity
+}
+
+// capacityDaysMax bounds how far ahead the read looks.
+const capacityDaysMax = 90
+
+// defaultDestination names the destination capacityDays reports under (Ruling 32). The
+// capacity is the installation's one pool, but its limits are the commerce envelope of a
+// destination, and the destinations differ (the sandbox runs mock, the production
+// destination live, any other deployable commerce off). The read takes no site of its own,
+// so it reports under the envelope commerceConfig resolves for a deployable with NO
+// destination of its own: with destinations installed, that is commerce off (the media
+// seats alone, and the production destination's limits are the production destination's
+// to report); with none installed, the one envelope the environment configures. The answer
+// names this so a reader never mistakes the numbers for the production destination's.
+const defaultDestination = "default"
+
+// capacityDays is each of days UTC days from the day of from: its peak load beside the
+// installation's capacity under the default destination's envelope (defaultDestination). A
+// capacity it cannot read, or an envelope that refuses to decide (an invalid one), is an
+// error, never zero capacity.
+func (s *Service) capacityDays(ctx context.Context, from time.Time, days int) ([]capacityDay, error) {
+	if days < 1 || days > capacityDaysMax {
+		return nil, callrules.ErrInvalid
+	}
+	first := from.UTC().Truncate(24 * time.Hour)
+	end := first.Add(time.Duration(days) * 24 * time.Hour)
+	capacity, err := s.capacityOn(memql.ContextWithFreshRead(ctx), "")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.store.holdsOverlapping(ctx, mediaPool, callrules.Interval{Start: first, End: end})
+	if err != nil {
+		return nil, err
+	}
+	holds := holdsExcept(rows, "")
+	out := make([]capacityDay, 0, days)
+	for d := 0; d < days; d++ {
+		day := first.Add(time.Duration(d) * 24 * time.Hour)
+		out = append(out, capacityDay{
+			Day:      day,
+			Peak:     callrules.PeakLoad(holds, callrules.Interval{Start: day, End: day.Add(24 * time.Hour)}),
+			Capacity: capacity,
+		})
+	}
+	return out, nil
+}

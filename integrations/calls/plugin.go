@@ -313,6 +313,26 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handleReservationBackfill,
 		},
 		{
+			Name:        "capacityAudit",
+			Description: "The daily capacity audit: give every upcoming booking and every open, admitted call that has no hold its hold, even past capacity, and report each. A cluster owner's act outside a run, and the engine's own auditCallsCapacity automation's. Returns {added}.",
+			Handler:     i.handleCapacityAudit,
+		},
+		{
+			Name:        "capacity",
+			Description: "Each of the next days' peak load per dimension against the installation's capacity, under the default destination's commerce envelope. A cluster owner's read outside a run.",
+			Handler:     i.handleCapacity,
+			ArgsSchema:  map[string]string{"days": "integer optional -- how many UTC days from today, 1 to 90; 14 when absent."},
+		},
+		{
+			Name:        "capacityHolds",
+			Description: "The capacity holds in a window, for diagnosis: at most 500, soonest first. A cluster owner's read outside a run.",
+			Handler:     i.handleCapacityHolds,
+			ArgsSchema: map[string]string{
+				"from": "string (required) -- RFC 3339, the start of the window.",
+				"to":   "string (required) -- RFC 3339, the end of the window, at most 62 days after from.",
+			},
+		},
+		{
 			Name:        "reconcile",
 			Description: "One reconciliation pass over every open call: seats repaired to what the media server shows, the host-left countdown applied, expired queue entries marked. Only the engine's own reconcileCalls automation runs it.",
 			Handler:     i.handleReconcile,

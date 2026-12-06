@@ -69,6 +69,24 @@ automation deliverCallTranscripts {
   }
 }
 
+/// Restore the capacity hold of every upcoming booking and open call that lacks one, daily at 04:50.
+///
+/// WHY A PASS AT ALL. The capacity ledger's holds are written before the row they cover and removed after it, so a
+/// failure part-way over-counts (the repair, in reconcileCalls' pass, removes it) and never under-counts; the
+/// ledger is still FILLED by this audit: a booking made and a call opened before this version first ran hold
+/// nothing until it writes them (design 2026-11-30-calls-capacity.md, "The reservation ledger"). It writes each
+/// missing hold even where the pool is already past capacity and counts each as a hold_restored capacity
+/// event; a call whose opener waits for capacity is given none (callsCapacityAudit).
+///
+/// PLACED on one bff replica at a time, behind the cluster lease `calls-capacity-audit`, for reconcileCalls'
+/// reason. Every hold is written under the admission gate and its source's own gate after the source is read
+/// again, so a lease that changes hands mid-pass costs a repeat and nothing else. The answer is a count.
+@trigger(schedule="0 50 4 * * *", node="bff", lease="calls-capacity-audit")
+@mode(single)
+automation auditCallsCapacity {
+  builtin callsCapacityAudit()
+}
+
 /// Apply each of the media server's webhooks to the call it names, as it arrives.
 ///
 /// WHY. A webhook is the media server saying, within a moment, who connected, who disconnected, whose screen

@@ -351,6 +351,7 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		{Path: "calls/queries.memql", Name: "callsActiveMediaServers"}:         true,
 		{Path: "calls/queries.memql", Name: "callsMediaServersNotRemoved"}:     true,
 		{Path: "calls/queries.memql", Name: "callsBookingsWithoutReserve"}:     true,
+		{Path: "calls/queries.memql", Name: "callsLiveBookings"}:               true,
 		{Path: "calls/queries.memql", Name: "callsPolicyForSite"}:              true,
 		{Path: "calls/mutations.memql", Name: "createCallsKey"}:                true,
 		{Path: "calls/mutations.memql", Name: "updateCallsKey"}:                true,

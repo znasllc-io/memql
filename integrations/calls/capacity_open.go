@@ -21,8 +21,9 @@ import (
 // funding allows it (callrules.UnconfiguredLoad over fundedPolicy), for its booking's
 // length when it is a booked call's, the preview's 180 minutes for a usage preview, and
 // otherwise a day (openEndedMinutes): it has no end of its own, and the hold repair is to
-// keep the hold of an open-ended room ahead of it while the room is open (plan task E8,
-// repairHolds, not built yet: until then such a call stops counting after its first day).
+// keep the hold of an open-ended room ahead of it while the room is open (repairHolds,
+// capacity_reconcile.go: it extends the hold to a day ahead once under half a day is left, so
+// a call open for three days still counts; TestRepairExtendsAnOpenEndedHold).
 // A private room's visit is a configured call, so it holds its ParticipantLimit seats and
 // one call for the visit's minutes.
 //
@@ -87,8 +88,9 @@ import (
 //
 // The admission writes the hold [admitted, admitted + length) and then the room
 // (capacityWaiting false, capacityAdmittedAt), so a crash between leaves a hold that
-// over-counts until its window ends (or until the hold repair of plan task E8, not built
-// yet, finds no open room for it), never an admitted call with no hold.
+// over-counts until the hold repair finds the room still waiting and removes the hold once it
+// is two minutes old (repairHolds, capacity_reconcile.go; TestAuditLeavesAWaitingCallWithoutAHold),
+// never an admitted call with no hold.
 //
 // # What a waiting opener is offered
 //

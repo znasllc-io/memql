@@ -37,6 +37,9 @@ type holdRow struct {
 	Window     callrules.Interval
 	Load       callrules.Load
 	Overrun    bool
+	// CreatedAt is when the row was first written, read only by holdsPage (the repair
+	// pass judges a hold's age by it); a hold being written leaves it zero.
+	CreatedAt time.Time
 }
 
 // bookingHoldID is deterministic so a retried write is the same row.
@@ -171,18 +174,54 @@ func (s *Store) extendHold(ctx context.Context, holdID string, end time.Time) er
 }
 
 // holdsPage lists holds in hold_id order after the given id (empty for the first
-// page), for the sweeps that walk the whole ledger.
+// page), for the sweeps that walk the whole ledger. Each carries its CreatedAt.
 func (s *Store) holdsPage(ctx context.Context, after string, limit int) ([]holdRow, error) {
 	db, err := s.ledger()
 	if err != nil {
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx,
-		`SELECT `+holdColumns+` FROM calls_capacity_holds WHERE hold_id > ? ORDER BY hold_id LIMIT ?`, after, limit)
+		`SELECT `+holdColumns+`, created_at FROM calls_capacity_holds WHERE hold_id > ? ORDER BY hold_id LIMIT ?`, after, limit)
 	if err != nil {
 		return nil, err
 	}
-	return scanHolds(rows)
+	defer rows.Close()
+	var out []holdRow
+	for rows.Next() {
+		var h holdRow
+		if err := rows.Scan(&h.HoldID, &h.Pool, &h.SiteID, &h.Kind, &h.SourceID, &h.Generation,
+			&h.Window.Start, &h.Window.End, &h.Load.Seats, &h.Load.Calls, &h.Load.TalkLoad, &h.Overrun, &h.CreatedAt); err != nil {
+			return nil, err
+		}
+		h.Window.Start, h.Window.End, h.CreatedAt = h.Window.Start.UTC(), h.Window.End.UTC(), h.CreatedAt.UTC()
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// holdByID is one hold as stored, with its CreatedAt, or nil. Read straight from the
+// table, as every hold read is.
+func (s *Store) holdByID(ctx context.Context, holdID string) (*holdRow, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return nil, err
+	}
+	var h holdRow
+	rows, err := db.QueryContext(ctx,
+		`SELECT `+holdColumns+`, created_at FROM calls_capacity_holds WHERE hold_id = ?`, holdID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	if err := rows.Scan(&h.HoldID, &h.Pool, &h.SiteID, &h.Kind, &h.SourceID, &h.Generation,
+		&h.Window.Start, &h.Window.End, &h.Load.Seats, &h.Load.Calls, &h.Load.TalkLoad, &h.Overrun, &h.CreatedAt); err != nil {
+		return nil, err
+	}
+	h.Window.Start, h.Window.End, h.CreatedAt = h.Window.Start.UTC(), h.Window.End.UTC(), h.CreatedAt.UTC()
+	return &h, rows.Err()
 }
 
 // deleteHoldsEndedBefore removes at most limit holds that ended before t and says

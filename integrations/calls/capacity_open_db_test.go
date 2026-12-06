@@ -102,8 +102,8 @@ func configuredStart(t *testing.T, cw *callWorld, k accountTestKey, people, minu
 }
 
 // TestUnconfiguredRoomHoldsOpenEnded: a call with no configuration has no end, so its
-// hold is a day from its opening (the hold repair of plan task E8, not built yet, is to
-// extend it while the room is open; until then nothing does) and holds the policy's room:
+// hold is a day from its opening (the hold repair, capacity_reconcile.go, extends it while the room is open:
+// TestRepairExtendsAnOpenEndedHold) and holds the policy's room:
 // its people and its agents, one call, no talk load. A
 // replica with no ledger database cannot decide, so its start fails and opens nothing:
 // a ledger that cannot be read is never read as an empty one.

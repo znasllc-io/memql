@@ -768,9 +768,9 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 		}
 	}
 	// THE ROOM'S HOLD BEFORE ITS ROW, so an open call is never without one: a failure
-	// after it leaves a hold that over-counts until its window ends (the hold repair of
-	// plan task E8, not built yet, is to remove it sooner), never a running call the ledger
-	// does not see. A retried start writes the same hold again (putHold is an upsert keyed
+	// after it leaves a hold that over-counts until capacity_reconcile.go's repairHolds
+	// removes it (two minutes after it was written, when no open room covers it), never a
+	// running call the ledger does not see. A retried start writes the same hold again (putHold is an upsert keyed
 	// on the room).
 	if opening.hold != nil {
 		if err := s.store.putHold(ctx, *opening.hold); err != nil {

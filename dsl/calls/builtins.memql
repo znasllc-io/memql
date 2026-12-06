@@ -324,3 +324,37 @@ builtin callsReportReview {
  note string! @secret
  idempotencyKey string!
 }
+
+/// Give every upcoming booking and every open, admitted call that has no capacity hold its hold: the auditCallsCapacity automation's daily act and a cluster owner's once-after-a-release act.
+///
+/// WHY. A hold is written before the row it covers, so a crash leaves a hold the repair removes and never a row that holds nothing, but the ledger is also FILLED by this pass: a booking made and a call opened before the ledger existed hold nothing until it restores their holds. It writes each hold WITHOUT asking whether it fits (the booking was accepted and the call is running; leaving them out would let the next decision overbook the pool) and counts each as a hold_restored capacity event. A call whose opener waits for capacity, a private visit included, holds nothing by design and is given none. Returns {added}.
+///
+/// TWO CALLERS ONLY. The engine's own auditCallsCapacity automation at internal origin, or a cluster owner outside a run (the handler's check; the calls part is the surface, not the gate). An operator runs it once right after a release rather than waiting for the 04:50 run.
+@sdk
+@executor("integration.calls.capacityAudit")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Restore the capacity hold of every upcoming booking and every open, admitted call that has none, even past capacity, counting each as a hold_restored event; a call that waits for capacity gets none. The engine's own auditCallsCapacity automation runs it daily; a cluster owner may run it once after a release, outside a run. Returns {added}.")
+builtin callsCapacityAudit { }
+
+/// Each day's peak load against capacity, for the runbook and for checking a rollout.
+///
+/// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, calls, talkLoad}}]}. days is 1 to 90, from today in UTC, 14 when absent.
+@sdk
+@executor("integration.calls.capacity")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Each of the next days' peak load per dimension (seats, calls, talk load) against the installation's capacity, under the default destination's commerce envelope, which the answer names. A cluster owner's read, outside a run. Returns {destination, days: [{day, peak, capacity}]}.")
+builtin callsCapacity {
+  days int
+}
+
+/// The holds in a window, for diagnosis.
+///
+/// CLUSTER OWNER, OUTSIDE A RUN. At most 500, soonest first, with the count of all of them: {holds: [{holdId, kind, sourceId, siteId, generation, startsAt, endsAt, seats, calls, talkLoad, overrun}], total}.
+@sdk
+@executor("integration.calls.capacityHolds")
+@requiresCapability("execute", "app:deployables/calls")
+@description("The capacity holds overlapping a window (from, to: RFC 3339, at most 62 days apart), at most 500 soonest first, with the total. A cluster owner's read, outside a run. Returns {holds, total}.")
+builtin callsCapacityHolds {
+  from string!
+  to string!
+}

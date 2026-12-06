@@ -752,6 +752,73 @@ QueryClient.prototype.calendarOccurrencesInWindow = function (this: QueryClient,
   return this.executeNamed("calendarOccurrencesInWindow", buildCalendarOccurrencesInWindow(args), opts);
 };
 
+/** Each day's peak load against capacity, for the runbook and for checking a rollout.
+CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, calls, talkLoad}}]}. days is 1 to 90, from today in UTC, 14 when absent. */
+export interface CallsCapacityArgs {
+  days?: number;
+}
+
+export function buildCallsCapacity(args: CallsCapacityArgs): string {
+  const parts: string[] = [];
+  if (args.days !== undefined) parts.push("days: " + renderMemQLValue(args.days));
+  return "builtin callsCapacity(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacity(args: CallsCapacityArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacity = function (this: QueryClient, args: CallsCapacityArgs = {} as CallsCapacityArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacity", buildCallsCapacity(args), opts);
+};
+
+/** Give every upcoming booking and every open, admitted call that has no capacity hold its hold: the auditCallsCapacity automation's daily act and a cluster owner's once-after-a-release act.
+WHY. A hold is written before the row it covers, so a crash leaves a hold the repair removes and never a row that holds nothing, but the ledger is also FILLED by this pass: a booking made and a call opened before the ledger existed hold nothing until it restores their holds. It writes each hold WITHOUT asking whether it fits (the booking was accepted and the call is running; leaving them out would let the next decision overbook the pool) and counts each as a hold_restored capacity event. A call whose opener waits for capacity, a private visit included, holds nothing by design and is given none. Returns {added}.
+TWO CALLERS ONLY. The engine's own auditCallsCapacity automation at internal origin, or a cluster owner outside a run (the handler's check; the calls part is the surface, not the gate). An operator runs it once right after a release rather than waiting for the 04:50 run. */
+export interface CallsCapacityAuditArgs {
+}
+
+export function buildCallsCapacityAudit(args: CallsCapacityAuditArgs): string {
+  void args;
+  return "builtin callsCapacityAudit()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityAudit(args?: CallsCapacityAuditArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityAudit = function (this: QueryClient, args: CallsCapacityAuditArgs = {} as CallsCapacityAuditArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityAudit", buildCallsCapacityAudit(args), opts);
+};
+
+/** The holds in a window, for diagnosis.
+CLUSTER OWNER, OUTSIDE A RUN. At most 500, soonest first, with the count of all of them: {holds: [{holdId, kind, sourceId, siteId, generation, startsAt, endsAt, seats, calls, talkLoad, overrun}], total}. */
+export interface CallsCapacityHoldsArgs {
+  from: string;
+  to: string;
+}
+
+export function buildCallsCapacityHolds(args: CallsCapacityHoldsArgs): string {
+  const parts: string[] = [];
+  parts.push("from: " + renderMemQLValue(args.from));
+  parts.push("to: " + renderMemQLValue(args.to));
+  return "builtin callsCapacityHolds(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityHolds(args: CallsCapacityHoldsArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityHolds = function (this: QueryClient, args: CallsCapacityHoldsArgs = {} as CallsCapacityHoldsArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityHolds", buildCallsCapacityHolds(args), opts);
+};
+
 /** The media servers rooms are placed on.
 THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it. */
 export interface CallsMediaServersArgs {
