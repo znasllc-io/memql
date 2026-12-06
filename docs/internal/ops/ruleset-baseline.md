@@ -89,9 +89,10 @@ Every `default branch` ruleset carries `deletion`, `non_fast_forward`,
   branches stay. Dependabot proposes updates as pull requests, so dependency
   bumps are now pushed by the owner. On `memql` Dependabot only raises alerts
   (2026-12-05): with no pull request to open, its updates had become branches
-  that nothing tested or deleted, so its security updates are off and
-  `.github/dependabot.yml` declares no updates. When pull requests were turned
-  off, `memql-znas#297` (Jesus's website release 3) was still open; its branch
+  that nothing tested or deleted, so its security updates are off and the one
+  entry `.github/dependabot.yml` must keep is switched off
+  (`open-pull-requests-limit: 0`). When pull requests were turned off,
+  `memql-znas#297` (Jesus's website release 3) was still open; its branch
   `epic/znas-io-release-3-services-memql` remains and can be merged into `main`
   by the owner.
 

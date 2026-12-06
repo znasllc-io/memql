@@ -18,6 +18,12 @@ package ci
 // how bumps land instead, which version a refresh skips, and what to know
 // before turning updates back on.
 //
+// HOW "NO UPDATES" IS WRITTEN. GitHub's Dependabot check refuses an empty
+// update list ("The property '#/updates' did not contain a minimum number of
+// items 1"; SchemaStore's schema does not say so), so the file keeps one entry
+// and switches it off with open-pull-requests-limit: 0. An entry without the
+// key gets the default of 5, which is updates on.
+//
 // This replaces dependabot_gomod_test.go, which held the gomod entry to one,
 // at the workspace root (memql#3300); that lesson is in the same comment.
 
@@ -42,18 +48,24 @@ func TestDependabotProposesNoUpdatesWhilePullRequestsAreOff(t *testing.T) {
 		t.Errorf(".github/dependabot.yml has version %v, want 2", cfg["version"])
 	}
 	updates, ok := cfg["updates"].([]any)
-	if !ok {
-		t.Fatalf(".github/dependabot.yml has updates %#v, want an empty list: GitHub requires "+
-			"the key, so an alerts-only file keeps it with nothing in it", cfg["updates"])
+	if !ok || len(updates) == 0 {
+		t.Fatalf(".github/dependabot.yml has updates %#v, want at least one entry: GitHub's "+
+			"Dependabot check refuses a file without one (\"The property '#/updates' did not "+
+			"contain a minimum number of items 1\"), so an alerts-only file keeps one entry and "+
+			"switches it off", cfg["updates"])
 	}
-	if len(updates) > 0 {
-		t.Fatalf(".github/dependabot.yml declares %d update entries, want none.\n\n"+
-			"Pull requests are off on this repository, so a Dependabot update can only push a "+
-			"branch whose pull request never opens: nothing announces it, no pipeline runs on it, "+
-			"and nothing supersedes or deletes it (fourteen piled up by 2026-12-05). Dependabot "+
-			"raises alerts only, and bumps are pushed to main as tested commits; the comment in "+
-			"that file says how.\n\n"+
-			"If pull requests are back on and updates are wanted again, change this test in the "+
-			"same commit and say why.", len(updates))
+	for i, u := range updates {
+		entry, _ := u.(map[string]any)
+		if limit, set := entry["open-pull-requests-limit"]; !set || limit != 0 {
+			t.Errorf(".github/dependabot.yml update entry %d (%v) has open-pull-requests-limit %v, "+
+				"want 0 (absent means the default of 5).\n\n"+
+				"Pull requests are off on this repository, so a Dependabot update can only push a "+
+				"branch whose pull request never opens: nothing announces it, no pipeline runs on it, "+
+				"and nothing supersedes or deletes it (fourteen piled up by 2026-12-05). Dependabot "+
+				"raises alerts only, and bumps are pushed to main as tested commits; the comment in "+
+				"that file says how.\n\n"+
+				"If pull requests are back on and updates are wanted again, change this test in the "+
+				"same commit and say why.", i, entry["package-ecosystem"], entry["open-pull-requests-limit"])
+		}
 	}
 }

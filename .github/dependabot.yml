@@ -15,11 +15,13 @@
 # Dockerfile pins its base images by digest, and a pin that nothing moves is
 # not more secure than no pin, only quieter about it (Scorecard alert #1080).
 #
-# A refresh skips google.golang.org/grpc 1.84.0. It reintroduces GO-2026-6443
-# (CVE-2026-84445), a server panic on a request with neither :authority nor
-# Host: the fix reached 1.82.2, 1.83.2 and master but not the 1.84 branch, and
-# govulncheck went red on main when #5669 took 1.84.0. A 1.84.x or 1.85.0 that
-# carries the fix is fine.
+# THE ONE ENTRY BELOW IS SWITCHED OFF. GitHub's Dependabot check refuses a
+# file with no update entries ("The property '#/updates' did not contain a
+# minimum number of items 1"), so the file keeps the Go entry with
+# open-pull-requests-limit: 0, GitHub's documented way to turn version updates
+# off for one ecosystem (the default is 5). Deleting the file instead would
+# also turn them off, but Scorecard's Dependency-Update-Tool check finds
+# Dependabot by this file's name.
 #
 # To turn updates back on, turn pull requests on first, and change
 # scripts/ci/dependabot_alerts_only_test.go in the same commit. One gomod entry
@@ -27,4 +29,17 @@
 # entry only duplicated every update, memql#3300); the docker updater needs one
 # directory per Dockerfile.
 version: 2
-updates: []
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 0
+    ignore:
+      # A refresh skips grpc 1.84.0 too. It reintroduces GO-2026-6443
+      # (CVE-2026-84445), a server panic on a request with neither :authority
+      # nor Host: the fix reached 1.82.2, 1.83.2 and master but not the 1.84
+      # branch, and govulncheck went red on main when #5669 took 1.84.0. A
+      # 1.84.x or 1.85.0 that carries the fix is fine.
+      - dependency-name: "google.golang.org/grpc"
+        versions: ["1.84.0"]
