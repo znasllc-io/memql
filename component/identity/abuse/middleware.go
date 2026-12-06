@@ -66,10 +66,11 @@ type Middleware struct {
 	// every gated path."
 	SkipPaths map[string]struct{}
 
-	// RenderReject replaces the JSON rejection envelope for callers whose
-	// route answers a browser (memql#4303). The web /login form posts HTML
-	// and gets HTML back; the JSON API keeps the envelope its clients parse.
-	// Nil keeps the JSON envelope, which is what the API path wants.
+	// RenderReject replaces the JSON rejection envelope on POST /login, the
+	// route that answers a browser (memql#4303): the web form posts HTML and
+	// gets HTML back. POST /auth/magic-link keeps the envelope its clients
+	// parse whether or not this is set (reject). Nil keeps the envelope on
+	// both routes.
 	//
 	// The hook receives the already-written status and the failure reason so
 	// the renderer can decide how much to say. It must write the response.
@@ -265,8 +266,9 @@ func (m *Middleware) shouldGate(r *http.Request) bool {
 }
 
 // reject writes the standard JSON error envelope, sets a generic 400
-// (or whatever status the caller passed), and emits the audit event.
-// Email may be empty when we couldn't extract it from the body.
+// (or whatever status the caller passed), and emits the audit event. On
+// POST /login with RenderReject set, the renderer writes the response
+// instead. Email may be empty when we couldn't extract it from the body.
 func (m *Middleware) reject(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -297,7 +299,13 @@ func (m *Middleware) reject(
 		m.Audit.Log(r.Context(), ev)
 	}
 
-	if m.RenderReject != nil {
+	// THE RENDERER IS THE BROWSER ROUTE'S ALONE (2026-12-06;
+	// TestTheJSONAPIKeepsItsEnvelopeWhenTheBrowserRendererIsSet). One instance
+	// serves both issue routes, and the app sets RenderReject on it for
+	// /login (app/integrations_identity.go). Asked whatever the route, it
+	// answered POST /auth/magic-link with identity's HTML error page, which
+	// none of that API's clients parse.
+	if m.RenderReject != nil && r.URL.Path == webLoginPath {
 		m.RenderReject(w, r, status, reason)
 		return
 	}

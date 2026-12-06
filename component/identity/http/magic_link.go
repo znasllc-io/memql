@@ -123,8 +123,8 @@ func (s *Server) magicLinkTTL() time.Duration {
 // the allowlist, so the check would repeat the allowlist, granted rows
 // included, that the preflight already applies.
 //
-// The refusal is answered through cors(), so an allowlisted client that sends
-// the wrong type gets the CORS headers it needs to read it. A missing or
+// The refusal is written inside cors() (Mount), so an allowlisted client that
+// sends the wrong type gets the CORS headers it needs to read it. A missing or
 // unparseable type is refused; capitals and parameters such as a charset are
 // not (mime.ParseMediaType lowercases the type and returns parameters apart
 // from it). Nothing is written and no cookie is set for a refused request.
@@ -144,9 +144,13 @@ func bodyIsJSON(r *http.Request) bool {
 }
 
 // requireJSONBody passes next a request whose body is typed application/json
-// and refuses every other (bodyIsJSON, above).
+// and refuses every other (bodyIsJSON, above). Mount runs it inside cors().
 func (s *Server) requireJSONBody(next http.Handler) http.Handler {
-	refuse := s.cors(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if bodyIsJSON(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if s.Logger != nil {
 			s.Logger.Warn("identity-http: refusing a magic-link request whose body is not typed application/json",
 				slog.String("contentType", r.Header.Get("Content-Type")),
@@ -157,13 +161,6 @@ func (s *Server) requireJSONBody(next http.Handler) http.Handler {
 		}
 		s.writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
 			"request body must be application/json")
-	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !bodyIsJSON(r) {
-			refuse(w, r)
-			return
-		}
-		next.ServeHTTP(w, r)
 	})
 }
 

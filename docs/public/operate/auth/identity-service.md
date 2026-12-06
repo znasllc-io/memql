@@ -197,11 +197,11 @@ allowlist ([Cross-origin access](#cross-origin-access-cors)), so a page
 elsewhere cannot have a body read there, and a program that types its body is
 not affected. The refusal is logged as `identity-http: refusing a magic-link
 request whose body is not typed application/json`, with the type, the
-`Origin`, the `Sec-Fetch-Site` and the client's IP address. It answers through
-the CORS middleware, so a client on the allowlist that sends the wrong type
-can read why. It answers before the anti-abuse stack, so a refused request
-spends none of its IP address's sign-in budget
-([Optional anti-abuse knobs](#optional-anti-abuse-knobs)).
+`Origin`, the `Sec-Fetch-Site` and the client's IP address. It answers inside
+the CORS middleware, as every answer of the route does, so a client on the
+allowlist that sends the wrong type can read why. It answers before the
+anti-abuse stack, so a refused request spends none of its IP address's
+sign-in budget ([Optional anti-abuse knobs](#optional-anti-abuse-knobs)).
 
 Until 2026-12-06 the route read any body as JSON. A page on any site could
 post its author's own address there as `text/plain`, a form type, multipart
@@ -504,6 +504,26 @@ counts every request the stack reads. The tests are
 (`component/identity/http/magic_link_abuse_body_test.go`) and
 `TestTheAbuseChecksJudgeEveryAddressTheSignInFormIssuesFor`
 (`component/identity/web/login_abuse_body_test.go`).
+
+**Each route answers a refusal in its own form** (2026-12-06). One instance
+of the stack serves both routes, with the web server's renderer set for
+`/login`, so a person refused on the sign-in page reads identity's error
+page. `/auth/magic-link` answers its clients the JSON envelope instead:
+`request_blocked`, a `message` and an `errorId`. Every answer of that route,
+these included, is written inside the CORS middleware, so a browser client
+on the allowlist can read it. The renderer used to answer both routes, and
+the stack ran outside the CORS middleware, so a client on the allowlist got
+the error page with no CORS headers: its browser withheld the refusal, and
+the client saw a failed request where identity had refused one. The envelope
+does not say which check refused, by design; the status narrows it (`429`
+for the budget, `413` for a body over 16 KiB, `400` for the rest) and the
+audit event's `failureReason` names it. A browser client cannot read the
+`Retry-After` header of a `429`, because identity exposes no response header
+to other origins. The tests are
+`TestAnAllowlistedClientCanReadTheAntiAbuseRefusals`
+(`component/identity/http/magic_link_abuse_refusal_test.go`) and
+`TestTheJSONAPIKeepsItsEnvelopeWhenTheBrowserRendererIsSet`
+(`component/identity/abuse/form_body_test.go`).
 
 ### Audit actions the magic-link flow emits
 
