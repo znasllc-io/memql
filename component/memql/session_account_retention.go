@@ -330,6 +330,10 @@ func deleteEndedSessionAccounts(ctx context.Context, tx *sql.Tx, candidates []se
 	// and this statement makes the candidate ineligible. The next pass judges
 	// that new version instead of deleting a renewed session's account.
 	//
+	// staged-data: MUST-NOT-GATE -- this fence must see EVERY newer identity
+	// version. Hiding one would delete a renewed session's account row; the
+	// sweep returns no graph data to any caller.
+	//
 	// Explicit value pairs rather than a Go slice parameter: pgdriver does not
 	// encode a bare []string as a PostgreSQL array. One batch stays far below
 	// the protocol's parameter limit.
