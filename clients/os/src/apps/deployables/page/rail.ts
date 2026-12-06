@@ -1,5 +1,5 @@
 import type { AnalysisReport, DeploymentRow, PackageRow, ReportDeployable } from "../packages/rows";
-import { runIsScopedToApp, sourceLabel } from "../packages/rows";
+import { runIsScopedToApp, runRestartsTheCluster, sourceLabel } from "../packages/rows";
 import { bundleForm, bundleFormLabel, type SiteRow } from "../rows";
 import type { DeployablePart } from "../parts";
 import { WEB_TARGET, kindLabel, type StopDef, type StopId } from "../targets";
@@ -420,28 +420,42 @@ function deployRail(deployment: DeploymentRow): RailStage[] {
   // the D6 fast path rather than an omission. Read from the REPORT rather than
   // from dslVersion, because a run that was refused before it staged has no
   // dslVersion either and those are different stories.
+  //
+  // NEITHER DOES A RUN THAT PUBLISHES CANDIDATES OR THAT THE SOURCE'S OWN
+  // SWITCH STARTED (component/packages/pipeline.go stages only for neither),
+  // and the engine stops such a run before it builds when its MemQL differs
+  // from what the cluster runs (`refuseCandidateDslChange`) -- so both stages
+  // are skipped from the start, not drawn as still to come and then as done.
+  // A run that stages MemQL the cluster already runs skips only the roll
+  // (`stageAndRoll`): `runRestartsTheCluster` is the plan the act bar reads,
+  // so the rail never draws a restart the bar denies. Its limit is the bar's
+  // too: the plan is read at analysis, and a run that does reach `rolling` is
+  // drawn rolling whatever its plan said. Asserted in rail.test.ts.
   const domains = deployment.report?.dslDomains ?? [];
   const carriesDsl = domains.length > 0;
-  const dslSkipped = !carriesDsl || (terminal === "done" && deployment.dslVersion === "");
+  const neverStages = deployment.automatic || (deployment.candidates ?? []).length > 0;
+  const dslSkipped = !carriesDsl || neverStages || (terminal === "done" && deployment.dslVersion === "");
+  const rollSkipped = dslSkipped || runRestartsTheCluster(deployment) === false;
 
   // THE TWO SKIPPED STAGES SAY DIFFERENT THINGS, and stacking one sentence
   // twice read as a stutter rather than as two facts. They are a CHAIN: the
   // first says why there was nothing to stage, the second says what follows
   // from that -- which is also the more useful half, because "nothing had to
-  // restart" is the answer to the question somebody actually has.
+  // restart" is the answer to the question somebody actually has. A roll
+  // skipped after a stage that ran says why on its own.
   const skipReasonFor = (id: string): string => {
     if (id === "staging_dsl") {
       return carriesDsl
         ? "this package's MemQL is already the version this cluster is running"
         : "this package ships no MemQL, so there is nothing to stage";
     }
-    return "nothing was staged, so nothing had to restart";
+    return dslSkipped
+      ? "nothing was staged, so nothing had to restart"
+      : "the staged MemQL is the version this cluster already runs, so nothing restarts";
   };
 
   return stages.map((stage, index): RailStage => {
-    const isDslStage = stage.id === "staging_dsl" || stage.id === "rolling";
-
-    if (isDslStage && dslSkipped) {
+    if ((stage.id === "staging_dsl" && dslSkipped) || (stage.id === "rolling" && rollSkipped)) {
       return { ...stage, state: "skipped", reason: skipReasonFor(stage.id) };
     }
     if (stage.id === "seeding_email" && seedSkipped !== "") {

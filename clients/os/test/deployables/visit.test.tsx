@@ -154,3 +154,45 @@ describe("storefront visit destinations", () => {
     expect(onOpenStore).toHaveBeenCalledTimes(1);
   });
 });
+
+// CALLS ON THE SANDBOX. The edge answers a sandbox's calls routes 404 unless
+// the installation maps that website to a sandbox runtime
+// (MEMQL_CALLS_DESTINATIONS), and only the engine knows the mapping, so
+// readiness says it: `sandboxCalls`, present only while the deployable's calls
+// are on. The page says it once, under the destinations, and only when the
+// answer is no.
+describe("calls on the sandbox", () => {
+  const NOTE = "Calls are not available on the sandbox.";
+  const callsSite = { ...site, kind: "spa", calls: true };
+
+  it("reads the engine's answer, and its absence as nothing to say", () => {
+    expect(readinessFromRow({ ...READY_ROW, sandboxCalls: false }).sandboxCalls).toBe(false);
+    expect(readinessFromRow({ ...READY_ROW, sandboxCalls: true }).sandboxCalls).toBe(true);
+    expect(readinessFromRow(READY_ROW).sandboxCalls).toBeNull();
+  });
+
+  it("says calls are not available when the sandbox has no calls runtime", () => {
+    mount({ site: callsSite, readiness: readinessFromRow({ ...READY_ROW, sandboxCalls: false }) });
+    expect(screen.getByText(NOTE)).toBeTruthy();
+  });
+
+  it("says nothing when the sandbox opens calls", () => {
+    mount({ site: callsSite, readiness: readinessFromRow({ ...READY_ROW, sandboxCalls: true }) });
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("says nothing when the engine reports nothing about calls", () => {
+    mount({ site: callsSite, readiness: readinessFromRow(READY_ROW) });
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("tells a member who may only visit the sandbox", () => {
+    const visitOnly = readinessFromRow({
+      siteId: site.id, testingUrl: `https://test--${site.hostname}/`,
+      sandboxMember: true, visitOnly: true, canVisitSandbox: true, sandboxCalls: false,
+    });
+    mount({ site: callsSite, can: NO_PARTS, readiness: visitOnly });
+    expect(screen.getByRole("button", { name: "Open testing website" })).toBeTruthy();
+    expect(screen.getByText(NOTE)).toBeTruthy();
+  });
+});

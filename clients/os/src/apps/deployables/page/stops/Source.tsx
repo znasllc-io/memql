@@ -6,7 +6,7 @@ import { formatMoment } from "../../../../kit/format";
 import { InPlaceAsk } from "../../../../kit/pressHold";
 import { usePackageActions } from "../../packages/actions";
 import { ProblemNotice } from "../../packages/ReportView";
-import { shortVersion, sourceLabel, type PackageRow } from "../../packages/rows";
+import { servedSourceVersion, shortVersion, sourceLabel, updateWaitingFor, type DeploymentRow, type PackageRow } from "../../packages/rows";
 import { bundleForm, bundleFormNote, siteName, type SiteRow } from "../../rows";
 import { CredentialField } from "../../sources/CredentialField";
 import { credentialIsRevoked, isGithubAppGrant, type CredentialRow } from "../../sources/rows";
@@ -27,6 +27,7 @@ import { ZipPicker } from "./ZipPicker";
 export function SourceStop({
   site,
   pkg,
+  runs,
   credentials,
   canDeploy,
   flipped,
@@ -37,6 +38,8 @@ export function SourceStop({
 }: {
   site: SiteRow;
   pkg: PackageRow | null;
+  /** The source's runs, newest first: which version the live site serves is read off them. */
+  runs: readonly DeploymentRow[];
   credentials: readonly CredentialRow[];
   /** The `deploy` part: a zip picked here goes live through sitePublishFromArtifact, which is a deploy. */
   canDeploy: boolean;
@@ -55,7 +58,7 @@ export function SourceStop({
       {pkg === null ? (
         <HandMadeSource site={site} flipped={flipped} />
       ) : (
-        <PackageSource pkg={pkg} site={site} credentials={credentials} flipped={flipped} />
+        <PackageSource pkg={pkg} site={site} runs={runs} credentials={credentials} flipped={flipped} />
       )}
       {/* THE SOURCE'S OWN CONTROLS ARE NOT HERE ANY MORE (epic memql#4937,
           D4). The credential, the auto-deploy switch, the run history and
@@ -85,28 +88,39 @@ export function SourceStop({
 function PackageSource({
   pkg,
   site,
+  runs,
   credentials,
   flipped,
 }: {
   pkg: PackageRow;
   site: SiteRow;
+  runs: readonly DeploymentRow[];
   credentials: readonly CredentialRow[];
   flipped: boolean;
 }) {
+  // WHAT THIS APP'S LIVE SITE SERVES, where the runs show it, rather than the
+  // source's `deployedVersion`, which answers for the whole source
+  // (component/packages/deployed_version.go): it moves to a deploy's version
+  // only once every app that deploy published is live, so while a sibling app
+  // still waits on its candidate it names the version before the one here.
+  const served = servedSourceVersion(site, runs);
+  const update = updateWaitingFor(pkg, site, runs);
+  const deployed = served !== "" ? served : pkg.deployedVersion;
   return (
     <>
       <Chips label="Source facts">
         <CredentialChip pkg={pkg} credentials={credentials} />
-        {pkg.updateAvailable ? (
+        {update ? (
           /* A STANDING MARK, not the arrival cue: "there is a newer version
-             than the one you are running" is a state, true until somebody
-             deploys, and the Head's Deploy the update is what ends it. */
+             than the one you are running" is a state, true until the live
+             site runs the newest version -- a deploy, or a promoted
+             candidate of it -- and the bar's Deploy the update starts one. */
           <Chip tone="accent" title={`Newer upstream: ${pkg.latestKnownVersion}`}>
             <ArrowUpCircle size={11} aria-hidden /> update
           </Chip>
         ) : null}
       </Chips>
-      {pkg.updateAvailable ? (
+      {update ? (
         <Caption>
           There is a newer version upstream: {shortVersion(pkg.latestKnownVersion)}. Deploy the update, above, starts
           a fresh run and shows you what it would do first.
@@ -118,7 +132,7 @@ function PackageSource({
           value={pkg.repoRef === "" ? (pkg.sourceKind === "repo" ? "default branch" : "") : pkg.repoRef}
         />
         {pkg.sourceKind === "artifact" ? <Fact label="Zip" value={pkg.artifactId} mono /> : null}
-        <Fact label="Deployed" value={pkg.deployedVersion === "" ? "" : shortVersion(pkg.deployedVersion)} mono />
+        <Fact label="Deployed" value={deployed === "" ? "" : shortVersion(deployed)} mono />
         <Fact
           label="Latest upstream"
           value={pkg.latestKnownVersion === "" ? "" : shortVersion(pkg.latestKnownVersion)}

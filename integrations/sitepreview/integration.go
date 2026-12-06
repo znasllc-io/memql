@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/calls"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/memql"
@@ -286,13 +287,15 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		if host != "" {
 			url = "https://" + host + "/"
 		}
-		return i.node("visit:"+site.ID, map[string]any{
+		// sandboxCalls is admissible here too: it describes the address this
+		// reply already gives the member, who sees the same answer by visiting.
+		return i.node("visit:"+site.ID, withSandboxCalls(site, url, map[string]any{
 			"siteId":          site.ID,
 			"testingUrl":      url,
 			"sandboxMember":   true,
 			"visitOnly":       true,
 			"canVisitSandbox": site.sandboxAvailable(host) && memql.SitePreviewBindingRefusal(site.Kind == storefrontKind, store).Empty(),
-		})
+		}))
 	}
 
 	storefront := site.Kind == storefrontKind
@@ -364,7 +367,7 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		}
 		canVisit = memql.SitePreviewBindingRefusal(storefront, configured).Empty()
 	}
-	return i.node("readiness:"+site.ID, map[string]any{
+	return i.node("readiness:"+site.ID, withSandboxCalls(site, testingURL, map[string]any{
 		"siteId":             site.ID,
 		"hostname":           site.Hostname,
 		"kind":               site.Kind,
@@ -394,7 +397,37 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		"previewRefusal":  refusalPayload(previewRefusal),
 		"promoteRefusal":  refusalPayload(promote),
 		"goLiveRefusal":   refusalPayload(goLive),
-	})
+	}))
+}
+
+// withSandboxCalls adds `sandboxCalls`: whether the deployable's sandbox
+// address opens calls.
+//
+// WHY THE ENGINE SAYS IT. On a sandbox address the edge asks
+// Destinations.Runtime(site, sandbox=true) (component/edge/calls.go), which
+// names a runtime only for the one website MEMQL_CALLS_DESTINATIONS maps. Every
+// other website's sandbox answers its calls routes 404, deliberately, because a
+// sandbox must never borrow production's sessions or wallet. Nothing the OS
+// reads carries that mapping, so only the engine can tell a tester before the
+// 404 does. calls.md requires the same mapping on the edge and on the nodes that
+// run Calls, and this reply is answered on one of those (the bff), so the same
+// function here gives the edge's answer. A mapping the edge refuses refuses
+// every call, so it reads as false.
+//
+// ABSENT, NOT FALSE, when the calls switch is off or there is no sandbox
+// address: there is nothing about calls to say then.
+//
+// LIMIT: it says whether the sandbox is routed to a runtime, not whether that
+// runtime is set up as calls.md requires (same owner and account, calls on); a
+// misconfigured runtime still answers 404 behind a true here.
+//
+// Tests: sandbox_calls_db_test.go.
+func withSandboxCalls(site Site, sandboxURL string, reply map[string]any) map[string]any {
+	if site.Calls && sandboxURL != "" {
+		destinations, err := calls.InstalledDestinations()
+		reply["sandboxCalls"] = err == nil && destinations.Runtime(site.ID, true) != ""
+	}
+	return reply
 }
 
 // boundStore resolves one side's store UNDER THE CALLER and folds the three

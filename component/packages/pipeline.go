@@ -616,6 +616,11 @@ func executeDeployment(ctx context.Context, d *Deps, req DeployRequest, pkg map[
 		out.Status = status
 		out.Problem = problem
 		d.closeRun(finishCtx, deploymentId, out, problem)
+		// ASKED AFTER A RUN THAT ENDED BADLY TOO. A run that failed partway
+		// through its publish moved the apps it reached, and every site write
+		// made while it was publishing was held for its end
+		// (decideDeployedVersion), so this is where those are decided.
+		d.reconcileDeployedVersion(finishCtx, req.PackageId, deploymentId)
 		d.audit(finishCtx, req, out, err)
 		return out, err
 	}
@@ -631,6 +636,9 @@ func executeDeployment(ctx context.Context, d *Deps, req DeployRequest, pkg map[
 
 	out.Status = StatusSucceeded
 	d.closeRun(finishCtx, deploymentId, out, nil)
+	// AFTER THE ROW IS CLOSED, never before: the decision reads what this run
+	// published off its row, and holds while the row still says publishing.
+	d.reconcileDeployedVersion(finishCtx, req.PackageId, deploymentId)
 	d.audit(finishCtx, req, out, nil)
 	return out, nil
 }
@@ -974,26 +982,13 @@ func runDeploy(ctx context.Context, d *Deps, req DeployRequest, pkg map[string]a
 		return perr
 	}
 
-	// A RUN THAT ONLY PUBLISHED CANDIDATES DEPLOYED NOTHING (memql#5601).
-	// deployedVersion is the source currently LIVE, and every visitor is
-	// served exactly what they were before this run -- so it is not
-	// recorded, and the auto-deploy feed goes on seeing the update as
-	// unshipped, which it is.
-	if candidatesOnly(outcomes) {
-		return nil
-	}
-
-	// Compare with the observation at the ORIGINAL fetch, including across
-	// confirmation and retry. A poll can lag a fresh fetch; a new observation
-	// after that fetch must remain pending. Unknown old reports stay conservative.
-	latest, latestErr := d.Store.packageById(ctx, req.PackageId)
-	knownNow := rowString(latest, "latestKnownVersion")
-	pending := latestErr != nil || (knownNow != "" && knownNow != snapshot.Version && (snapshot.UpstreamBaseline == nil || knownNow != *snapshot.UpstreamBaseline))
-	if verr := d.Store.recordDeployedVersion(ctx, req.PackageId, snapshot.Version, pending); verr != nil {
-		d.log().Warn("packages: could not record the deployed version",
-			"component", "packages.pipeline", logger.Subject(packageDeploymentConcept, out.DeploymentId),
-			"deployment", out.DeploymentId, "err", verr)
-	}
+	// THE SOURCE'S DEPLOYED VERSION IS NOT WRITTEN HERE. It is decided from
+	// what the source's apps serve once this run's row is closed
+	// (executeDeployment, deployed_version.go): a run that published only
+	// candidates moves it when its last candidate is promoted, which happens
+	// after this run, and the run's own publish holds every decision until its
+	// outcomes are on its row. The upstream baseline that decision compares
+	// against is the one this run's report recorded at its original fetch.
 	return nil
 }
 

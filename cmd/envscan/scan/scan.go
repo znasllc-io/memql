@@ -83,7 +83,7 @@ import (
 // external is the explicit allow-list of env keys that are NOT
 // MemQL-owned configuration: CI / build / OS / runtime-platform vars.
 // They are excluded from BOTH drift directions (the epic calls out
-// GITHUB_STEP_SUMMARY, K_REVISION, VERSION specifically). Keep this
+// GITHUB_STEP_SUMMARY and VERSION specifically). Keep this
 // tight -- anything MemQL actually configures belongs in the registry.
 var external = map[string]bool{
 	// External GitHub Packages credential read by downstream native CI steps.
@@ -91,7 +91,6 @@ var external = map[string]bool{
 	"NPM_PACKAGES_READ_TOKEN": true,
 
 	"GITHUB_STEP_SUMMARY": true,
-	"K_REVISION":          true,
 	"VERSION":             true,
 	"TEST_BOOL":           true, // env-reader unit-test sentinel
 	"HOME":                true,

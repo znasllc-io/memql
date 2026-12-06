@@ -161,6 +161,13 @@ export interface PreviewReadiness {
   previewStoreHasStorefrontToken: boolean;
   testingUrl: string;
   productionUrl?: string;
+  /**
+   * Whether the sandbox address opens calls. The edge answers a sandbox's
+   * calls routes 404 unless the installation maps the website to a sandbox
+   * runtime, and only the engine knows that mapping. Null when the engine says
+   * nothing: calls are off, there is no sandbox, or the engine predates it.
+   */
+  sandboxCalls: boolean | null;
   visitOnly: boolean;
   sandboxMember: boolean;
   canVisitSandbox: boolean;
@@ -191,6 +198,7 @@ export function readinessFromRow(row: Row): PreviewReadiness {
     previewStoreHasStorefrontToken: bool("previewStoreHasStorefrontToken"),
     testingUrl: rowString(row, "testingUrl"),
     productionUrl: rowString(row, "productionUrl"),
+    sandboxCalls: typeof row.sandboxCalls === "boolean" ? row.sandboxCalls : null,
     visitOnly: bool("visitOnly"),
     sandboxMember: bool("sandboxMember"),
     canVisitSandbox: bool("canVisitSandbox"),

@@ -15,7 +15,7 @@ import (
 // standing_fixture_test.go -- a signed-in fixture is a person with a session.
 //
 // The pages under test ask whether the session behind a token still stands
-// (sessionStanding): the session's row is read by the token's `sid`, and the
+// (SessionStanding): the session's row is read by the token's `sid`, and the
 // person's by its `sub`. A fixture that signs in with a token naming no
 // session, on a server with no store, is describing something identity never
 // mints, and the pages now turn it away rather than wave it through.

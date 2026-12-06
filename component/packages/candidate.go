@@ -18,8 +18,9 @@ import (
 // The seam is component/edge's: Publisher.Publish takes a target, and every
 // SiteStore issues edge.PointVersionStatement, so a candidate publish writes
 // candidateRef and never bundleRef whichever route made it. What this file
-// adds is the package half of the question -- which runs may ask for one, and
-// what a run that did has deployed.
+// adds is the package half of the question -- which runs may ask for one. What
+// a run that did has deployed is decided once its candidates are promoted, from
+// what the source's apps serve (deployed_version.go).
 //
 // THE TWO REFUSALS BELOW ARE PLAIN ERRORS, NOT CATALOGUE CODES. Every code in
 // refusal.go needs MemQL OS copy in the same change (refusals.test.ts reads
@@ -127,22 +128,6 @@ func (d *Deps) openRun(ctx context.Context, req *DeployRequest, seed deploymentS
 	return d.Store.openDeployment(ctx, seed)
 }
 
-// candidatesOnly reports whether a run's publishes were all candidates -- at
-// least one candidate, and no serving version. Such a run changed nothing a
-// visitor is served.
-func candidatesOnly(outcomes []DeployableOutcome) bool {
-	candidates := 0
-	for _, o := range outcomes {
-		if o.BundleRef != "" {
-			return false
-		}
-		if o.CandidateRef != "" {
-			candidates++
-		}
-	}
-	return candidates > 0
-}
-
 // writesDslDomains is whether a run records the DSL domains its package ships
 // (package.dslDomains), decided from the PLAN because the write comes before
 // the publish and so before there are outcomes to ask.
@@ -244,8 +229,8 @@ func (d *Deps) recordDslChanges(ctx context.Context, snapshot *SourceSnapshot, r
 // the active-set pointer and rolls every node that reads DSL, for every
 // visitor at once, while a candidate leaves every visitor on the serving
 // build -- so the public would keep app N running against DSL N+1, half a
-// version nobody chose, and the run would return without recording the
-// source as deployed.
+// version nobody chose, and the source would not read as deployed at N+1
+// until somebody promoted the candidate (deployed_version.go).
 //
 // ASKED AGAIN HERE, after the report's dslChanges was recorded, because the
 // pointer can move between the analysis a person read and the confirm they

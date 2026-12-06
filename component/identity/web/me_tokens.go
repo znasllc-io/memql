@@ -274,7 +274,7 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (*identity.
 	// Neither says the person holding it has since pressed "sign out
 	// everywhere", lost the role the token was minted with, or been
 	// deactivated -- those facts live on the session row and the person's
-	// row, which is why sessionStanding reads them. Without this check, "sign
+	// row, which is why SessionStanding reads them. Without this check, "sign
 	// out everywhere" would leave every /me/* page working for the rest of
 	// the access token's life, which is precisely the reassurance somebody
 	// reaches for it to get.
@@ -283,15 +283,27 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (*identity.
 	// pages. It is the same decision every other node makes about the same
 	// token (component/identity/verifier/standing.go); this is the identity
 	// node's own cookie surface making it.
-	if err := s.sessionStanding(r.Context(), claims); err != nil {
+	if err := s.SessionStanding(r.Context(), claims); err != nil {
 		if verifier.StandingRefused(err) {
 			// A token older than the person's last change of role is not a
 			// session somebody signed out of; say what did happen.
 			flash := "That session was signed out"
-			if errors.Is(err, verifier.ErrTokenSuperseded) {
+			switch {
+			case errors.Is(err, verifier.ErrTokenSuperseded):
 				flash = "Your access changed. Sign in again to continue."
+			case errors.Is(err, identity.ErrNotAPersonsSession):
+				// Not a session at all (an app session, a badge grant, a
+				// machine credential): nothing was signed out, so the page
+				// says nothing about one and bounces as it does for a
+				// visitor with no token. The person's own cookie, if it
+				// rode along, is left alone.
+				flash = ""
 			}
-			s.bounceToLoginForMe(w, r, flash, "error")
+			kind := "error"
+			if flash == "" {
+				kind = ""
+			}
+			s.bounceToLoginForMe(w, r, flash, kind)
 			return nil, err
 		}
 		// The rows could not be read. Not a sign-out: the cookie is left
@@ -332,7 +344,7 @@ func (s *Server) bounceToLoginForMe(w http.ResponseWriter, r *http.Request, flas
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-// sessionStanding asks, about a token this node verified itself, the question
+// SessionStanding asks, about a token this node verified itself, the question
 // every other node asks about the same token: is its session unrevoked, its
 // person active, and its counter not behind the person's row
 // (verifier.SessionStanding). Nil means it stands.
@@ -362,14 +374,43 @@ func (s *Server) bounceToLoginForMe(w http.ResponseWriter, r *http.Request, flas
 //     mints writes its row before the token leaves (createSessionRow), so a
 //     missing row is a session that cannot be shown not to be revoked.
 //
-// Only a person's own session token carries a session. Any other class this
-// node may be shown has no row to read and passes, as it does on every node.
-func (s *Server) sessionStanding(ctx context.Context, claims *identity.AccessTokenClaims) error {
+// # It admits a person's own session and nothing else
+//
+// Every page that calls this acts for the person the token names: it mints
+// a personal access token, registers or revokes a passkey, ends sessions,
+// changes the sign-in policy, approves another device's sign-in, or hands a
+// relying party a single sign-on code. So a token of any other class is
+// refused with identity.ErrNotAPersonsSession before a row is read -- an app
+// session, a badge grant, a service account, a node, and any class nobody
+// has defined yet (identity.IsPersonsOwnSession, which says why an empty class
+// is a person's). The refusal satisfies verifier.StandingRefused, so every
+// caller treats it as it treats a revoked session: requireUser and the device
+// page bounce to sign-in without touching the person's cookie, and the two
+// probes (optionalUser, sessionClaims) report nobody signed in.
+//
+// This used to let every other class through as "no row to read", which is
+// what the other nodes do -- but there each class is pinned to its own
+// surfaces before this question is asked, and here nothing is. Measured on
+// main before the fix: an app session token minted a personal access token
+// on POST /me/tokens, approved a device on /device and got a single sign-on
+// code (person_session_class_test.go).
+//
+// # The admin gate asks it too
+//
+// It is exported for component/identity/admin, whose gate and
+// /admin/establish ask it about every token they would admit. Establish sets
+// the token as memql_admin, the cookie these pages and the single sign-on
+// probe read, so the two packages must give the same answer about one token;
+// asking the one function is how they do. Until 2026-12-06 the admin package
+// did not ask, and a session its person had signed out of could be set as
+// that cookie again for the rest of its token's life
+// (component/identity/admin/session_standing_test.go).
+func (s *Server) SessionStanding(ctx context.Context, claims *identity.AccessTokenClaims) error {
 	if claims == nil {
 		return verifier.ErrSessionUnknown
 	}
-	if class := strings.TrimSpace(claims.Class); class != "" && class != identity.ClassUser {
-		return nil
+	if !claims.IsPersonsOwnSession() {
+		return identity.ErrNotAPersonsSession
 	}
 	if s == nil || s.Store == nil {
 		return &verifier.StandingUnavailableError{Err: errors.New("no identity store wired")}

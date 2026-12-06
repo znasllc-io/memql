@@ -54,9 +54,6 @@ __pycache__/
 # Keep the checked-in template that documents the override schema.
 !.env.example
 
-# Cloud Run env reference file (contains secrets - do not commit)
-cloud-run-env.yaml
-
 # Editor/IDE
 # .idea/
 # .vscode/

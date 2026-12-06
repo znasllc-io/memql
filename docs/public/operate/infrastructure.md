@@ -17,9 +17,8 @@ as keys on the **memql-secrets** Secret (a plain Kubernetes Secret every node
 at boot, is retired, memql#3963), and per-env config in **Key Vault**
 (`kv-memql-<env>`).
 
-The former Google Cloud Run / Cloud Build / Artifact Registry / Secret Manager
-infrastructure is retired. To avoid the doc drift that retirement caused, this
-guide is intentionally a pointer rather than a duplicate:
+To avoid doc drift, this guide is intentionally a pointer rather than a
+duplicate:
 
 - **[Scaling and upgrading an instance](instance-scale-and-upgrade.md)** and
   the **[deployment console](deployment-console.md)** — the deploy and

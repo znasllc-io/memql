@@ -26,7 +26,14 @@ func candidatePlacements() map[string]Placement {
 }
 
 func TestACandidatePlacementPublishesTheCandidateAndRecordsItAsOne(t *testing.T) {
-	h := newHarness(t, spaOnlyPackage(), ownerPackage())
+	pkg := ownerPackage()
+	pkg["deployedVersion"] = "sha-old"
+	h := newHarness(t, spaOnlyPackage(), pkg)
+	// The source as it stood: an earlier deploy of sha-old serves docs.
+	h.engine.ledger = true
+	h.engine.ledgerSeed = []map[string]any{versionRun("earlier", StatusSucceeded, "sha-old", "2026-08-01T12:00:00Z", servedOutcome("docs", "blob://sites/x/v0/"))}
+	docsSite := versionSite("docs", "blob://sites/x/v0/")
+	h.engine.rows["query sitesForPackage("] = []map[string]any{docsSite}
 	out, err := Deploy(context.Background(), h.deps, DeployRequest{
 		PackageId:  "v1:platform:package:abc",
 		Actor:      plainUser(),
@@ -53,14 +60,27 @@ func TestACandidatePlacementPublishesTheCandidateAndRecordsItAsOne(t *testing.T)
 		t.Fatalf("the candidate outcome is %+v, want candidateRef set and bundleRef empty", docs)
 	}
 
-	// AND THE SOURCE IS NOT MARKED DEPLOYED. deployedVersion is "the source
-	// currently LIVE", and a run that only published candidates changed
-	// nothing the public sees -- marking it deployed would also tell the
-	// auto-deploy feed there is no update left to ship.
-	h.engine.mu.Lock()
-	defer h.engine.mu.Unlock()
-	if statementIndex(h.engine.queries, "recordPackageDeployedVersion") >= 0 {
-		t.Fatal("a candidate-only run recorded the package's deployed version")
+	// AND THE SOURCE IS NOT YET DEPLOYED AT THE CANDIDATE'S VERSION.
+	// deployedVersion is "the source currently LIVE", and a run that only
+	// published candidates changed nothing the public sees until somebody
+	// promotes them -- marking it deployed now would also tell the auto-deploy
+	// feed there is no update left to ship.
+	if statementIndex(h.engine.statements(), "recordPackageDeployedVersion") >= 0 {
+		t.Fatalf("a candidate-only run recorded the package's deployed version; statements: %v", h.engine.statements())
+	}
+
+	// PROMOTED, IT IS (deployed_version.go). Once the app serves the candidate,
+	// the decision the site write asks for names the run's version.
+	docsSite["bundleRef"] = "blob://sites/x/v1/"
+	if _, _, err := h.deps.Store.reconcileDeployedVersion(context.Background(), "v1:platform:package:abc"); err != nil {
+		t.Fatalf("reconcile after the promotion: %v", err)
+	}
+	at := statementIndex(h.engine.statements(), "recordPackageDeployedVersion")
+	if at < 0 {
+		t.Fatalf("the promoted candidate did not become the deployed version; statements: %v", h.engine.statements())
+	}
+	if q := h.engine.statements()[at]; !strings.Contains(q, `deployedVersion: "sha-abc123", updateAvailable: false`) {
+		t.Fatalf("wrong deployed version after the promotion: %s", q)
 	}
 }
 
@@ -70,6 +90,8 @@ func TestACandidatePlacementPublishesTheCandidateAndRecordsItAsOne(t *testing.T)
 // publishes or never records.
 func TestAPlacementWithNoTargetStillPublishesTheServingVersion(t *testing.T) {
 	h := newHarness(t, spaOnlyPackage(), ownerPackage())
+	h.engine.ledger = true
+	h.engine.rows["query sitesForPackage("] = []map[string]any{versionSite("docs", "blob://sites/x/v1/")}
 	placements := candidatePlacements()
 	placements["docs"] = Placement{Hostname: "docs.example.com"}
 	out, err := Deploy(context.Background(), h.deps, DeployRequest{
@@ -89,10 +111,23 @@ func TestAPlacementWithNoTargetStillPublishesTheServingVersion(t *testing.T) {
 			t.Fatalf("the serving outcome is %+v", o)
 		}
 	}
-	h.engine.mu.Lock()
-	defer h.engine.mu.Unlock()
-	if statementIndex(h.engine.queries, "recordPackageDeployedVersion") < 0 {
-		t.Fatal("a serving run did not record the package's deployed version")
+	// The version is decided after the run's row is closed, as the deployment,
+	// with internal origin (deployed_version.go): a decision made before the
+	// close would not see the run it is about.
+	statements := h.engine.statements()
+	closed, recorded := statementIndex(statements, "mutation closePackageDeployment"), statementIndex(statements, "mutation recordPackageDeployedVersion")
+	if recorded < 0 {
+		t.Fatalf("a serving run did not record the package's deployed version; statements: %v", statements)
+	}
+	if closed < 0 || closed > recorded {
+		t.Fatalf("the deployed version was decided before the run's row was closed (close at %d, record at %d)", closed, recorded)
+	}
+	if !strings.Contains(statements[recorded], `deployedVersion: "sha-abc123"`) {
+		t.Fatalf("wrong deployed version: %s", statements[recorded])
+	}
+	who, _ := h.engine.ranAsFor("mutation recordPackageDeployedVersion")
+	if who.userId != "system:"+deployedVersionActor || !who.internal {
+		t.Fatalf("the version was written as %+v, want the deployment with internal origin", who)
 	}
 }
 

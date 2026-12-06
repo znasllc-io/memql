@@ -29,6 +29,7 @@ export function VisitPage({ site, can, readiness, readinessError, onWritten, onO
       } : undefined} />
     </RecordList>
     {version ? <Caption>Sandbox build {shortRef(version)}</Caption> : null}
+    {readiness?.sandboxCalls === false ? <Caption>Calls are not available on the sandbox.</Caption> : null}
     {readinessError ? <Notice tone="error" sentence="Store connections could not be read."><Button onClick={onWritten}>Try again</Button></Notice> : null}
     {readiness?.sandboxMember && !canTest && readiness.previewRefusal.code ? <Notice sentence="Testing needs attention." detail={readiness.previewRefusal.message}>{can.store ? <Button onClick={onOpenStore}>Open store settings</Button> : null}</Notice> : null}
   </>;

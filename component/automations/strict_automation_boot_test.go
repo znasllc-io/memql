@@ -330,7 +330,11 @@ func TestStrictAutomationBoot_EmbeddedTreeIsClean(t *testing.T) {
 // tree.
 // 217 -> 218: reportPipelineStageInvestigation, the template for a failed
 // pipeline stage's investigation. The strict loader includes it from dsl/pipelines.
-const shippedAutomationCount = 218
+// 218 -> 219: notePackageVersionOnSiteChange, which decides a source's deployed
+// version again when one of its sites changes, so a promoted candidate counts
+// (promoted candidate as deployed version, 2026-12-06). One added, none
+// removed; measured by the strict loader.
+const shippedAutomationCount = 219
 
 //
 // 56 -> 57 in epic memql#5168 (the per-account front door):

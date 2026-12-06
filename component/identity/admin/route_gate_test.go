@@ -59,6 +59,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/types/known/structpb"
+
+	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/identity"
 	identityweb "github.com/znasllc-io/memql/component/identity/web"
 	memqlengine "github.com/znasllc-io/memql/component/memql"
@@ -108,11 +111,94 @@ func routeGateConfig() identity.Config {
 	}
 }
 
-// newRouteGateServer builds a fully-wired AdminServer through the real New()
+// routeGateSession is the session every routeGateToken names. The rows
+// below hold it, so a token of it stands until a test changes them.
+const routeGateSession = "sess-route-gate"
+
+// routeGateRows answers the two reads the session check makes (the session by
+// the token's `sid`, the person by its `sub`) through the identity store the
+// web server is wired with, which is the store the gate's check reads. They
+// start as a live session of an active person; a test changes them with set.
+type routeGateRows struct {
+	mu             sync.Mutex
+	sessionMissing bool
+	sessionRevoked bool
+	personInactive bool
+	personEpoch    int64
+	unreadable     error
+	reads          int
+}
+
+func (e *routeGateRows) set(change func(*routeGateRows)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	change(e)
+}
+
+func (e *routeGateRows) readCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reads
+}
+
+func (e *routeGateRows) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	empty := &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}
+	node := func(id string, fields map[string]*structpb.Value) (*memqlengine.ExecuteResult, error) {
+		fields["id"] = structpb.NewStringValue(id)
+		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{
+			Nodes: []*memqlv1.MemoryNode{{Id: id, Payload: &structpb.Struct{Fields: fields}}},
+		}}, nil
+	}
+	switch {
+	case strings.HasPrefix(q, "query authSessionByIdSystem("):
+		e.reads++
+		if e.unreadable != nil {
+			return nil, e.unreadable
+		}
+		if e.sessionMissing || !strings.Contains(q, routeGateSession) {
+			return empty, nil
+		}
+		fields := map[string]*structpb.Value{"userId": structpb.NewStringValue(classTestPerson)}
+		if e.sessionRevoked {
+			fields["revokedAt"] = structpb.NewStringValue(time.Now().UTC().Format(time.RFC3339Nano))
+		}
+		return node("v1:identity:authSession:"+routeGateSession, fields)
+	case strings.HasPrefix(q, "query userByIdSystem("):
+		e.reads++
+		if e.unreadable != nil {
+			return nil, e.unreadable
+		}
+		if e.personInactive || !strings.Contains(q, classTestPerson) {
+			return empty, nil
+		}
+		return node(classTestPerson, map[string]*structpb.Value{
+			"primaryEmail":    structpb.NewStringValue("route-gate@test.invalid"),
+			"role":            structpb.NewStringValue("owner"),
+			"active":          structpb.NewBoolValue(true),
+			"revocationEpoch": structpb.NewNumberValue(float64(e.personEpoch)),
+		})
+	}
+	return empty, nil
+}
+
+// routeGateFixture is newRouteGateServer with the session rows exposed, for a
+// test that changes what they say.
+type routeGateFixture struct {
+	srv   *AdminServer
+	iss   *identity.JWTIssuer
+	eng   *routeGateEngine
+	audit *routeGateAudit
+	rows  *routeGateRows
+}
+
+// newRouteGateFixture builds a fully-wired AdminServer through the real New()
 // constructor. The Issuer is concrete (*identity.JWTIssuer, unexported fields),
 // so it cannot be faked -- the test mints against the same issuer the gate
-// verifies with.
-func newRouteGateServer(t *testing.T) (*AdminServer, *identity.JWTIssuer, *routeGateEngine, *routeGateAudit) {
+// verifies with. Every fixture derives it from the same seed, so a token one
+// fixture mints verifies on any other.
+func newRouteGateFixture(t *testing.T) *routeGateFixture {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := routeGateConfig()
@@ -129,6 +215,12 @@ func newRouteGateServer(t *testing.T) (*AdminServer, *identity.JWTIssuer, *route
 	if err != nil {
 		t.Fatalf("identityweb.NewServer: %v", err)
 	}
+	// The store the web server reads sessions through, as the identity node
+	// wires it (app/integrations_identity.go). Its engine is not the admin
+	// server's: routeGateEngine counts handler bodies that ran, and a session
+	// read is not one.
+	rows := &routeGateRows{}
+	web.Store = &identity.Store{Engine: rows, Logger: logger}
 	eng := &routeGateEngine{}
 	audit := &routeGateAudit{}
 	srv, err := New(&AdminServer{
@@ -142,15 +234,23 @@ func newRouteGateServer(t *testing.T) (*AdminServer, *identity.JWTIssuer, *route
 	if err != nil {
 		t.Fatalf("admin.New: %v", err)
 	}
-	return srv, iss, eng, audit
+	return &routeGateFixture{srv: srv, iss: iss, eng: eng, audit: audit, rows: rows}
 }
 
+func newRouteGateServer(t *testing.T) (*AdminServer, *identity.JWTIssuer, *routeGateEngine, *routeGateAudit) {
+	t.Helper()
+	f := newRouteGateFixture(t)
+	return f.srv, f.iss, f.eng, f.audit
+}
+
+// routeGateToken mints a person's own session token of routeGateSession.
 func routeGateToken(t *testing.T, iss *identity.JWTIssuer, role string) string {
 	t.Helper()
 	tok, _, err := iss.IssueAccessToken(identity.IssueInput{
-		UserId: "v1:identity:user:route-gate",
-		Email:  "route-gate@test.invalid",
-		Role:   role,
+		UserId:    classTestPerson,
+		Email:     "route-gate@test.invalid",
+		Role:      role,
+		SessionId: routeGateSession,
 	}, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("IssueAccessToken(role=%q): %v", role, err)
@@ -181,7 +281,8 @@ var gatedRoutes = []adminRoute{
 
 // ungatedRoutes cannot require a session: they are how one is established.
 // handleEstablish does its own token validation, and /admin/establish is the
-// sole CSRF-exempt path for the same reason.
+// sole CSRF-exempt path because handleEstablish makes its own same-origin
+// check instead (establish_origin_test.go).
 //
 // Each pins its HANDLER, not just its pattern. Without that, this list is an
 // escape hatch rather than an allowlist: pointing an ungated route at a

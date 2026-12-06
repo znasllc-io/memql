@@ -10,13 +10,17 @@ import type { Row } from "@znasllc-io/memql-sdk-core/client";
 import { ComposePage } from "../../src/apps/deployables/page/ComposePage";
 import { HistoryView } from "../../src/apps/deployables/page/HistoryView";
 import { DeployablePage } from "../../src/apps/deployables/page/DeployablePage";
+import type { WorkspaceDetail } from "../../src/apps/deployables/page/DeployableWorkspace";
 import { deploymentFromRow as runFromRow, packageFromRow } from "../../src/apps/deployables/packages/rows";
 import { placementsPayload } from "../../src/apps/deployables/packages/calls";
 import {
+  candidateServed,
+  candidatesServed,
   deploymentFromRow,
   publishedAsCandidate,
   publishedOnlyCandidates,
   recordedAsCandidate,
+  servingVersions,
   type DeploymentRow,
   type PackageRow,
 } from "../../src/apps/deployables/packages/rows";
@@ -137,9 +141,36 @@ describe("the run's outcome", () => {
     });
     expect(publishedOnlyCandidates(serving)).toBe(false);
     expect(publishedAsCandidate(serving, "web")).toBe(false);
-    // A run that published nothing at all is not a candidate run either: the
-    // engine's own reading (component/packages/candidate.go candidatesOnly).
+    // A run that published nothing at all (a MemQL-only deploy) is not a
+    // candidate run either: the engine reads it as live once it succeeded
+    // (component/packages/deployed_version.go).
     expect(publishedOnlyCandidates(deployment({ id: "dep-empty" }))).toBe(false);
+  });
+
+  it("knows a candidate its site serves now, and a run whose every candidate is served", () => {
+    const run = deployment({
+      id: "dep-two",
+      deployables: [
+        { name: "web", siteId: "site-web", hostname: "", bundleRef: "", candidateRef: "blob://sites/site-web/v3/", version: "v3", created: false },
+        { name: "admin", siteId: "site-admin", hostname: "", bundleRef: "", candidateRef: "blob://sites/site-admin/v3/", version: "v3", created: false },
+      ],
+    });
+    const web = { bundleRef: "blob://sites/site-web/v3/" };
+    const adminWaiting = { bundleRef: "blob://sites/site-admin/v2/" };
+    const serving = servingVersions([web, adminWaiting, { bundleRef: "" }]);
+    expect([...serving]).toEqual(["blob://sites/site-web/v3/", "blob://sites/site-admin/v2/"]);
+    expect(run.deployables.map((o) => candidateServed(o, serving))).toEqual([true, false]);
+    // ONE APP PROMOTED IS NOT THE RUN PROMOTED: the engine moves the source's
+    // version only once every app the deploy published is live, and a person
+    // reading the run is told the same.
+    expect(candidatesServed(run, [web, adminWaiting])).toBe(false);
+    expect(candidatesServed(run, [web, { bundleRef: " blob://sites/site-admin/v3/ " }])).toBe(true);
+    // An app that is gone, or that moved on to a newer version, is not called served.
+    expect(candidatesServed(run, [web])).toBe(false);
+    expect(candidatesServed(run, [web, { bundleRef: "blob://sites/site-admin/v4/" }])).toBe(false);
+    // A run with no candidate is not a promoted one, nor is no run at all.
+    expect(candidatesServed(deployment({ id: "dep-empty" }), [web])).toBe(false);
+    expect(candidatesServed(null, [web])).toBe(false);
   });
 });
 
@@ -347,7 +378,7 @@ const SPA_READINESS = previewReadinessRow({
   previewRefusal: { code: "", message: "", remedy: "" },
 } as never);
 
-function openPage(seed: FakeSeed, opts: { site?: Row; can?: PartsHeld } = {}) {
+function openPage(seed: FakeSeed, opts: { site?: Row; can?: PartsHeld; detail?: WorkspaceDetail } = {}) {
   const row = opts.site ?? WEB_ROW;
   const connection = fakeConnection({
     sites: [row],
@@ -368,6 +399,7 @@ function openPage(seed: FakeSeed, opts: { site?: Row; can?: PartsHeld } = {}) {
         clusterDomain="memql.example.com"
         onBack={vi.fn()}
         onOpenSource={vi.fn()}
+        {...(opts.detail ? { initialDetail: opts.detail } : {})}
       />,
     ),
   );
@@ -473,11 +505,55 @@ describe("after a version went out as the candidate", () => {
   });
 });
 
+// PROMOTING RE-POINTS THE SITE (`promoteSiteCandidate`), and the engine then
+// moves the source's version once every app the deploy published is live
+// (component/packages/deployed_version.go). An app's page reads its own site
+// rather than waiting for that, so these fixtures keep the source's
+// `updateAvailable` up, as it stays while a sibling app of the same deploy
+// still waits on its candidate. Seen in production on 2026-12-06, before the
+// engine decided the version from what is served: Callkey's promoted 0eeac10
+// was live and its page still offered "Deploy the update" and called the
+// attempt that produced it a candidate that left the live site unchanged.
+describe("after the candidate was promoted", () => {
+  const PROMOTED = siteRow({ ...WEB_ROW, id: "site-web", bundleRef: "blob://sites/site-web/v3/" } as never);
+
+  it("offers no update, and stops calling the attempt a candidate", async () => {
+    openPage({ deployments: { "pkg-acme": [CANDIDATE_V3, SERVED_V2] } }, { site: PROMOTED });
+    await waitFor(() => expect(screen.getByText("Finished")).toBeTruthy());
+    expect(barActs()).toEqual(["Take offline", "Redeploy"]);
+    expect(screen.queryByText("Deployed as candidate")).toBeNull();
+    expect(screen.queryByText(/the live site is unchanged/)).toBeNull();
+    // The upstream version is named only while it is waiting to be deployed.
+    expect(screen.getByRole("button", { name: "Available version" })).toBeTruthy();
+  });
+
+  it("says on the Source stop which version is live, and no newer one", async () => {
+    openPage({ deployments: { "pkg-acme": [CANDIDATE_V3, SERVED_V2] } }, { site: PROMOTED, detail: "source" });
+    const deployed = await screen.findByText("Deployed", { selector: "dt" });
+    await waitFor(() => expect(deployed.nextElementSibling?.textContent).toBe("3333333"));
+    expect(screen.queryByText(/newer version upstream/)).toBeNull();
+  });
+
+  it("still offers the update while the candidate waits to be promoted", async () => {
+    // The control: the same runs, the live site still on v2.
+    openPage({ deployments: { "pkg-acme": [CANDIDATE_V3, SERVED_V2] } }, { site: siteRow({ ...WEB_ROW, id: "site-web", candidateRef: "blob://sites/site-web/v3/" } as never) });
+    await waitFor(() => expect(screen.getByText("Deployed as candidate")).toBeTruthy());
+    expect(barActs()).toContain("Deploy the update");
+    expect(screen.getByRole("button", { name: "Available version · 3333333" })).toBeTruthy();
+  });
+});
+
 describe("the source's history", () => {
-  function openHistory(runs: Row[]) {
-    const connection = fakeConnection({ sites: [WEB_ROW], packages: [ACME_ROW], deployments: { "pkg-acme": runs } });
+  function openHistory(runs: Row[], sites: Row[] = [WEB_ROW]) {
+    const connection = fakeConnection({ sites, packages: [ACME_ROW], deployments: { "pkg-acme": runs } });
     h.connection = connection;
-    render(withSession(<HistoryView pkg={packageFromRow(ACME_ROW)} can={ALL_PARTS} onBack={vi.fn()} />));
+    render(withSession(<HistoryView pkg={packageFromRow(ACME_ROW)} can={ALL_PARTS} onBack={vi.fn()} sites={sites.map((row) => siteFromRow(row))} />));
+  }
+
+  /** The chip an app's line of an attempt carries. */
+  function chipOf(run: HTMLElement, app: string): string {
+    const line = within(run).getByText(app, { selector: ".os-report-name" }).closest("li") as HTMLElement;
+    return within(line).getByText(/^(promoted|candidate)$/, { selector: ".os-chip" }).textContent ?? "";
   }
 
   function attempt(version: string): HTMLElement {
@@ -498,6 +574,40 @@ describe("the source's history", () => {
     expect(within(attempt("3333333")).queryByRole("button", { name: /Roll back/ })).toBeNull();
     // v2 still serves -- the candidate changed nothing -- so rolling back to it
     // would re-point nothing either.
+    expect(within(attempt("2222222")).queryByRole("button", { name: /Roll back/ })).toBeNull();
+    expect(within(attempt("1111111")).getByRole("button", { name: "Roll back to 1111111" })).toBeTruthy();
+  });
+
+  it("reads a promoted candidate run as live, and offers the way back from the promotion", async () => {
+    openHistory([CANDIDATE_V3, SERVED_V2, SERVED_V1], [siteRow({ ...WEB_ROW, id: "site-web", bundleRef: "blob://sites/site-web/v3/" } as never)]);
+    await waitFor(() => expect(attempt("3333333").querySelector(".os-attempt-status")?.textContent).toBe("live"));
+    expect(chipOf(attempt("3333333"), "web")).toBe("promoted");
+    // Not to the promoted run, which is what serves, and whose outcomes name
+    // no serving version to put back.
+    expect(within(attempt("3333333")).queryByRole("button", { name: /Roll back/ })).toBeNull();
+    // The run the promotion replaced is the way back from it.
+    expect(within(attempt("2222222")).getByRole("button", { name: "Roll back to 2222222" })).toBeTruthy();
+    expect(within(attempt("1111111")).getByRole("button", { name: "Roll back to 1111111" })).toBeTruthy();
+  });
+
+  it("keeps a run a candidate until its every candidate is promoted, and says which app was", async () => {
+    const both = runRow({
+      ...CANDIDATE_V3,
+      id: "dep-v3",
+      scopedTo: [],
+      deployables: [
+        outcome({ candidateRef: "blob://sites/site-web/v3/" }),
+        outcome({ name: "admin", siteId: "site-admin", hostname: "admin.memql.example.com", candidateRef: "blob://sites/site-admin/v3/" }),
+      ],
+    });
+    const web = siteRow({ ...WEB_ROW, id: "site-web", bundleRef: "blob://sites/site-web/v3/" } as never);
+    const admin = siteRow({ ...WEB_ROW, id: "site-admin", hostname: "admin.memql.example.com", bundleRef: "blob://sites/site-admin/v2/", packageDeployableName: "admin" } as never);
+    openHistory([both, SERVED_V2, SERVED_V1], [web, admin]);
+    await waitFor(() => expect(attempt("3333333").querySelector(".os-attempt-status")?.textContent).toBe("candidate"));
+    expect(chipOf(attempt("3333333"), "web")).toBe("promoted");
+    expect(chipOf(attempt("3333333"), "admin")).toBe("candidate");
+    // The source is still deployed at the run before it, as the engine reads
+    // it, so that run is the latest and offers no roll back to itself.
     expect(within(attempt("2222222")).queryByRole("button", { name: /Roll back/ })).toBeNull();
     expect(within(attempt("1111111")).getByRole("button", { name: "Roll back to 1111111" })).toBeTruthy();
   });

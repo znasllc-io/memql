@@ -133,7 +133,7 @@ func (a *App) setupWorkerService() {
 var ErrWorkerNotConfigured = errors.New("worker service not configured on this build")
 
 // lookupWorkerIntegration finds the registered agentworker integration so
-// transport wiring can inject the GCS attachment uploader (memql#794). Mirrors
+// transport wiring can inject the blob attachment uploader (memql#794). Mirrors
 // lookupWorkbenchIntegration. Returns nil if the integration didn't register
 // or the engine isn't available.
 func (a *App) lookupWorkerIntegration() *agentworker.Integration {

@@ -104,8 +104,9 @@ type Integration struct {
 	registry       *workerservice.Registry
 	engine         *memql.MemQLEngine
 	logger         *slog.Logger
-	// uploader + bucket are the GCS attachment surface (memql#794). When
-	// present (injected on the agent node where a GCS bucket is configured),
+	// uploader + bucket are the blob-storage attachment surface (memql#794;
+	// bucket is the Azure Blob container name). When present (injected on
+	// the agent node where a container is configured),
 	// a successful computer-use fs_write uploads the bytes the agent forwarded
 	// to the worker so the Library generatedOutput row carries a real
 	// attachmentId and the file is downloadable. Without them (or when the
@@ -132,7 +133,7 @@ func (i *Integration) SetAttachmentUploader(u attachmentUploader, bucket string)
 }
 
 // planPartitionId resolves a Plan's partitionId from its id (memql#794). The worker
-// Request carries no space, but the attachment needs one for the GCS object
+// Request carries no space, but the attachment needs one for the blob object
 // path + the /api/spaces/{partitionId}/attachments download route. Mirrors the
 // store's PlanScope lookup. Empty on any miss.
 func (i *Integration) planPartitionId(ctx context.Context, runId string) string {
@@ -162,7 +163,7 @@ func workerMimeType(fileName string) string {
 }
 
 // uploadWorkerAttachment uploads the bytes the agent forwarded for a
-// computer-use fs_write to GCS and mints a v1:common:attachment row, returning
+// computer-use fs_write to blob storage and mints a v1:common:attachment row, returning
 // its id (memql#794). The bytes are the SAME `content` the agent sent the
 // worker, so no worker->agent round-trip and no binary-unsafe fs_read is
 // needed (the memql#742 insight, applied to the computer-use path). Returns ""
@@ -477,10 +478,10 @@ func (i *Integration) promoteWorkerOutput(ctx context.Context, req Request) {
 
 	// Make the file DOWNLOADABLE when we can (memql#794): the agent already
 	// holds the `content` it forwarded to the worker for this fs_write, so
-	// upload those bytes to GCS as a v1:common:attachment and carry the
+	// upload those bytes to blob storage as a v1:common:attachment and carry the
 	// attachmentId on the generatedOutput. No worker->agent round-trip, no
 	// binary-unsafe fs_read. Falls back to a worker-local pointer row when the
-	// content isn't recoverable agent-side (e.g. a binary write) or no GCS
+	// content isn't recoverable agent-side (e.g. a binary write) or no blob
 	// uploader is configured -- in that case the Library still names the origin
 	// machine (memql#789) and the frontend shows "lives on <machine>".
 	content := asString(req.Args["content"])

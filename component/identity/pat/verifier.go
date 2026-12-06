@@ -210,6 +210,18 @@ func (v *Verifier) verifyPAT(ctx context.Context, token string) (*Claims, error)
 
 // verifyJWT delegates to the JWT issuer and adapts the result to the
 // unified Claims shape.
+//
+// Only a person's own session is answered (identity.IsPersonsOwnSession);
+// every other class is refused with identity.ErrNotAPersonsSession. Claims has
+// no class field, so a token of another class adapted here would reach its
+// caller as the person its subject names: an app session's subject is the
+// person who owns the machine, a badge grant's the operator who tapped.
+//
+// Known limitations: no production caller reaches this path (the identity
+// node's installation read and the per-node verifier both hand this verifier
+// mql_pat_ tokens only), and it does not ask whether the session still stands
+// (component/identity/verifier/standing.go). A caller that starts using it for
+// a JWT must add that question.
 func (v *Verifier) verifyJWT(ctx context.Context, token string) (*Claims, error) {
 	if v == nil || v.Issuer == nil {
 		return nil, ErrJWTUnverifiable
@@ -217,6 +229,9 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*Claims, error)
 	c, err := v.Issuer.VerifyAccessToken(token, time.Now().UTC())
 	if err != nil {
 		return nil, err
+	}
+	if !c.IsPersonsOwnSession() {
+		return nil, identity.ErrNotAPersonsSession
 	}
 	exp := time.Time{}
 	if c.RegisteredClaims.ExpiresAt != nil {

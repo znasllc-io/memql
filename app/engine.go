@@ -82,10 +82,8 @@ func (a *App) engineAndBus() {
 	// context (see component/memql/partition_context.go).
 
 	// Initialize metadata collector for enriching mutations with contextual metadata.
-	serverInstance := os.Getenv("K_REVISION")
-	if serverInstance == "" {
-		serverInstance, _ = os.Hostname()
-	}
+	// The instance is the hostname, which Kubernetes sets to the pod's name.
+	serverInstance, _ := os.Hostname()
 	a.engine.SetMetadataCollector(nodeMetadata.NewCollector(
 		nodeMetadata.ServerMeta{
 			Region:   os.Getenv("MEMQL_REGION"),

@@ -1,6 +1,13 @@
 import type { ActionBarTone } from "../../../kit/ActionBar";
 import type { DeployTarget } from "../packages/calls";
-import { runCoversApp, runIsScopedToApp, type DeploymentRow, type PackageRow } from "../packages/rows";
+import {
+  runCoversApp,
+  runIsScopedToApp,
+  runRestartsTheCluster,
+  updateWaitingFor,
+  type DeploymentRow,
+  type PackageRow,
+} from "../packages/rows";
 import type { DeployablePart, PartsHeld } from "../parts";
 import type { PreviewRefusal } from "../preview/rows";
 import type { SiteRow } from "../rows";
@@ -103,6 +110,15 @@ export interface ActsInput {
    * other app's run. `runForApp` is what selects it.
    */
   run: DeploymentRow | null;
+  /**
+   * The source's runs, newest first, as the page holds them. Read for which
+   * version THIS app's live site serves, so the forward act stops naming an
+   * update the site already serves -- a promoted candidate included -- while a
+   * sibling app of the same deploy still holds the source's flag up
+   * (`updateWaitingFor`). Absent or empty, the source's own `updateAvailable`
+   * decides.
+   */
+  runs?: readonly DeploymentRow[];
   /**
    * A run of the SAME SOURCE, in flight, that is not this app's.
    *
@@ -526,9 +542,10 @@ function reading(input: ActsInput): BarReading {
     };
   }
 
-  // A RUN IN FLIGHT OWNS THE BAR. Cancel is the only act, and from the roll on
-  // there is not even that -- a roll restarts the cluster onto staged MemQL,
-  // and the bar says so rather than offering a control the engine refuses.
+  // A RUN IN FLIGHT OWNS THE BAR. Cancel is the only act, and once the build
+  // is done there is not even that -- the engine's last cancel checkpoint is
+  // between the build and the stage, and the bar says so rather than offering
+  // a control the engine refuses (`pastTheBuild` says what follows).
   // ...and it is not MOVING either, so it must not fall through to the branch
   // below: `runIsMoving` answers "not terminal", which a parked run satisfies,
   // and that branch would hand a live deployable "Waiting for you" and a lone
@@ -538,9 +555,7 @@ function reading(input: ActsInput): BarReading {
     const cancellable = runIsCancellable(run);
     return {
       state: stageWord(run.status),
-      detail: cancellable
-        ? "stopping is safe until the roll begins"
-        : "past the point where stopping is safe -- this cluster is restarting onto the staged MemQL, and it will finish on its own",
+      detail: cancellable ? "stopping is safe until the build finishes" : pastTheBuild(run),
       tone: "busy",
       acts: cancellable ? [spec("Cancel", "danger")] : [],
     };
@@ -571,7 +586,7 @@ function reading(input: ActsInput): BarReading {
           ? `${siteStateDetail(word, site.hostname)}; the latest attempt did not replace the published version`
           : siteStateDetail(word, site.hostname),
         tone: word === "Live" ? "live" : word === "Unavailable" ? "paused" : "none",
-        acts: [spec("Take offline"), spec(lastRunBroke ? "Retry the deploy" : nextDeployName(pkg), "primary")],
+        acts: [spec("Take offline"), spec(lastRunBroke ? "Retry the deploy" : nextDeployName(pkg, site, input.runs ?? []), "primary")],
       };
     case "disabled":
       return {
@@ -628,14 +643,43 @@ function reading(input: ActsInput): BarReading {
  *   Redeploy            a source with nothing newer upstream. Deploying it
  *                       again does the same thing again, and saying "Deploy
  *                       the update" would name an update that does not exist.
- *   Deploy the update   a source the poll has seen move. There IS something
- *                       newer, and this is what fetches it.
+ *   Deploy the update   a source the poll has seen move past what this app's
+ *                       live site serves. There IS something newer, and this
+ *                       is what fetches it.
  *   Deploy              a hand-made deployable, whose next version is a zip
  *                       somebody picks rather than anything to fetch.
+ *
+ * "Past what this app's live site serves" is `updateWaitingFor`: the source's
+ * own flag answers for the whole source, which moves to a deploy's version
+ * only once every app that deploy published is live, a promoted candidate
+ * included (component/packages/deployed_version.go), so the runs say when THIS
+ * app's live site already serves the newest version.
  */
-function nextDeployName(pkg: PackageRow | null): ActName {
+function nextDeployName(pkg: PackageRow | null, site: SiteRow, runs: readonly DeploymentRow[]): ActName {
   if (pkg === null) return "Deploy";
-  return pkg.updateAvailable ? "Deploy the update" : "Redeploy";
+  return updateWaitingFor(pkg, site, runs) ? "Deploy the update" : "Redeploy";
+}
+
+/**
+ * Why a run past its last cancel point has no Cancel, and what it does to the
+ * cluster from here.
+ *
+ * ONLY A RUN THAT ROLLS SAYS THE CLUSTER RESTARTS. This used to be one sentence
+ * for every run, and on 2026-12-06 it told the owner a site-only deploy (and a
+ * candidate deploy of a website whose MemQL was unchanged) was restarting the
+ * cluster while no engine Deployment restarted at all. The answer is the run's
+ * plan (`runRestartsTheCluster`); where the plan cannot say, neither is claimed.
+ * The stage itself is the state word beside this, so it is not repeated here.
+ */
+function pastTheBuild(run: DeploymentRow): string {
+  switch (runRestartsTheCluster(run)) {
+    case true:
+      return "past the point where stopping is safe -- this deploy restarts the cluster onto its new MemQL and will finish on its own";
+    case false:
+      return "past the point where stopping is safe -- nothing restarts, and it will finish on its own";
+    default:
+      return "past the point where stopping is safe, and it will finish on its own";
+  }
 }
 
 /** A run's stage, in the reader's terms rather than the state machine's. */

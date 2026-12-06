@@ -35,7 +35,7 @@ func TestRequireSecureRequest_RejectsPlaintextHTTP(t *testing.T) {
 }
 
 // TestRequireSecureRequest_AdmitsForwardedHTTPS confirms an
-// HTTPS-terminating reverse proxy (Cloud Run, Cloudflare, nginx, etc.)
+// HTTPS-terminating reverse proxy (an ingress controller, Cloudflare, nginx, etc.)
 // can hand a request through to the pair endpoints by setting
 // X-Forwarded-Proto: https.
 func TestRequireSecureRequest_AdmitsForwardedHTTPS(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
 )
 
 func feedHarness(t *testing.T, pkgs ...map[string]any) (*Integration, *recordingEngine) {
@@ -22,14 +23,26 @@ func feedHarness(t *testing.T, pkgs ...map[string]any) (*Integration, *recording
 		"query packagesByRepoUrl":     pkgs,
 		"query packagesTrackingRepos": pkgs,
 	}}
+	answerPackagesById(engine, pkgs...)
 	i := NewIntegration(engine, discardLogger())
 	// Resolve eagerly with a Deps that reaches no network: the feed's WRITE
 	// path is what these tests are about, and a production fetcher would try
 	// to dial GitHub.
 	i.depsOnce.Do(func() {
-		i.deps = &Deps{Store: &store{engine: engine}, Logger: discardLogger()}
+		i.deps = &Deps{Store: &store{engine: engine, deploymentGate: offlineDeploymentGate}, Logger: discardLogger()}
 	})
 	return i, engine
+}
+
+// answerPackagesById answers each package's own packageById read with the same
+// row the listing hands back. The feed decides on that fresh read, under the
+// deployed-version lock (notePackageUpstream), so a test that changes a listed
+// row changes what the feed decides on too.
+func answerPackagesById(engine *recordingEngine, pkgs ...map[string]any) {
+	for _, pkg := range pkgs {
+		id := rowString(pkg, "id")
+		engine.rows[fmt.Sprintf("query packageById(packageId: %s)", langparser.QuoteString(id))] = []map[string]any{pkg}
+	}
 }
 
 const pushBody = `{"ref":"refs/heads/main","after":"newsha0000000000","repository":{"html_url":"https://github.com/acme/widget","default_branch":"main"}}`
@@ -311,7 +324,7 @@ func TestAReleaseDeliveryStillNotesItsTag(t *testing.T) {
 	if _, err := deliver(i); err != nil {
 		t.Fatalf("release: %v", err)
 	}
-	if !engine.sawStatement(`mutation recordPackageUpstreamVersion(packageId: "v1:platform:package:abc", latestKnownVersion: "v1.4.0", updateAvailable: true)`) {
+	if !engine.sawStatement(`mutation recordPackageUpstreamVersion(packageId: "v1:platform:package:abc", latestKnownVersion: "v1.4.0", updateAvailable: true, versionTime: "`) {
 		t.Fatalf("a release must note its tag; statements: %v", engine.statements())
 	}
 }

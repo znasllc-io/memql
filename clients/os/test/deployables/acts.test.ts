@@ -4,7 +4,7 @@ import { actsFor, runIsCancellable, runIsMoving, type ActsInput } from "../../sr
 import { ALL_PARTS, NO_PARTS, partsWithout } from "../../src/apps/deployables/parts";
 import { openStopFor } from "../../src/apps/deployables/page/rail";
 import { siteFromRow } from "../../src/apps/deployables/rows";
-import { deploymentFromRow, packageFromRow } from "../../src/apps/deployables/packages/rows";
+import { deploymentFromRow, packageFromRow, servedSourceVersion } from "../../src/apps/deployables/packages/rows";
 
 // acts.test.ts -- the two pure readings epic memql#4937 turns on.
 //
@@ -434,5 +434,143 @@ describe("Go live follows the engine's readiness answer", () => {
     const reading = actsFor({ ...BASE, site: storefront, preview: said(false), can: partsWithout("publish") });
     expect(reading.acts.map((a) => a.name)).toEqual(["Discard"]);
     expect(reading.withheld).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE IN-FLIGHT LINE SAYS THE CLUSTER RESTARTS ONLY WHEN THE PLAN RESTARTS IT
+// ---------------------------------------------------------------------------
+//
+// Seen in production on 2026-12-06. memql.io's deploy was a candidate run of a
+// website, and Callkey's shipped no MemQL at all, yet once each was past the
+// build the bar said "this cluster is restarting onto the staged MemQL" -- while
+// every engine Deployment kept the restart time it had the day before. The
+// engine rolls only a run that stages MemQL differing from what the cluster
+// runs (component/packages/pipeline.go): a run with no MemQL, a candidate run
+// and an automatic run never stage, and an unchanged tree skips the roll. The
+// run's report and its recorded candidates say which, and the bar reads them.
+describe("the in-flight line says the cluster restarts only when the run restarts it", () => {
+  const web = { name: "website", kind: "spa", path: "web", buildPlan: "npm run build", output: "dist", prebuilt: false };
+  const memql = { domain: "znas", constructs: { query: 2 }, files: 4 };
+  const report = (over: Record<string, unknown> = {}) => ({
+    name: "acme",
+    formatVersion: 1,
+    deployables: [web],
+    dslDomains: [],
+    problems: [],
+    ok: true,
+    ...over,
+  });
+  const detailOf = (status: string, over: Record<string, unknown>) =>
+    actsFor({ ...BASE, pkg: pkg(), run: run(status, over) }).detail;
+
+  it("a run with no MemQL restarts nothing, from the build on", () => {
+    for (const status of ["seeding_email", "publishing"]) {
+      const detail = detailOf(status, { report: report() });
+      expect(detail).toContain("past the point where stopping is safe");
+      expect(detail).toContain("nothing restarts");
+      expect(detail).not.toContain("restarts the cluster");
+    }
+  });
+
+  it("a candidate run restarts nothing, though its package ships MemQL", () => {
+    // memql.io's shape: two MemQL domains, unchanged, and the website deployed
+    // as the candidate. A candidate run never stages, so even a report that
+    // predates `dslChanges` cannot make it restart anything.
+    for (const dslChanges of [false, undefined]) {
+      const detail = detailOf("publishing", {
+        report: report(dslChanges === undefined ? { dslDomains: [memql] } : { dslDomains: [memql], dslChanges }),
+        candidates: ["website"],
+      });
+      expect(detail).toContain("nothing restarts");
+    }
+    // ...and neither does a run the source's own switch started.
+    expect(detailOf("publishing", { report: report({ dslDomains: [memql] }), automatic: true })).toContain("nothing restarts");
+  });
+
+  it("a run whose MemQL is unchanged restarts nothing while it is staged", () => {
+    expect(detailOf("staging_dsl", { report: report({ dslDomains: [memql], dslChanges: false }) })).toContain("nothing restarts");
+  });
+
+  it("a run whose MemQL changed says the cluster restarts, at every stage after the build", () => {
+    for (const status of ["staging_dsl", "seeding_email", "publishing"]) {
+      const detail = detailOf(status, { report: report({ dslDomains: [memql], dslChanges: true }) });
+      expect(detail).toContain("past the point where stopping is safe");
+      expect(detail).toContain("restarts the cluster");
+    }
+  });
+
+  it("a run at the roll is restarting the cluster, whatever its report said", () => {
+    // The engine enters `rolling` only once staging found a change, which can
+    // differ from the analysis when another deploy moved the MemQL in between.
+    expect(detailOf("rolling", {})).toContain("restarts the cluster");
+    expect(detailOf("rolling", { report: report({ dslDomains: [memql], dslChanges: false }) })).toContain("restarts the cluster");
+  });
+
+  it("a run whose report cannot say claims neither", () => {
+    const detail = detailOf("staging_dsl", { report: report({ dslDomains: [memql] }) });
+    expect(detail).toContain("past the point where stopping is safe");
+    expect(detail).not.toContain("restart");
+  });
+
+  it("before the point of no return, a run with no MemQL mentions no roll", () => {
+    const reading = actsFor({ ...BASE, pkg: pkg(), run: run("building", { report: report() }) });
+    expect(reading.acts.map((a) => a.name)).toEqual(["Cancel"]);
+    expect(reading.detail).not.toContain("roll");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// THE UPDATE OFFER FOLLOWS WHAT THE LIVE SITE SERVES
+// ---------------------------------------------------------------------------
+//
+// Seen in production on 2026-12-06. Callkey's 0eeac10 was deployed as the
+// candidate and promoted, the live site served it, and the bar still offered
+// "Deploy the update". The source's `updateAvailable` compares its newest
+// version with `deployedVersion`, which only a run that publishes the serving
+// version records; a candidate run records none and promoting only re-points
+// the site. So the bar reads what the live site serves off the runs the page
+// already holds, and withdraws the offer when that is the newest version.
+describe("the update offer follows what the live site serves", () => {
+  const NEWEST = "0eeac10f0eeac10f0eeac10f0eeac10f0eeac10f";
+  const BEFORE = "d32ca059d32ca059d32ca059d32ca059d32ca059";
+  const PROMOTED = "blob://sites/site-1/vfb4ba1552196/";
+  const SERVED_BEFORE = "blob://sites/site-1/v3b87008acd40/";
+  const app = site({ packageId: "pkg-1", packageDeployableName: "callkey", bundleRef: PROMOTED });
+  const source = pkg({ deployedVersion: BEFORE, latestKnownVersion: NEWEST, updateAvailable: true });
+  const candidate = run("succeeded", {
+    id: "dep-2",
+    sourceVersion: NEWEST,
+    candidates: ["callkey"],
+    deployables: [{ name: "callkey", siteId: "site-1", candidateRef: PROMOTED, version: "vfb4ba1552196" }],
+  });
+  const before = run("succeeded", {
+    id: "dep-1",
+    sourceVersion: BEFORE,
+    deployables: [{ name: "callkey", siteId: "site-1", bundleRef: SERVED_BEFORE, version: "v3b87008acd40" }],
+  });
+  const runs = [candidate, before];
+
+  it("a promoted candidate of the newest version leaves no update to deploy", () => {
+    expect(names({ site: app, pkg: source, run: candidate, runs })).toEqual(["Take offline", "Redeploy"]);
+  });
+
+  it("a candidate nobody promoted leaves the live site behind, so the update stays", () => {
+    const serving = { ...app, bundleRef: SERVED_BEFORE, candidateRef: PROMOTED };
+    expect(names({ site: serving, pkg: source, run: candidate, runs })).toEqual(["Take offline", "Deploy the update"]);
+  });
+
+  it("reads what the live site serves off the run that published its bundle, by either ref", () => {
+    // A rollback re-points the site at an older SERVING bundle; a promotion at
+    // a CANDIDATE one. A bundle no run published (a zip, a CI upload) is not
+    // guessed at.
+    expect(servedSourceVersion({ bundleRef: SERVED_BEFORE }, runs)).toBe(BEFORE);
+    expect(servedSourceVersion({ bundleRef: PROMOTED }, runs)).toBe(NEWEST);
+    expect(servedSourceVersion({ bundleRef: "blob://sites/site-1/upload/" }, runs)).toBe("");
+  });
+
+  it("goes by the source's own word when the runs do not show what is served", () => {
+    expect(names({ site: app, pkg: source, run: null, runs: [] })).toEqual(["Take offline", "Deploy the update"]);
+    expect(names({ site: app, pkg: source, run: null })).toEqual(["Take offline", "Deploy the update"]);
   });
 });

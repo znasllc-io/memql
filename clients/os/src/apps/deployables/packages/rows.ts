@@ -226,6 +226,91 @@ export function memqlOnlyStaged(run: DeploymentRow | null): boolean {
 }
 
 /**
+ * Whether this run restarts the cluster onto new MemQL: true, false, or null
+ * when its record cannot say.
+ *
+ * THE ENGINE ROLLS ONLY A RUN THAT STAGES MEMQL DIFFERING FROM WHAT THE
+ * CLUSTER RUNS (component/packages/pipeline.go, `stageAndRoll` in stages.go).
+ * A run whose report names no MemQL, a run that publishes candidates (the
+ * engine refuses one that carries a MemQL change) and a run the source's own
+ * switch started never stage; a run whose MemQL is unchanged stages and skips
+ * the roll. So this reads the plan the page already holds -- the report's
+ * `dslDomains` and `dslChanges`, the run's `candidates` and `automatic` -- and
+ * a run AT `rolling` is restarting whatever the plan said, because the engine
+ * enters that stage only once staging found a change.
+ *
+ * NULL IS AN ANSWER, not a no: a run with MemQL whose analysis did not say
+ * whether it changes anything (a report from before `dslChanges`, or a pointer
+ * the analysis could not read), or a run whose report has not landed. A reader
+ * then claims neither. Asserted in test/deployables/acts.test.ts.
+ */
+export function runRestartsTheCluster(run: DeploymentRow): boolean | null {
+  if (run.status === "rolling") return true;
+  if (run.report === null) return null;
+  if ((run.report.dslDomains ?? []).every((domain) => domain.reserved === true)) return false;
+  if (run.automatic || (run.candidates ?? []).length > 0) return false;
+  return run.report.dslChanges ?? null;
+}
+
+/**
+ * The source version this app's live site serves, read off the source's runs
+ * (newest first), or "" when they do not show it.
+ *
+ * PER APP, which is why it is not `PackageRow.deployedVersion`. The engine
+ * decides the source's version from what all of its apps serve
+ * (component/packages/deployed_version.go): a deploy counts once EVERY app it
+ * published is live, so a promoted candidate moves the source only when the
+ * deploy's last candidate is promoted. One app's page reads what that app's
+ * own site serves, and a source whose other app still waits on its candidate
+ * does not hold this app back at the older version.
+ *
+ * The site row names the bundle it serves, and each run's outcome names the
+ * bundle it published, as the serving version or as the candidate; the
+ * newest run whose outcome names this site's bundle built what is live. A
+ * bundle older than the runs the page holds, or one no run published (a zip,
+ * a CI upload), answers "" rather than a guess.
+ */
+export function servedSourceVersion(site: { bundleRef: string }, runs: readonly DeploymentRow[]): string {
+  const served = site.bundleRef.trim();
+  if (served === "") return "";
+  const built = runs.find((run) => run.deployables.some((o) => o.bundleRef === served || (o.candidateRef ?? "") === served));
+  return built?.sourceVersion ?? "";
+}
+
+/**
+ * Whether the source has a newer version than the one this app's live site
+ * serves -- the promise "Deploy the update" makes, for THIS app.
+ *
+ * The source's `updateAvailable` is the engine's answer for the whole source,
+ * and this only WITHDRAWS it for one app: when the runs show this app's live
+ * site already serving the newest version, there is nothing to update here,
+ * even while a sibling app of the same deploy still waits on its candidate
+ * (which keeps the source's flag up, above). It never adds an offer the source
+ * does not make -- a site serving an older build than the source's last deploy
+ * was rolled back or skipped on purpose, and Redeploy is the word for deploying
+ * the source again. When the runs cannot say what is served, the source's own
+ * flag stands. Asserted in acts.test.ts and in the promoted-candidate cases of
+ * candidateDeploy.test.tsx.
+ */
+export function updateWaitingFor(pkg: PackageRow, site: { bundleRef: string }, runs: readonly DeploymentRow[]): boolean {
+  if (!pkg.updateAvailable) return false;
+  const served = servedSourceVersion(site, runs);
+  return served === "" || served !== pkg.latestKnownVersion;
+}
+
+/**
+ * Whether the live site serves the candidate this run published for its app,
+ * i.e. the candidate was promoted. A promoted candidate's run is no longer
+ * "the live site is unchanged": it built what is live. Per app, as
+ * `servedSourceVersion` is; `candidatesServed` is the whole run's answer.
+ */
+export function candidateIsServed(run: DeploymentRow | null, site: { bundleRef: string; packageDeployableName: string }): boolean {
+  const served = site.bundleRef.trim();
+  if (run === null || served === "") return false;
+  return run.deployables.some((o) => o.name === site.packageDeployableName && (o.candidateRef ?? "") === served);
+}
+
+/**
  * Is this run about that app?
  *
  * EMPTY MEANS EVERY APP, which is what makes the field safe to read off a
@@ -290,10 +375,11 @@ export function publishedAsCandidate(run: DeploymentRow | null, app: string): bo
 
 /**
  * Whether a run's publishes were ALL candidates -- at least one candidate and
- * no serving version -- the engine's own reading (component/packages/
- * candidate.go `candidatesOnly`). Such a run changed nothing a visitor is
- * served: it records no deployedVersion, and rolling back to it would
- * re-point nothing, so it is never offered as a place to roll back to.
+ * no serving version. When it ended, such a run changed nothing a visitor is
+ * served, and its outcomes name no serving version, so a whole-source
+ * rollback to it would re-point nothing and it is never offered as a place to
+ * roll back to. Whether its candidates were promoted since is
+ * `candidatesServed`.
  */
 export function publishedOnlyCandidates(run: DeploymentRow | null): boolean {
   if (run === null) return false;
@@ -301,6 +387,43 @@ export function publishedOnlyCandidates(run: DeploymentRow | null): boolean {
   for (const o of run.deployables) {
     if (o.bundleRef !== "") return false;
     if ((o.candidateRef ?? "") !== "") candidates += 1;
+  }
+  return candidates > 0;
+}
+
+/**
+ * The versions the source's sites serve now, for `candidateServed` and
+ * `candidatesServed`. A version is stored under its own site's prefix
+ * (component/edge/publish.go), so a version names its site and the set needs
+ * no site ids: the spelling of an outcome's `siteId` is the engine's, and a
+ * version is the same string on both rows.
+ */
+export function servingVersions(sites: readonly { bundleRef: string }[]): ReadonlySet<string> {
+  return new Set(sites.map((site) => site.bundleRef.trim()).filter((ref) => ref !== ""));
+}
+
+/** Whether a site serves the candidate this outcome published: it was promoted. */
+export function candidateServed(outcome: DeployableOutcome, serving: ReadonlySet<string>): boolean {
+  const ref = (outcome.candidateRef ?? "").trim();
+  return ref !== "" && serving.has(ref);
+}
+
+/**
+ * Whether every candidate this run published is what its site serves now --
+ * the run's candidates were promoted, so the run built what is live. The same
+ * reading the engine makes of a deploy that published candidates
+ * (component/packages/deployed_version.go), kept strict for what a person
+ * reads: a candidate whose app has moved on to a newer version, or whose app
+ * is gone, is not called served. A run with no candidate is not one.
+ */
+export function candidatesServed(run: DeploymentRow | null, sites: readonly { bundleRef: string }[]): boolean {
+  if (run === null) return false;
+  const serving = servingVersions(sites);
+  let candidates = 0;
+  for (const o of run.deployables) {
+    if ((o.candidateRef ?? "") === "") continue;
+    if (!candidateServed(o, serving)) return false;
+    candidates += 1;
   }
   return candidates > 0;
 }

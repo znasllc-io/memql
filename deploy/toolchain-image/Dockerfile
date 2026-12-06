@@ -68,11 +68,11 @@
 # Go: the official 1.27.4 distribution. Only /usr/local/go is taken; its
 # binaries are statically linked, so they run on the bookworm base below
 # whatever Debian release the golang image itself is built on.
-FROM golang:1.27.4@sha256:08bcb99a38f85a265f9a93d1d3323e2440eec333380f3ea26ee0dec9264bb41c AS go-dist
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS go-dist
 
 # Node 22 on bookworm, like the base below, so the copied binaries run against
 # the C library they were built against.
-FROM node:22-bookworm-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c AS node-dist
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-dist
 
 # kubectl: the official image, by digest, copied out by stage name like Go and
 # Node so Dependabot sees it. The deploy render tests (the render halves under
@@ -107,7 +107,7 @@ FROM docker:29.9.1-cli@sha256:6fae2214c3121a28d5aa639d09032f61310b7c9c75ffbad102
 # measured from the downloaded assets and matching the digests GitHub's
 # release API reports for them. Bumping PROTOC_VERSION means both: a stale
 # checksum fails `sha256sum -c` below, loudly.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS protoc-dist
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS protoc-dist
 
 ARG PROTOC_VERSION=33.4
 ARG PROTOC_SHA256_AMD64=c0040ea9aef08fdeb2c74ca609b18d5fdbfc44ea0042fcfbfb38860d35f7dd66
@@ -133,7 +133,7 @@ RUN set -eux; \
 # of downloading ~120 MB into every fresh checkout (memql#5816). Like protoc,
 # download on the build platform and verify the target architecture's release
 # asset against GitHub's published digest; no target execution is needed here.
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS tailwind-dist
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS tailwind-dist
 
 ARG TAILWIND_VERSION=v4.1.11
 ARG TAILWIND_SHA256_AMD64=64805b84af4292e043ea6f86d242f191c0ac75359c1a498455dfe6c642afdbab
@@ -156,7 +156,7 @@ RUN set -eux; \
 # ------------------------------------------------------------------------------
 # The image.
 # ------------------------------------------------------------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 
 ARG TARGETARCH
 

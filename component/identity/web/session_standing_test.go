@@ -25,7 +25,7 @@ import (
 //
 // Identity verifies its own tokens, so none of the mesh nodes' checks run
 // here: every /me/* page and the single sign-on fast path ask the question
-// themselves (sessionStanding). They asked it wrongly. The session was looked
+// themselves (SessionStanding). They asked it wrongly. The session was looked
 // up by the BEARER'S HASH, and the row holds the hash of the session's first
 // access token only, so the check found a session for the cookie stamped at
 // sign-in and for no later token -- and the /me pages' own script calls them
@@ -240,7 +240,12 @@ func TestMePagesAskTheWholeQuestion(t *testing.T) {
 		})
 	}
 
-	t.Run("a credential with no session passes, as it does on every node", func(t *testing.T) {
+	// It used to pass, "as it does on every node": a badge grant has no session
+	// row, so there was nothing to read. On this node nothing pins a class to
+	// its surfaces before this question, and every page that asks it acts for
+	// the person, so a credential that is not a person's own session is
+	// refused (person_session_class_test.go has every class and every page).
+	t.Run("a credential that is not a person's session is refused", func(t *testing.T) {
 		f := newStandingWebFixture(t)
 		f.engine.set(func(e *standingTestEngine) { e.sessionMissing = true; e.personInactive = true })
 		badge, _, err := f.iss.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{UserId: standingTestUser, RoleCeiling: "writer"}, time.Now().UTC())
@@ -251,8 +256,9 @@ func TestMePagesAskTheWholeQuestion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.sessionStanding(context.Background(), claims); err != nil {
-			t.Errorf("a badge grant was asked about a session it does not have: %v", err)
+		err = f.s.SessionStanding(context.Background(), claims)
+		if !errors.Is(err, identity.ErrNotAPersonsSession) || !verifier.StandingRefused(err) {
+			t.Errorf("a badge grant on a person's page: %v, want the refusal that it is not a person's session", err)
 		}
 	})
 }
@@ -291,7 +297,7 @@ func TestMePagesNeitherServeNorSignOutWhenTheSessionCannotBeChecked(t *testing.T
 	// With no store wired at all there is nothing to ask, which is the same
 	// answer: it is not a reason to skip the question.
 	f.s.Store = nil
-	if err := f.s.sessionStanding(context.Background(), &identity.AccessTokenClaims{SessionId: standingTestSession}); err == nil || verifier.StandingRefused(err) {
+	if err := f.s.SessionStanding(context.Background(), &identity.AccessTokenClaims{SessionId: standingTestSession}); err == nil || verifier.StandingRefused(err) {
 		t.Errorf("a server with no store answered %v; it must say the check could not be made", err)
 	}
 }

@@ -57,7 +57,7 @@ func (a *App) materializePlugins() {
 		if prov == nil {
 			// (nil, nil) is the documented "opt out" signal: the pack
 			// is compiled in but its dependencies aren't satisfied in this
-			// environment (e.g. GCS without a bucket configured). The
+			// environment (e.g. blob storage with no container configured). The
 			// factory is expected to log its own warning if the opt-out
 			// is worth reporting.
 			a.Logger.Info("pack opted out", "pack", p.Name)

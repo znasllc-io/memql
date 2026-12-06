@@ -232,6 +232,7 @@ export function DeployablePage({
     site,
     pkg,
     run,
+    runs: timelineRows,
     siblingRun,
     can,
     deleting,
@@ -378,6 +379,7 @@ export function DeployablePage({
           <SourceStop
             site={site}
             pkg={pkg}
+            runs={timelineRows}
             credentials={credentials}
             canDeploy={can.deploy}
             flipped={flipped}

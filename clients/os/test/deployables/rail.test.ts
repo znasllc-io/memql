@@ -144,6 +144,67 @@ describe("the deploy reading", () => {
   });
 });
 
+describe("the deploy reading draws a roll only for a run that restarts the cluster", () => {
+  // The act bar's rule (`runRestartsTheCluster`, acts.test.ts), on the rail.
+  // The engine stages MemQL only for a run a person started that publishes no
+  // candidate, and rolls only when the staged MemQL differs from what the
+  // cluster runs (component/packages/pipeline.go, `stageAndRoll`). The rail
+  // drew a candidate run carrying unchanged MemQL as staged and rolled once it
+  // reached publishing, and a finished run with unchanged MemQL as rolled.
+  const ACME = [{ domain: "acme", constructs: { concept: 2 }, files: 1 }];
+
+  it("a candidate run never stages or rolls, even while it is still running", () => {
+    const row = deployment({
+      status: "publishing",
+      finishedAt: "",
+      candidates: ["shop"],
+      report: { dslDomains: ACME, deployables: [], ok: true, dslChanges: false },
+    });
+    for (const id of ["staging_dsl", "rolling"]) {
+      expect(stage(row, id).state).toBe("skipped");
+    }
+    expect(stage(row, "staging_dsl").reason).toContain("already the version this cluster is running");
+    expect(stage(row, "rolling").reason).toContain("nothing had to restart");
+  });
+
+  it("a run the source's own switch started never stages or rolls either", () => {
+    const row = deployment({
+      status: "building",
+      finishedAt: "",
+      automatic: true,
+      report: { dslDomains: ACME, deployables: [], ok: true, dslChanges: false },
+    });
+    for (const id of ["staging_dsl", "rolling"]) {
+      expect(stage(row, id).state).toBe("skipped");
+    }
+  });
+
+  it("a run whose MemQL is unchanged stages it and skips the roll, while running and once done", () => {
+    const phases: Partial<DeploymentRow>[] = [{ status: "publishing", finishedAt: "" }, { status: "succeeded" }];
+    for (const phase of phases) {
+      const row = deployment({
+        ...phase,
+        dslVersion: "packages/acme/deadbeef/",
+        report: { dslDomains: ACME, deployables: [], ok: true, dslChanges: false },
+      });
+      expect(stage(row, "staging_dsl").state).toBe("done");
+      expect(stage(row, "rolling").state).toBe("skipped");
+      expect(stage(row, "rolling").reason).toContain("nothing restarts");
+    }
+  });
+
+  it("a run whose MemQL changed stages and rolls, and a run at the roll is rolling whatever its plan said", () => {
+    const changed: AnalysisReport = { dslDomains: ACME, deployables: [], ok: true, dslChanges: true };
+    const publishing = deployment({ status: "publishing", finishedAt: "", dslVersion: "packages/acme/deadbeef/", report: changed });
+    expect(stage(publishing, "staging_dsl").state).toBe("done");
+    expect(stage(publishing, "rolling").state).toBe("done");
+
+    const rolling = deployment({ status: "rolling", finishedAt: "", report: { ...changed, dslChanges: false } });
+    expect(stage(rolling, "staging_dsl").state).toBe("done");
+    expect(stage(rolling, "rolling").state).toBe("current");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // The five stops the target defines
 // ---------------------------------------------------------------------------
