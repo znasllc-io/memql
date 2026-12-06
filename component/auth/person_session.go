@@ -81,6 +81,11 @@ const (
 	machineRefusal = "a machine credential is not a person"
 )
 
+// deployableRefusal is what a session for a deployable is told. It is the
+// person and it is their own sign-in, so the sentence says the one thing that
+// is in the way: where they are asking from.
+const deployableRefusal = "this session is for a deployable, so do it from MemQL OS"
+
 func refusePersonSession(why string) error {
 	return fmt.Errorf("%w: Only a person signed in as themselves, in their own session, may do this; %s.", errPersonSessionRequired, why)
 }
@@ -148,12 +153,52 @@ func refusePersonSession(why string) error {
 // resolved. Server code builds actors for the request's own caller over that
 // caller's sign-in, so a writer for the same person passes here with its own
 // role. RoleIsOwnSession asks that second question.
+//
+// A SESSION FOR A DEPLOYABLE IS REFUSED, HERE AND NOT IN personSession. Work is
+// kept apart by destination, MemQL OS and each installed deployable, and a
+// session for a deployable is the person's own sign-in: everything above holds
+// for it. What it is not is the place these acts are decided from. Each of
+// them administers the installation or the person's own account -- placing
+// people, exporting an account, moving rows between accounts, testing a role,
+// a person's vendor keys, letting a browser into a sandbox -- and reaches past
+// the deployable the session is for: an export carries the account's work in
+// every destination, and a move changes the account of a row wherever it is
+// kept. So a page a deployable serves cannot start one, and the refusal says
+// where to go.
+//
+// It is asked LAST, so that a machine credential, a run or a borrow standing
+// in a deployable is told what it is rather than where it is. And it is not in
+// personSession because RoleIsOwnSession shares that function: the role on a
+// deployable's session is still the one the person's sign-in read, and the
+// client boundary's judged test must keep answering it from the context, with
+// no read of the stored role.
+//
+// Three things can say a session is a deployable's, and any one is enough:
+// the actor stands in one; the sign-in names one, whatever actor server code
+// stood over it; the forwarded assertion names one.
+// Tests: person_session_work_destination_test.go.
 func RequirePersonSession(ctx context.Context) (string, error) {
 	ac, why := personSession(ctx)
 	if why != "" {
 		return "", refusePersonSession(why)
 	}
+	if sessionForDeployable(ctx, ac) {
+		return "", refusePersonSession(deployableRefusal)
+	}
 	return ac.UserId, nil
+}
+
+// sessionForDeployable reports whether the call on ctx, whose actor is ac, was
+// opened by a session for a deployable (RequirePersonSession).
+func sessionForDeployable(ctx context.Context, ac *AccessContext) bool {
+	if ac.WorkScope != "" {
+		return true
+	}
+	if claims, ok := ClaimsFromContext(ctx); ok && ClaimedWorkScope(claims) != "" {
+		return true
+	}
+	assertion, forwarded := ForwardedAuthorityFromContext(ctx)
+	return forwarded && assertion.WorkScope != ""
 }
 
 // personSession is RequirePersonSession's checks: the one implementation that

@@ -15,10 +15,12 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/uptrace/bun"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/env"
@@ -88,9 +90,58 @@ type Provider struct {
 	*Placement // the people in no account, placed by the cluster's owner (placement.go)
 }
 
-// Capabilities implements memql.IntegrationProvider: every half's.
+// Capabilities implements memql.IntegrationProvider: every half's, each behind
+// inMemQLOSOnly. The guard is put on HERE, over the finished list, so a call a
+// half adds later is behind it without anybody remembering to ask.
 func (p *Provider) Capabilities() []memql.IntegrationCapability {
-	return append(append(append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...), p.Notices.ownerChangeCapabilities()...), p.Placement.placementCapabilities()...)
+	all := append(append(append(append(append(append(p.Integration.Capabilities(), p.Exports.exportCapabilities()...), p.Moves.moveCapabilities()...), p.Approval.approvalCapabilities()...), p.Notices.noticeCapabilities()...), p.Notices.ownerChangeCapabilities()...), p.Placement.placementCapabilities()...)
+	for i := range all {
+		all[i].Handler = inMemQLOSOnly(all[i].Handler)
+	}
+	return all
+}
+
+// errAccountsInMemQLOS is what a call acting in a deployable is told by every
+// call of this plug-in.
+var errAccountsInMemQLOS = errors.New("Accounts are administered from MemQL OS, and this session is for a deployable. Open MemQL OS to do this.")
+
+// accountsHandler is the shape of a capability's handler.
+type accountsHandler = func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error)
+
+// inMemQLOSOnly refuses a call acting in a deployable's Work destination
+// before its handler runs.
+//
+// WHY THE WHOLE PLUG-IN, READS INCLUDED. Work is kept apart by destination:
+// MemQL OS, and each installed deployable. These tools administer an account's
+// rows in bulk and read and write them directly, with the part and the account
+// as their wall and no per-row admission (move_builtins.go, export_run.go), so
+// they reach an account's work in EVERY destination: the Data tab lists a
+// goal's display fields wherever it is kept, an export carries all of it, and
+// a move changes the account of a row kept anywhere. That is what
+// administering an account means, and it is a MemQL OS act. From a session
+// for a deployable the same reads would show that page another destination's
+// work, which is the one thing destinations exist to prevent.
+//
+// The acts that write are a person's decision and ask
+// auth.RequirePersonSession, which refuses a deployable's session too; this
+// guard is what covers the reads and the previews, which ask only for the
+// part, and it holds for a call added later.
+//
+// It reads where the ACTOR stands. The cluster acting for itself (the pass
+// that sends the account notices) stands in no deployable and is not refused.
+//
+// WHAT IS DECIDED, NOT OVERLOOKED: from MemQL OS these tools do cover a
+// deployable's work. An export is everything the account holds, with each
+// row's destination stamp kept in its payload, and a move changes whose a row
+// is and never where it is kept (pinned in export_run_db_test.go and
+// component/memql account_move_db_test.go).
+func inMemQLOSOnly(h accountsHandler) accountsHandler {
+	return func(ctx context.Context, args map[string]any, limit int) ([]memorynodes.MemoryNode, error) {
+		if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil && ac.WorkScope != "" {
+			return nil, errAccountsInMemQLOS
+		}
+		return h(ctx, args, limit)
+	}
 }
 
 // engineWithIntegrations is the concrete engine's registry accessor, which the
