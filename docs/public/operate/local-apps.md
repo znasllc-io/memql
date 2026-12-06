@@ -170,8 +170,11 @@ names no Work destination, so everything an app reads and writes through it
 is that person's MemQL OS work. A call acting in an installed deployable's
 Work destination therefore reaches an app only as a **tool-free turn**: one
 model call with no tools, no pictures and no files. It runs on a machine whose
-Cockpit says it runs the app without tools; a machine that does not say so is
-passed over and the person's next machine is tried.
+Cockpit says it runs the app without tools, and machine selection gives such a
+turn a machine whose registration says so when the person has one. A machine
+that does not say so is refused by name. The call then moves to the route's
+next source, not to another of the person's machines, and a call pinned to the
+app fails with that sentence.
 
 Everything else is refused, pinned or not, and the decision record says why
 (`app_deployable_work`): a step handed to an app, and a turn that carries a
@@ -180,7 +183,7 @@ that names only apps fails them with the reason.
 
 The session that answers is recorded in the deployable. Its own record (the
 prompt and the answer) and its transcript are the person's, like every app
-session's, and are read from MemQL OS too
+session's, and are read from every destination, MemQL OS included
 ([Work in a deployable](deployables.md#work-in-a-deployable)).
 
 ### Signing in from Fleet

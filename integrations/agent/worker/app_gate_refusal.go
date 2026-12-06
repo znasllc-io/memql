@@ -86,5 +86,5 @@ func appToolFreeRefusal(d workerservice.AppDescriptor, known bool, appId string)
 	if known && d.InferenceOnly {
 		return ""
 	}
-	return "its Cockpit cannot run " + appId + " without tools, and this goal has not been given your computer"
+	return "its Cockpit does not say it can run " + appId + " without tools, and this call is admitted only as a turn that uses none"
 }

@@ -344,6 +344,7 @@ func (e *MemQLEngine) SelectAppForCall(ctx context.Context, req AppCallRequest, 
 			score    float64
 			last     bool
 			revision string
+			declares bool
 		}
 		var candidates []candidate
 		for _, door := range doors {
@@ -381,7 +382,7 @@ func (e *MemQLEngine) SelectAppForCall(ctx context.Context, req AppCallRequest, 
 				if p.Mode == "auto" {
 					score = appScore(p, signals[door.AppId], maxTokens, fastest)
 				}
-				candidates = append(candidates, candidate{AppSelection{door.AppId, machine.RegistrationId}, score, mapString(state, "lastApp") == door.AppId, p.Revision})
+				candidates = append(candidates, candidate{AppSelection{door.AppId, machine.RegistrationId}, score, mapString(state, "lastApp") == door.AppId, p.Revision, machine.InferenceOnly})
 			}
 		}
 		if len(candidates) == 0 {
@@ -398,6 +399,29 @@ func (e *MemQLEngine) SelectAppForCall(ctx context.Context, req AppCallRequest, 
 			}
 			if len(there) > 0 {
 				candidates = there
+			}
+		}
+		// A CALL ACTING IN A DEPLOYABLE is served only as a turn run without
+		// tools, on a machine whose Cockpit says it runs the app that way
+		// (AppDoorForDeployableWork). The agent's gate refuses any other
+		// machine by name, and nothing after this choice tries a second
+		// machine for that refusal: the route's next source is tried. So the
+		// machines whose registration says so come first here. Evidence: the
+		// persisted descriptor, as the caller read it into the doors
+		// (AppMachine.InferenceOnly). When none says so the choice stands and
+		// the gate answers with its own sentence; selection adds no refusal
+		// of its own. A call in MemQL OS is not ordered by it. Decision map:
+		// "What a call acting in a deployable does not do". Regression:
+		// TestAppSelectionDBGivesADeployablesToolFreeTurnAMachineThatDeclaresIt.
+		if _, declared := AppDoorForDeployableWork(ctx, req.ToolFree()); declared {
+			var able []candidate
+			for _, c := range candidates {
+				if c.declares {
+					able = append(able, c)
+				}
+			}
+			if len(able) > 0 {
+				candidates = able
 			}
 		}
 		sort.SliceStable(candidates, func(i, j int) bool {

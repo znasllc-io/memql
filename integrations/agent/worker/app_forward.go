@@ -154,6 +154,29 @@ func (r *ForwardRouter) ForwardAppCall(
 			RefusedBeforeStart: true,
 		}, nil
 	}
+	// WHERE THE CALL ACTS MUST BE WHAT THE HOLDER WILL READ. This node asked
+	// the deployable rule of the actor on the context
+	// (memqlengine.AppDoorForDeployableWork). The holder builds its actor from
+	// the assertion sent below, asks the rule again and files the session's
+	// recording where that actor stands. No known caller separates the two.
+	// One that did would have a turn admitted under one destination's rule
+	// run and recorded under another's, so it is refused here, before
+	// anything leaves this node, and the walk moves on. Regression:
+	// TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination.
+	standing := ""
+	if actor, ok := auth.AccessFromContext(ctx); ok && actor != nil {
+		standing = actor.WorkScope
+	}
+	if standing != authority.WorkScope {
+		r.logger.Warn("app call forward: the actor and the bound authority name different Work destinations; refusing to forward",
+			"registration_id", registrationId, "target_node_id", nodeId,
+			"actor_work_scope", standing, "authority_work_scope", authority.WorkScope)
+		return AppForwardOutcome{
+			ErrorCode:          "work_destination_mismatch",
+			ErrorMessage:       "the call acts in one Work destination and its forwarded authority names another",
+			RefusedBeforeStart: true,
+		}, nil
+	}
 	timeout = appCallTimeout(ctx, timeout)
 
 	requestId := id.NewShortId()
@@ -659,9 +682,11 @@ func projectAppDoors(machines []Candidate, now time.Time, place func(Candidate) 
 			// structured answers away from every machine that has not
 			// upgraded.
 			structured, followUps := true, true
-			harness := ""
+			// Not so for running without tools: a machine that says nothing has
+			// not said it can (AppMachine.InferenceOnly).
+			harness, inferenceOnly := "", false
 			if d, ok := descriptorFor(m.AppDescriptors, app.Id); ok {
-				structured, followUps, harness = d.StructuredResult, d.FollowUps, d.Harness
+				structured, followUps, harness, inferenceOnly = d.StructuredResult, d.FollowUps, d.Harness, d.InferenceOnly
 			} else if app.Id == workerservice.AppIdKimiCode {
 				// Kimi support postdates descriptors: there is no legacy Kimi
 				// client for which tools or structured output can be assumed.
@@ -675,6 +700,7 @@ func projectAppDoors(machines []Candidate, now time.Time, place func(Candidate) 
 				Harness:          harness,
 				StructuredResult: structured,
 				FollowUps:        followUps,
+				InferenceOnly:    inferenceOnly,
 				Subscription:     app.Subscription,
 				LocalStream:      local,
 				Forwardable:      forwardable,

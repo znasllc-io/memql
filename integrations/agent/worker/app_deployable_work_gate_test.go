@@ -18,8 +18,10 @@ package worker
 //     file with a tool;
 //   - a TOOL-FREE turn is admitted, on the condition the gate reports and every
 //     caller applies: the machine must declare that it runs the app without
-//     tools. A machine that does not is passed over by name, and that is not a
-//     gate refusal, so a forwarded call tries the owner's next machine;
+//     tools. A machine that does not is refused by name, and that is not a
+//     gate refusal: the walk goes on, which for a call selection gave a
+//     machine means the route's next source. Selection is what gives such a
+//     turn a machine that declares it (WHICH MACHINE, at the end);
 //   - everything else the gate asks still applies to that turn.
 
 import (
@@ -226,8 +228,7 @@ func TestInADeployableAToolFreeTurnIsAnsweredOnAMachineThatDeclaresIt(t *testing
 // A MACHINE THAT MAY RUN ITS TOOLS IS PASSED OVER, by name: a Cockpit that
 // says it cannot run the app without tools, and one that predates the
 // declaration and says nothing. That is the machine's answer and not the
-// gate's, so it carries no gate code and a forwarded call may try the owner's
-// next machine.
+// gate's, so it carries no gate code and the walk goes on past it.
 func TestInADeployableAToolFreeTurnPassesOverAMachineThatMayRunTools(t *testing.T) {
 	for _, destination := range deployableDestinations {
 		for _, declaresNo := range []bool{false, true} {
@@ -672,5 +673,151 @@ func TestAForwardedMemQLOSCallStillOpensTheSession(t *testing.T) {
 	}
 	if sessions, _ := h.harness.sessions(); len(sessions) != 1 {
 		t.Fatalf("%d session(s) opened on the laptop, want 1", len(sessions))
+	}
+}
+
+// -----------------------------------------------------------------------------
+// WHICH MACHINE. The gate refuses a machine that does not declare tool-free
+// turns by name, and for a call selection already gave a machine, nothing
+// after that tries the person's other machines: the route's next source is
+// tried. So the machine is chosen at selection, from what each machine's row
+// says about running the app without tools.
+// -----------------------------------------------------------------------------
+
+// What selection is told about each machine is read off the machine's row.
+// Whether its Cockpit runs the app without tools is on that row, and a row
+// with no descriptor says nothing, which is not a yes.
+func TestTheDoorsSayWhichMachinesRunTheAppWithoutTools(t *testing.T) {
+	signedIn := func(c *Candidate) {
+		c.OwnerUserId = hopOwner
+		c.Apps = []workerservice.AppInfo{{Id: workerservice.AppIdClaudeCode, Version: "2.1.283", Allowed: true, SignedIn: true}}
+	}
+	machines := []Candidate{
+		machine("declares", signedIn, func(c *Candidate) { c.AppDescriptors = toolFreeLaptop(true) }),
+		machine("runs-tools", signedIn, func(c *Candidate) { c.AppDescriptors = toolFreeLaptop(false) }),
+		machine("says-nothing", signedIn),
+	}
+	want := map[string]bool{"declares": true, "runs-tools": false, "says-nothing": false}
+	offered := 0
+	for _, door := range projectAppDoors(machines, fleetNow(), func(Candidate) (bool, bool) { return true, false }) {
+		if door.AppId != workerservice.AppIdClaudeCode {
+			continue
+		}
+		for _, m := range door.Machines {
+			offered++
+			if declares, known := want[m.RegistrationId]; !known || m.InferenceOnly != declares {
+				t.Errorf("machine %q is offered to selection as running the app without tools = %v, want %v", m.RegistrationId, m.InferenceOnly, declares)
+			}
+		}
+	}
+	if offered != len(want) {
+		t.Fatalf("%d of %d machines were offered to selection, so the rest were not checked", offered, len(want))
+	}
+}
+
+// A store that is not the engine's orders machines itself (an embedded store,
+// and every fixture in this package). It makes the engine's choice
+// (MemQLEngine.SelectAppForCall): a deployable's tool-free turn goes to a
+// machine that declares it when the person has one. The same turn in MemQL OS,
+// and a deployable's turn when no machine declares it, keep the order the
+// machines come in.
+func TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDeclaresIt(t *testing.T) {
+	doors := func(secondDeclares bool) []memqlengine.AppDoor {
+		return []memqlengine.AppDoor{{AppId: workerservice.AppIdClaudeCode, Machines: []memqlengine.AppMachine{
+			{RegistrationId: "first", Online: true, LocalStream: true, StructuredResult: true},
+			{RegistrationId: "second", Online: true, LocalStream: true, StructuredResult: true, InferenceOnly: secondDeclares},
+		}}}
+	}
+	pick := func(destination string, secondDeclares bool) string {
+		t.Helper()
+		selected, err := selectAppWithStore(standingIn(hopOwner, destination), struct{}{}, hopTurn("classify"), true, nil, doors(secondDeclares), nil)
+		if err != nil {
+			t.Fatalf("selection in %q failed: %v", destination, err)
+		}
+		return selected.RegistrationId
+	}
+	for _, destination := range deployableDestinations {
+		if got := pick(destination, true); got != "second" {
+			t.Errorf("in %s the turn was given %q, want the machine that declares it runs the app without tools", destination, got)
+		}
+		if got := pick(destination, false); got != "first" {
+			t.Errorf("in %s with no machine declaring, the turn was given %q, want the first machine: the gate in front of it is what says why it cannot run", destination, got)
+		}
+	}
+	if got := pick("", true); got != "first" {
+		t.Errorf("in MemQL OS the turn was given %q, want the first machine: a call that may use the app's tools is not ordered by what a machine says about running without them", got)
+	}
+}
+
+// TWO MACHINES, through the hop. The person's desktop comes first and does not
+// say it runs the app without tools; the laptop does. The deployable's call is
+// answered by the app on the laptop. Chosen in the order the machines come,
+// the desktop is refused by name and the route's next source answers in the
+// laptop's place.
+func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t *testing.T) {
+	h := newAppHop(t)
+	desktop := laptopRow()
+	desktop.RegistrationId, desktop.Name = "desktop", "desktop"
+	desktop.AppDescriptors = toolFreeLaptop(false)
+	laptop := laptopRow()
+	laptop.AppDescriptors = toolFreeLaptop(true)
+	h.senderStore.machines = []Candidate{desktop, laptop}
+	h.laptopDeclares(true)
+	rtr, _, backup := h.plannerRouter(t)
+	ctx, cancel := callerCtx(t, "site:canvas:production")
+	defer cancel()
+
+	text, _, err := triage(t, ctx, rtr, "classify: rename a file")
+	if err != nil {
+		t.Fatalf("the deployable's call failed: %v", err)
+	}
+	if text != `{"complexity":"trivial"}` || backup.count() != 0 {
+		t.Fatalf("answer = %q after %d call(s) to the route's next source, want the app on the laptop, which declares tool-free turns", text, backup.count())
+	}
+	if sessions, _ := h.harness.sessions(); len(sessions) != 1 || !sessions[0].InferenceOnly {
+		t.Fatalf("the holder must open exactly one session, inference-only: %+v", sessions)
+	}
+}
+
+// THE SENDER AND THE HOLDER MUST AGREE ON WHERE THE CALL ACTS. The node that
+// forwards a call applies the rule to the actor on its context; the replica
+// holding the machine builds its actor from the authority that crosses. A
+// context whose actor stands in one destination and whose bound authority
+// names another is refused before anything is sent: forwarded, the holder
+// would admit the turn under the other destination's rule and file the
+// session's recording there.
+func TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination(t *testing.T) {
+	const deployable = "site:canvas:production"
+	for _, c := range []struct{ name, bound, standing string }{
+		{"the actor in a deployable, the authority in MemQL OS", "", deployable},
+		{"the actor in MemQL OS, the authority in a deployable", deployable, ""},
+		{"the actor in the sandbox, the authority in what the deployable serves", deployable, "site:canvas:sandbox"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newAppHop(t)
+			h.laptopRowDeclares(true)
+			h.laptopDeclares(true)
+			rtr, _, backup := h.plannerRouter(t)
+			bound, cancel := callerCtx(t, c.bound)
+			defer cancel()
+			actor, _ := auth.AccessFromContext(bound)
+			moved := *actor
+			moved.WorkScope = c.standing
+			ctx := auth.ContextWithAccessAsGiven(bound, &moved)
+
+			text, _, err := triage(t, ctx, rtr, "classify: rename a file")
+			if err != nil {
+				t.Fatalf("the call failed instead of moving to the route's next source: %v", err)
+			}
+			if text != `{"complexity":"from-the-backup"}` || backup.count() != 1 {
+				t.Fatalf("answer = %q after %d call(s) to the route's next source, want that source to answer once", text, backup.count())
+			}
+			if _, envelopes, _ := h.link.sent(); len(envelopes) != 0 {
+				t.Fatalf("%d envelope(s) crossed the hop for a call whose authority names another destination than its actor", len(envelopes))
+			}
+			if sessions, _ := h.harness.sessions(); len(sessions) != 0 {
+				t.Fatalf("a session opened on the holder: %+v", sessions)
+			}
+		})
 	}
 }

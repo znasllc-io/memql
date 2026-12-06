@@ -407,19 +407,54 @@ reaches, so nothing of MemQL OS enters the answer.
   which is where a forwarded call stops, and for a turn it admits it reports
   the condition on the machine. The replica holding the machine applies that
   condition to its live registration. A machine that does not declare
-  tool-free turns, or says nothing, is passed over by name and not under a
-  gate code, so the sender tries the person's next machine.
+  tool-free turns, or says nothing, is refused by name and not under a gate
+  code. Selection has given the call one machine by then, so what is tried
+  next is the route's next source, not another of the person's machines.
+- *Which machine.* Nothing after selection moves that refusal to a second
+  machine, so selection is where the machine is chosen
+  (`MemQLEngine.SelectAppForCall`, and the same choice in the order an
+  embedded store keeps, `selectAppWithStore`). For a call the rule admits as
+  a tool-free turn, the machines whose registration says they run the app
+  without tools come first. The evidence is the persisted descriptor, read
+  into the doors (`AppMachine.InferenceOnly`, false for a machine that
+  reported no descriptor). It is a preference: when no machine says so the
+  choice stands and the gate answers with its own sentence. A call in MemQL
+  OS is not ordered by it. Tests:
+  `TestAppSelectionDBGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`,
+  `TestTheDoorsSayWhichMachinesRunTheAppWithoutTools`,
+  `TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`,
+  `TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop`.
+  Limits: a row that says so for a machine whose Cockpit no longer does is
+  still chosen, refused by the holder and not replaced by another machine;
+  and the older conditions that also need such a machine (an Auto goal's
+  waiver for a tool-free turn, Kimi Code, and the inference-only layout
+  schema) are decided after selection and get no such preference.
+- *The sender and the holder read one destination.* The forwarding node
+  applies the rule to the actor on its context, and the holder to the actor
+  it builds from the forwarded authority. `ForwardAppCall` refuses before
+  start when the two name different destinations
+  (`work_destination_mismatch`), so a turn is not admitted under one
+  destination's rule and then run and recorded under another's. No caller
+  is known to separate them; the comparison is there so that one that does
+  fails closed
+  (`TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination`).
+  It is made for the app call. The other forwards were not changed.
 - *What still applies to an admitted turn.* Nobody to act for stays the first
   answer. A pin somebody else made, a goal that must stay in the Workbench and
   the kill switch each refuse it under their own code.
 - *What is kept where.* The session's recording (a goal, a run, the answer as
   a step) is written under the context the call arrived on and is the
-  deployable's (`TestAnAppSessionsRecordingIsKeptWhereItsCallActs`). The
+  deployable's (`TestAnAppSessionsRecordingIsKeptWhereItsCallActs`; the
+  session runner opens the recording, records its actions and closes it
+  under that context, `TestASessionsRecordingIsWrittenUnderTheCallersActor`). The
   session's own row (`v1:worker:appSession`, which keeps the prompt and the
   structured answer), its transcript (a Library file, when one is stored) and
   the router's decision record are kinds with no destination: see the
-  by-products decision under known limitations. The credential is still minted and sent to the
-  machine with every session; a turn run without tools does not use it.
+  by-products decision under known limitations. The credential is still
+  minted and sent to the machine with every session. On a turn run without
+  tools Cockpit asks the tools endpoint for nothing, so the app is given no
+  MemQL tool that carries it. Cockpit uses it itself to store the session's
+  transcript in the person's Library (`cockpit/internal/worker/appsession`).
 - *Consequence, on purpose.* A deployable's steps, and its turns with pictures
   or files, go to the route's next source, which may be a paid vendor account,
   and a route that names only apps fails them with the reason.
@@ -585,8 +620,8 @@ matters:
   shared. A deployable's tool-free model call answered by an app is one
   source of them: the app session row keeps that call's prompt and structured
   answer, and the session's transcript, when one is stored, is a Library
-  file. The person reads both from MemQL OS, and so does a cluster owner, as
-  for any session.
+  file. The person reads both from every destination, MemQL OS included,
+  and so does a cluster owner, as for any session.
 - **Vector search ranks before the destination is applied**
   (`integrations/harnessrecall`, the similarity operator, the training
   corpus). No content crosses, but another destination's rows can fill the

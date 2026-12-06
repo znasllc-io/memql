@@ -123,8 +123,10 @@ const AppDeployableWorkReason = "deployable work: an app session acts in MemQL O
 //   - OPEN, ON A MACHINE THAT DECLARES IT, to a TOOL-FREE turn
 //     (AppCallRequest.ToolFree): one model call with no tools, no images and
 //     no files. The app is given a prompt and returns an answer, which is what
-//     a local model does. The credential is never used, so nothing of MemQL OS
-//     reaches the deployable's call, and the session's recording is written
+//     a local model does. Cockpit discovers no MemQL tools for such a turn, so
+//     the app is given nothing that carries the credential and nothing of
+//     MemQL OS reaches the deployable's call (Cockpit's own use of the
+//     credential is under KNOWN LIMIT), and the session's recording is written
 //     under the caller's own actor, which stands in the deployable on the
 //     agent that holds the machine too (the forwarded authority carries it).
 //     The condition is the second answer: a Cockpit that predates the
@@ -148,9 +150,12 @@ const AppDeployableWorkReason = "deployable work: an app session acts in MemQL O
 // KNOWN LIMIT. The recording is the deployable's, and three things about an
 // answered turn are not: the session's own row (which keeps the prompt and the
 // structured answer), its transcript in the Library and the router's decision
-// record are kinds with no destination, so the person reads them from MemQL
-// OS. The credential is still minted and sent with every session; a turn run
-// without tools does not use it. Decision map: "What a call acting in a
+// record are kinds with no destination, so the person reads them from every
+// destination, MemQL OS included. The credential is still minted and sent
+// with every session. On a turn run without tools Cockpit asks the tools
+// endpoint for nothing, and it uses the credential itself to store the
+// session's transcript in the person's Library
+// (cockpit/internal/worker/appsession). Decision map: "What a call acting in a
 // deployable does not do" (docs/internal/ops/harness-decisions.md).
 func AppDoorForDeployableWork(ctx context.Context, toolFree bool) (shut, onDeclaredMachine bool) {
 	if currentWorkScope(ctx) == "" {
@@ -222,6 +227,13 @@ type AppMachine struct {
 	// has not upgraded.
 	StructuredResult bool
 	FollowUps        bool
+	// InferenceOnly is what the machine's descriptor says about running the
+	// app with no tools at all. FALSE when no descriptor was reported, unlike
+	// the two above: a turn admitted only because it runs without tools (a
+	// call acting in a deployable, AppDoorForDeployableWork) needs a machine
+	// that says so, and silence is not a declaration. Selection reads it
+	// (SelectAppForCall); the agent's gate asks the live descriptor again.
+	InferenceOnly bool
 	// Subscription is what the app REPORTED about itself: unknown, none or
 	// present. Never inferred.
 	Subscription string
