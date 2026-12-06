@@ -1,4 +1,4 @@
-//go:build !agent && !identity && !workbench && !mcp && !edge
+//go:build !agent && !identity && !workbench && !utcp && !edge
 
 package app
 

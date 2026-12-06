@@ -25,7 +25,7 @@ as the canonical tenant scope. **Session: S2. Starts at G1. Produces G2.**
   events to node types), `RegisterReadinessCheck`, gRPC service registration.
 - `partition` primitive: `v1:platform:partitionSecret`/`partitionVariable`,
   reserved `_system` global scope, partition→global fallback.
-- The `mcp` node already builds engine-only (no the product DSL) — proof packs
+- The `utcp` node already builds engine-only (no the product DSL) — proof packs
   are optional.
 
 ---

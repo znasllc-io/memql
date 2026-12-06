@@ -824,7 +824,7 @@ export function toolWord(tool: string): string {
       return "Read";
     case "fetch":
       return "Fetch";
-    case "mcp":
+    case "utcp":
       return "Call";
     case "app_answer":
       return "Answer";
@@ -844,7 +844,7 @@ export function toolMeaning(tool: string): string {
       return "Reads a file";
     case "fetch":
       return "Fetches a URL";
-    case "mcp":
+    case "utcp":
       return "Calls a MemQL tool";
     case "app_answer":
       return "Answers the goal";

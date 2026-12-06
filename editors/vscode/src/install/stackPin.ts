@@ -179,7 +179,7 @@
 // the pin went stale for every `--commit` install the moment main's manifests
 // moved past it, and no `--tag` install could have shown it.
 //
-// v0.24.0's seven node images (bff, identity, agent, planner, workbench, mcp,
+// v0.24.0's seven node images (bff, identity, agent, planner, workbench, utcp,
 // edge) are published to GHCR under 0.24.0. The database operand does not move:
 // `memql-db` is versioned on the PostgreSQL axis and up.sh pins it separately
 // (16.15-timescaledb-2.29.1, memql#4063). No upgrade barrier lies between

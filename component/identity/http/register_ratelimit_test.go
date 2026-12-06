@@ -43,7 +43,7 @@ func postRegisterFrom(t *testing.T, s *Server, remoteAddr, jsonBody string) *htt
 	return rec
 }
 
-const registerValidBody = `{"client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}`
+const registerValidBody = `{"client_name":"Claude","redirect_uris":["https://claude.ai/api/utcp/auth_callback"]}`
 
 // TestRegisterRateLimitRefusesAfterTheBudget is the measurement.
 //

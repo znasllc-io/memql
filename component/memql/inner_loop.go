@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/znasllc-io/memql/component/work"
 )
 
 // inner_loop.go holds the hardening primitives for the bounded single-turn
@@ -121,6 +123,10 @@ func (e *StructuredToolError) JSON() string {
 func ClassifyToolError(err error) *StructuredToolError {
 	if err == nil {
 		return nil
+	}
+	var wait *work.HumanWait
+	if errors.As(err, &wait) {
+		return newStructuredToolError(ToolErrorPermission, wait.Error(), nil)
 	}
 	// A reported tool outcome already carries its replay policy. In particular,
 	// an uncertain worker failure must not become retryable through text matching.

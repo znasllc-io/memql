@@ -25,18 +25,7 @@ func (e *MemQLEngine) askContinuationVersion(ctx context.Context, run map[string
 		return "", nil
 	}
 	goalID := stringArg(run, "goalId")
-	read := func(name string, args map[string]any) ([]map[string]any, error) {
-		call, err := parser.RenderCall(name, args)
-		if err != nil {
-			return nil, err
-		}
-		result, err := e.Execute(ContextWithFreshRead(ctx), "query "+call)
-		if err != nil {
-			return nil, err
-		}
-		return MaterializeRows(result.OutputPayload()), nil
-	}
-	goals, err := read("workGoalForOwner", map[string]any{"goalId": goalID})
+	goals, err := e.askQueryRows(ctx, "workGoalForOwner", map[string]any{"goalId": goalID})
 	if err != nil {
 		return "", err
 	}
@@ -51,7 +40,7 @@ func (e *MemQLEngine) askContinuationVersion(ctx context.Context, run map[string
 	if err != nil {
 		return "", nil
 	}
-	conflicts, err := read("workContinuationConflictsForOwnerGoal", map[string]any{"goalId": goalID, "runVersion": version})
+	conflicts, err := e.askQueryRows(ctx, "workContinuationConflictsForOwnerGoal", map[string]any{"goalId": goalID, "runVersion": version})
 	if err != nil {
 		return "", err
 	}

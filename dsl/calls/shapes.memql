@@ -104,6 +104,7 @@ shape room callsRoomFull {
   joinWindowCount
   shareSeatId
   shareStartedAt
+  privateRoomId
   accountId
   title
 }
@@ -117,6 +118,9 @@ shape seat callsSeatFull {
   departureKeepRunning
   departureWrapUpAt
   historyPending
+  privateCodeGeneration
+  stillsOnly
+  toolCallAt
   row.id
   row.createdAt
   siteId
@@ -223,6 +227,8 @@ shape policy callsPolicyFull {
   reportsEnabled
   reportMetadataDays
   processingEnabled
+  privateRooms
+  cameraWatch
   callConfiguration
   usagePreview
   simulatedFunding
@@ -250,6 +256,8 @@ shape policy callsPolicyFull {
 shape invitationReceipt callsInvitationFull {
   row.id
   row.createdAt
+  ownerUserId
+  accountId
   siteId
   roomId
   status
@@ -648,4 +656,43 @@ shape bookingPage callsBookingPageFull {
  siteId
  keyId
  settingsData
+}
+
+
+/// Native-only projection of a saved private room, or of a Callkey's list of them.
+@row
+shape privateRoom callsPrivateRoomFull {
+ row.id
+ row.createdAt
+ kind
+ status
+ siteId
+ ownerUserId
+ keyId
+ stateData
+ codeDigest
+ accountId
+}
+
+/// The camera-viewing lifecycle row as the native calls service reads it.
+@row
+shape cameraViewing callsCameraViewingFull {
+ row.id
+ row.createdAt
+ siteId
+ ownerUserId
+ keyId
+ stateData
+ accountId
+}
+
+@row
+shape cameraReportAddress callsCameraReportAddressFull {
+ row.id
+ row.createdAt
+ siteId
+ ownerUserId
+ keyId
+ stateData
+ accountId
 }

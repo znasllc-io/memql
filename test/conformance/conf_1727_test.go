@@ -4,7 +4,7 @@ package conformance
 //
 // #1706 made the triggering event a first-class, in-scope value the LogicRunner
 // threads into every nested step's argument resolution -- but only on the LIVE
-// execution path. The run_automation DRY-RUN path (the Gate-2 sandbox the MCP
+// execution path. The run_automation DRY-RUN path (the Gate-2 sandbox the UTCP
 // connector preview routes through) re-dispatched a forwarded `logic X { event:
 // event }` step through a DIFFERENT, mutation-oriented arg resolver that (a)
 // treated the bare `event` runtime-reference token as a literal string and (b)
@@ -17,7 +17,7 @@ package conformance
 //
 // This dimension drives EACH of the five logics through the genuine
 // run_automation paths -- the LIVE path (Loader.LoadByName + Executor
-// .ExecuteWithClientEvent, byte-for-byte what the MCP runner does) AND the DRY-RUN
+// .ExecuteWithClientEvent, byte-for-byte what the UTCP runner does) AND the DRY-RUN
 // path (RunBundleDryRun by the resolved name, the sandbox preview of the
 // loader's own copy) -- with a representative event, and asserts the binding
 // resolves: no step fails because an event.* reference came back null. It FAILS
@@ -121,7 +121,7 @@ func runEventDryRunBinding(t *testing.T, e *Env) {
 			t.Fatalf("#1727: LoadByName(%q) -- the logic must resolve to a runnable entry point: %v", c.logic, err)
 		}
 
-		// LIVE path -- exactly what the MCP run_automation runner does (#1706 fixed
+		// LIVE path -- exactly what the UTCP run_automation runner does (#1706 fixed
 		// this; lock it from the run_automation surface).
 		//
 		// ExecuteWithClientEvent, not ExecuteWithEvent (memql#2888). The runner
@@ -130,8 +130,8 @@ func runEventDryRunBinding(t *testing.T, e *Env) {
 		// where production runs at CLIENT, and quietly stopped covering the
 		// surface its own comment claims. It would not have gone red: none of
 		// the five logics reaches a @serverOnly construct.
-		ev := &events.Event{Topic: "mcp.run." + auto.Name, Kind: events.KindNodeCreated, Payload: c.event, Timestamp: time.Now().UTC()}
-		execn, liveErr := exec.ExecuteWithClientEvent(e.Ctx, auto, "mcp", ev)
+		ev := &events.Event{Topic: "utcp.run." + auto.Name, Kind: events.KindNodeCreated, Payload: c.event, Timestamp: time.Now().UTC()}
+		execn, liveErr := exec.ExecuteWithClientEvent(e.Ctx, auto, "utcp", ev)
 		liveMsg := ""
 		if liveErr != nil {
 			liveMsg = liveErr.Error()
@@ -144,7 +144,7 @@ func runEventDryRunBinding(t *testing.T, e *Env) {
 		// SAME canonical name and with no text, as the runner asks.
 		report, drErr := memql.RunBundleDryRun(e.Ctx, e.Eng, memql.DryRunRequest{
 			AutomationName: auto.Name,
-			TriggerEvent:   &memql.DryRunTriggerEvent{Topic: "mcp.run." + auto.Name, Kind: "manual", Payload: c.event},
+			TriggerEvent:   &memql.DryRunTriggerEvent{Topic: "utcp.run." + auto.Name, Kind: "manual", Payload: c.event},
 		})
 		if drErr != nil {
 			t.Fatalf("#1727: RunBundleDryRun(%q) returned a hard error: %v", c.logic, drErr)

@@ -48,7 +48,7 @@ func TestBuiltinLevelsCodexSetsEffortNotModel(t *testing.T) {
 		"strong":    {Effort: "medium"},
 		"reasoning": {Effort: "high"},
 	}
-	for _, word := range []string{HarnessCodexAppServer, HarnessCodexMCP} {
+	for _, word := range []string{HarnessCodexAppServer} {
 		got := BuiltinLevels(word)
 		if len(got) != len(want) {
 			t.Fatalf("%s table = %v, want %v", word, got, want)
@@ -69,7 +69,7 @@ func TestEveryAppLevelHasABuiltinEntryAndEmbeddingsHasNone(t *testing.T) {
 	if strings.Join(levels, ",") != "fast,strong,reasoning" {
 		t.Fatalf("AppLevels = %v, want fast, strong, reasoning in the order a person reads them", levels)
 	}
-	for _, word := range []string{HarnessClaudeHeadless, HarnessCodexAppServer, HarnessCodexMCP} {
+	for _, word := range []string{HarnessClaudeHeadless, HarnessCodexAppServer} {
 		table := BuiltinLevels(word)
 		for _, level := range levels {
 			if _, ok := table[level]; !ok {
@@ -141,8 +141,8 @@ func TestCheckKnobs(t *testing.T) {
 		{"a model that is a flag", HarnessClaudeHeadless, Knobs{Model: "-p"}, false},
 		{"a model with a space", HarnessClaudeHeadless, Knobs{Model: "claude opus"}, false},
 		{"codex model and an advertised effort", HarnessCodexAppServer, Knobs{Model: "gpt-5.5", Effort: "ultra"}, true},
-		{"codex effort that is not a word", HarnessCodexMCP, Knobs{Effort: "High!"}, false},
-		{"nothing at all", HarnessCodexMCP, Knobs{}, true},
+		{"codex effort that is not a word", HarnessCodexAppServer, Knobs{Effort: "High!"}, false},
+		{"nothing at all", HarnessCodexAppServer, Knobs{}, true},
 		{"a harness nobody has", "telepathy", Knobs{Effort: "low"}, false},
 	}
 	for _, c := range cases {
@@ -186,8 +186,8 @@ func TestDescribeKnobs(t *testing.T) {
 		{HarnessClaudeHeadless, Knobs{Model: "opus", Effort: "xhigh"}, "--model opus --effort xhigh"},
 		{HarnessClaudeHeadless, Knobs{Model: "haiku"}, "--model haiku"},
 		{HarnessCodexAppServer, Knobs{Effort: "low"}, "model_reasoning_effort=low, on the account's default model"},
-		{HarnessCodexMCP, Knobs{Model: "gpt-5.5", Effort: "high"}, "model gpt-5.5, model_reasoning_effort=high"},
-		{HarnessCodexMCP, Knobs{Model: "gpt-5.5"}, "model gpt-5.5, at the model's default effort"},
+		{HarnessCodexAppServer, Knobs{Model: "gpt-5.5", Effort: "high"}, "model gpt-5.5, model_reasoning_effort=high"},
+		{HarnessCodexAppServer, Knobs{Model: "gpt-5.5"}, "model gpt-5.5, at the model's default effort"},
 		{HarnessClaudeHeadless, Knobs{}, "the app's own defaults"},
 	}
 	for _, c := range cases {
@@ -215,7 +215,7 @@ func TestSpecKnobs(t *testing.T) {
 }
 
 func TestExplicitSessionKnobsOverrideDefaultsWithoutChangingOtherSessions(t *testing.T) {
-	for _, word := range []string{HarnessCodexAppServer, HarnessCodexMCP, HarnessClaudeHeadless} {
+	for _, word := range []string{HarnessCodexAppServer, HarnessClaudeHeadless} {
 		t.Run(word, func(t *testing.T) {
 			table := BuiltinLevels(word)
 			before, _ := ResolveLevel("strong", table)
@@ -238,11 +238,6 @@ func TestExplicitSessionKnobsOverrideDefaultsWithoutChangingOtherSessions(t *tes
 			}
 			s.Effort = "medium"
 			s.ResumeRef = "existing"
-			if word == HarnessCodexMCP {
-				if _, err = s.knobs(word); err == nil {
-					t.Fatal("unconfigurable resume silently lost override")
-				}
-			}
 		})
 	}
 }

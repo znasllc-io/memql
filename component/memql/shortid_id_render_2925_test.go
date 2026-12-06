@@ -115,7 +115,7 @@ func TestNodeTypePatternClosesTheSeparatorAliasing(t *testing.T) {
 	// Every node type the tree actually uses must survive the constraint. A
 	// pattern that closes the hazard by rejecting real input is not a fix.
 	for _, real := range []string{
-		"bff", "identity", "cognition", "agent", "planner", "voice", "workbench", "mcp",
+		"bff", "identity", "cognition", "agent", "planner", "voice", "workbench", "utcp",
 	} {
 		if !admitted(real) {
 			t.Errorf("node type %q is rejected by the nodeType @pattern -- the constraint must "+

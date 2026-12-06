@@ -191,11 +191,10 @@ func codexSpec(t *testing.T, binary string) Spec {
 	t.Helper()
 	home := t.TempDir()
 	return Spec{
-		Binary:        binary,
-		Workspace:     t.TempDir(),
-		Env:           []string{"CODEX_HOME=" + home},
-		MCPConfigPath: filepath.Join(home, "config.toml"),
-		Launch:        testLaunch,
+		Binary:    binary,
+		Workspace: t.TempDir(),
+		Env:       []string{"CODEX_HOME=" + home},
+		Launch:    testLaunch,
 	}
 }
 

@@ -8,6 +8,21 @@ import (
 )
 
 func agentRequestScope(r callrules.AgentRequest) string {
+	if r.Action == "view" || r.Action == "frame" {
+		if r.Viewing == nil && r.Frame == nil || r.Action == "view" && r.Frame != nil || r.Action == "frame" && r.Viewing != nil || r.Notify != nil {
+			return ""
+		}
+		return "frames"
+	}
+	if r.Action == "notify" {
+		if r.Notify == nil || r.Viewing != nil || r.Frame != nil {
+			return ""
+		}
+		return "notify"
+	}
+	if r.Viewing != nil || r.Frame != nil || r.Notify != nil {
+		return ""
+	}
 	// A history entry id and a page cursor belong to the transcript action alone, which
 	// requires the id (decision 3 of the transcripts design): any other action carrying
 	// either is malformed, whatever else it names.
@@ -65,6 +80,15 @@ func agentRequestScope(r callrules.AgentRequest) string {
 	if r.Workflow != nil || r.Resource != nil {
 		return ""
 	}
+	if r.Action == "quote" && r.PrivateRoomID != "" {
+		return "host"
+	}
+	if r.Action == "join" && r.PrivateRoomID != "" {
+		if r.CallID != "" || r.ResourceID != "" {
+			return ""
+		}
+		return "join"
+	}
 	return agentScope(r.Action)
 }
 func delegationAllowsSkill(d *delegationRow, skill string, version int) bool {
@@ -94,7 +118,12 @@ func (s *Service) agentResource(ctx context.Context, site callrules.SiteRef, tok
 		if r.RoomID == "" {
 			return none, accountRefusal("delegation_room_scope")
 		}
-		if len(d.State.Request.RoomIDs) > 0 {
+		if len(d.State.Request.PrivateRoomIDs) > 0 {
+			room, err := s.store.roomByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, r.RoomID)
+			if err != nil || room == nil || room.KeyID != d.KeyID || room.SiteID != site.SiteID || !slices.Contains(d.State.Request.PrivateRoomIDs, room.PrivateRoomID) {
+				return none, accountRefusal("delegation_room_scope")
+			}
+		} else if len(d.State.Request.RoomIDs) > 0 {
 			if !slices.Contains(d.State.Request.RoomIDs, r.RoomID) {
 				return none, accountRefusal("delegation_room_scope")
 			}

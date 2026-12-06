@@ -458,7 +458,7 @@ func loadUnifiedToolsFromTree(tree fs.FS, logger *slog.Logger, registry *ToolReg
 				return nil, fmt.Errorf("%s: %w", origin, err)
 			}
 			// A @disabled tool is skipped entirely (not registered), the
-			// same contract providers established (#2606): no MCP surface,
+			// same contract providers established (#2606): no UTCP surface,
 			// no calltool resolution, re-enable by dropping the annotation.
 			// The name is RESERVED so registerFunctionTools cannot
 			// regenerate an ungoverned variant from the backing function.

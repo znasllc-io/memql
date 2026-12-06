@@ -14,7 +14,7 @@ import (
 // MEMQL_DOMAIN is the ONE input from which every domain-shaped env var is
 // derived. A deployment states its domain once; identity's base URL, the issuer
 // every node verifies against, the discovery endpoint, the CORS origins, the
-// OAuth redirect URIs, and the MCP protocol head's public URL all follow from
+// OAuth redirect URIs, and the UTCP protocol head's public URL all follow from
 // it.
 //
 // WHY DERIVE RATHER THAN CONFIGURE EACH. Those six values are one fact spelled
@@ -116,12 +116,12 @@ func DomainDerivations(domain string) map[string]string {
 		"MEMQL_CAMPAIGNS_UNSUBSCRIBE_BASE_URL":    api,
 		"MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS":     api + "," + app + "," + osOrigin,
 		"MEMQL_IDENTITY_REGISTERED_CLIENTS":       clients,
-		// The MCP protocol head's own front-door host (memql#3704) -- advertised
+		// The UTCP protocol head's own front-door host (memql#3704) -- advertised
 		// in OAuth discovery metadata and the 401 WWW-Authenticate hint
-		// (app/transport_mcp.go). Not an identity value, but the same
+		// (app/transport_utcp.go). Not an identity value, but the same
 		// set-if-absent derivation applies: a deployment that pins its own
-		// MEMQL_MCP_PUBLIC_URL keeps it untouched.
-		"MEMQL_MCP_PUBLIC_URL": "https://mcp" + suffix,
+		// MEMQL_UTCP_PUBLIC_URL keeps it untouched.
+		"MEMQL_UTCP_PUBLIC_URL": "https://utcp" + suffix,
 	}
 }
 

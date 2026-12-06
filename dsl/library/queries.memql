@@ -112,7 +112,7 @@ query artifact libraryArtifactsByLabel {
 /// `row.ownerUserId == actor.userId` is the load-bearing guard, so a caller can never read another user's
 /// row even with its id. Used by the detail / viewer to resolve the row + its sourceConceptRef
 /// before drilling into backing content.
-@mcp
+@utcp
 @unbounded("library artifact by id (guarded), gated to the owner -- bounded to a single row")
 @actor
 query artifact libraryArtifactById {

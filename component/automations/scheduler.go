@@ -326,7 +326,7 @@ func (s *Scheduler) LookupAutomation(name string) *Automation {
 // origin for exactly that reason, and persists the fact onto any checkpoint the
 // run mints so a later resume cannot promote it back to internal origin.
 //
-// The MCP run_automation path made the same choice for the same reason. Any
+// The UTCP run_automation path made the same choice for the same reason. Any
 // new caller-driven invoke path belongs here rather than on
 // TriggerAutomationWithEvent -- if you find yourself reaching for that one
 // from a request handler, this comment is the reason not to.

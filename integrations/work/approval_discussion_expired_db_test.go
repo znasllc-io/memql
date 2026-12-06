@@ -13,7 +13,7 @@ import (
 // other replica, with no model call or new database/engine fixture.
 func testExpiredScopeDiscussionResumesCheckpointWithoutGrant(t *testing.T, a, b actsDB) {
 	person := actorCtx(a.owner)
-	runID := a.openRun(t, nil)
+	runID := a.openResponsibilityRun(t, nil)
 	goalID := rowString(a.runRow(t, runID), "goalId")
 	a.writeVersion(t, runID, runID, "inspect", 0, 1, nil, "completed inspection", nil)
 	a.writeVersion(t, runID, runID, "reason", 1, 1, nil, "", map[string]any{"status": "waiting"})

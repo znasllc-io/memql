@@ -23,7 +23,7 @@ func ContextWithDelegatedSession(ctx context.Context, sessionID string) context.
 	return context.WithValue(ctx, delegatedSessionKey{}, sessionID)
 }
 
-// RecordDelegatedToolSource preserves an executed MCP exchange for the same
+// RecordDelegatedToolSource preserves an executed UTCP exchange for the same
 // source projection used by normal agent turns. It is not a continuation:
 // restoring this pair as an agent's entire conversation would lose its context.
 // Only server-observed tool results enter here, never the app's claimed answer.
@@ -46,7 +46,7 @@ func (e *MemQLEngine) RecordDelegatedToolSource(ctx context.Context, name string
 		return err
 	}
 	data := map[string]any{"delegatedEvidence": true}
-	// Apps/MCP observes the same executed source reads as the native loop.
+	// Apps/UTCP observes the same executed source reads as the native loop.
 	// Derive credit from the registered query and bounded returned content,
 	// never the app's arguments or claimed result. The shared parser rejects
 	// error envelopes, work journals and opaque commands; durable progress

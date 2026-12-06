@@ -216,6 +216,7 @@ func (s *server) admitRegistration(
 		SourceIP:             sourceIP,
 	}
 	w.SetApps(registration.Apps)
+	w.SetAppDescriptors(registration.AppDescriptors)
 	// From the ROW rather than from the Register message, so the registry entry
 	// and the row are the same object by construction. Idempotent against the
 	// label merge upsertRegistration already did.
@@ -1851,7 +1852,7 @@ func (s *streamSession) openAppSession(ctx context.Context, req AppSessionReques
 		Inputs:        req.Inputs,
 		Workspace:     req.Workspace,
 		Credential:    req.Credential,
-		McpEndpoint:   req.MCPEndpoint,
+		UtcpEndpoint:  req.UTCPEndpoint,
 		Limits:        req.Limits.toProto(),
 		RunId:         req.RunId,
 		StepId:        req.StepId,

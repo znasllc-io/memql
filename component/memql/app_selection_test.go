@@ -244,7 +244,7 @@ func TestIsAppAuthRefusalNamesTheMeasuredSentences(t *testing.T) {
 		"connection lost",
 		"mkdir /home/znas/.local/share/memql: read-only file system",
 		"You've hit your weekly limit",
-		"harness: Claude Code reported MemQL's MCP server \"memql\" as needs-auth when the turn started (it did not accept the session's credential), so the turn was stopped rather than run without MemQL's tools",
+		"harness: Claude Code reported MemQL's UTCP server \"memql\" as needs-auth when the turn started (it did not accept the session's credential), so the turn was stopped rather than run without MemQL's tools",
 		"",
 	} {
 		if IsAppAuthRefusal(message) {

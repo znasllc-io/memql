@@ -265,7 +265,7 @@ func (a *App) buildSafetyRecorder() safety.DecisionRecorder {
 // on, and one without logs why it is not.
 //
 // Nil is a WORKING configuration, not a failure. A node that does not host the
-// work integration -- identity, edge, mcp -- has no runs to journal, and
+// work integration -- identity, edge, utcp -- has no runs to journal, and
 // SetModelCallJournal(nil) leaves the seam calling straight through.
 func (a *App) wireModelCallJournal() {
 	if a.engine == nil {

@@ -137,7 +137,7 @@ func operationOutcomeEligible(row map[string]any) bool {
 			if code, exists := v["exitCode"]; exists && fmt.Sprint(code) != "0" {
 				return true
 			}
-			// Only recognized MCP transport text envelopes are recursively decoded.
+			// Only recognized UTCP transport text envelopes are recursively decoded.
 			// Domain payloads may describe failed tests or contain error fields in
 			// a successfully saved report; those are not tool execution failures.
 			if blocks, ok := v["content"].([]any); ok {

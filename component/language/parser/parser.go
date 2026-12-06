@@ -2210,7 +2210,7 @@ func lowerActionCallArgs(args map[string]any) []*ActionCallArg {
 // `args { ... }` block reuses the file-top args-block grammar. A `body`
 // block (or any non-`args` key) is rejected: a capability is surface-
 // backed and never procedural. Namespace-vocabulary validation
-// (fs/shell/http/integration/mcp) is a loader concern, not the parser's
+// (fs/shell/http/integration/utcp) is a loader concern, not the parser's
 // -- the parser stays purely syntactic and only requires a dotted name.
 //
 // Additive only (this story): the invocation grammar (`capability
@@ -2227,7 +2227,7 @@ func (p *Parser) parseCapabilityDecl(attrs []*Attribute) (*CapabilityDecl, error
 	name := p.current.Literal
 	if !strings.Contains(name, ".") {
 		return nil, newParseErrorf(&p.current,
-			"capability name %q must be namespaced/dotted (fs.* / shell.* / http.* / integration.* / mcp.*), e.g. `integration.github.tagRelease`", name)
+			"capability name %q must be namespaced/dotted (fs.* / shell.* / http.* / integration.* / utcp.*), e.g. `integration.github.tagRelease`", name)
 	}
 	decl := &CapabilityDecl{Name: name, Attributes: attrs}
 	p.advance()

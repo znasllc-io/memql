@@ -1258,3 +1258,50 @@ query scheduledCall callsBookingsWithoutReserve {
   paginate 50
   shape callsScheduledCallFull
 }
+
+/// One saved private room, or a Callkey's list of them, by id. actor.userId scoping is not the fix: the native private room authority and internal origin are mandatory, and a room's own key is checked against the session that asks.
+@serverOnly
+@actor
+@cache(0)
+query privateRoom callsPrivateRoomById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsPrivateRoomFull
+}
+
+/// The digest names a saved room only inside the calling owner's account. Native code admission checks the site, active status and current generation afterwards.
+/// actor.userId scoping is not the fix: all of a site's Callkeys borrow one owner, so only native code/key/session checks can distinguish the authorized holder.
+@serverOnly
+@actor
+@cache(0)
+query privateRoom callsPrivateRoomByCodeDigest {
+ args { digest string! }
+ filter row => row.codeDigest == args.digest && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsPrivateRoomFull
+}
+
+/// One call's camera-viewing lifecycle, by its derived id, under the native site owner.
+/// actor.userId scoping is not the fix: that borrowed actor is shared by every Callkey, while native room, seat, grant and viewing checks decide who may read.
+@serverOnly
+@actor
+@cache(0)
+query cameraViewing callsCameraViewingById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsCameraViewingFull
+}
+
+/// Read one report-address state under the native site owner, never through the client SDK.
+/// actor.userId scoping is not the fix: all Callkeys borrow that owner, so native account, key and confirmed-address checks must authorize the read.
+@serverOnly
+@actor
+@cache(0)
+query cameraReportAddress callsCameraReportAddressById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsCameraReportAddressFull
+}

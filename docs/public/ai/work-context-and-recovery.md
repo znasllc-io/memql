@@ -10,6 +10,39 @@ description: How long-running work retains evidence, compacts active context, an
 
 # Work context and recovery
 
+## Work titles
+
+Ask and the Meli Hive can show a title as soon as you start work. For example,
+“Create a work item named Fleet inventory check. Count the online machines.”
+appears as **Fleet inventory check**. The harness uses an explicit name first,
+then the title from intake classification, then a short description from the
+opening request. A later rename takes precedence. The fallback works for
+older work and for requests that stopped before classification. It uses the
+original request without an additional model call.
+
+## Approving work in Ask and Nexus
+
+Open the plan from the goal in Ask or the approval in Nexus. On first use,
+acknowledge that the harness can exercise the access your account already has.
+Read the planned steps and effects, including any file removal, replacement, or
+access change. Confirm the plan with a passkey registered to your account.
+
+The approval belongs to that account, run, and version of the plan. Covered
+actions can proceed together. When a tool resolves a materially different
+operation, target, or input, the harness parks the run and shows the revised
+plan. A later replica checks the same durable grant. Revoked access, a stopped
+goal, and machine-local restrictions still take effect. An opaque command or a
+desktop session can require an additional machine decision because its effects
+extend beyond the file operations in the plan.
+
+The harness can still ask for missing information during execution. When the
+work finishes, the owner can review the result, give feedback, or accept it.
+
+
+In Meli, the first time you open **Settings** or **Apps** on a local calendar day, Your Hive gains a work cell for that directory. You can open it just to look. Later visits that day resume the same session. Opening a cell from an earlier day returns to that session. Browsing the Hive or switching to the calendar only changes what you see.
+
+Your layout default carries across days. Meli uses Kimi Code on your Fleet with K3.1 Pro to generate a first layout when a directory has none, and when you explicitly request a new one. Opening a saved layout uses no generation allowance. Choose **Set as default** (the bookmark) on any layout you want to open next time. Use **Like** or **Dislike** to give separate feedback.
+
 When optional [pipeline security scans](../operate/pipelines.md#remediation-goals-from-retained-security-reports)
 are enabled, a new finding creates a remediation goal with its repository,
 scan commit and retained evidence. Repeated scans reuse that goal and preserve
@@ -747,7 +780,7 @@ prove that the bytes are readable. A checkout or dependency cache is a working
 resource, not an automatic archival artifact; reuse it only when safe and worth
 the cost. Resource reuse does not replay effects or inherit expired permissions.
 
-When Apps calls the native computer screenshot tool through MCP, a validated
+When Apps calls the native computer screenshot tool through UTCP, a validated
 PNG or JPEG is delivered as image content, with its original metadata and a
 content hash beside it. The delegated journal records that same response.
 Base64 text alone does not establish that the model received a viewable image.
@@ -873,3 +906,10 @@ source recovery, action receipts, final result quality and bounded recovery.
 If a saved reporting retry was recorded but never started, Nexus can offer
 **Resume work** on that same decision. This restores the saved result for review;
 it does not repeat the completed actions or renew expired permissions.
+
+If planning failed before any step ran, Meli offers **Retry planning** with each available Fleet app
+on the affected work. The retry starts another planning attempt on the same Hive
+cell, using the original request, inputs and spending limits. Choosing an app
+changes the inference source for that attempt. The harness presents the new
+plan for its usual approvals before running it. Opening the work again shows
+the latest attempt, and its original failure remains in the work history.

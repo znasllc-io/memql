@@ -795,7 +795,7 @@ type Register struct {
 	// strings keep their scope-check semantics unchanged.
 	CapabilityDescriptorJson string `protobuf:"bytes,9,opt,name=capability_descriptor_json,json=capabilityDescriptorJson,proto3" json:"capability_descriptor_json,omitempty"`
 	// Local apps the cockpit found on this machine (memql#4359). The
-	// engine's runnable set is closed (claude-code, codex); an app the
+	// engine's runnable set is closed (see core/airoute); an app the
 	// engine does not know is stored on the registration and never
 	// produces a routing label, so a cockpit may report more than the
 	// engine can drive without a coordinated release.
@@ -1318,15 +1318,12 @@ func (x *SetupStage) GetModelsTotal() uint32 {
 
 // AppDescriptor is how one app on this machine is DRIVEN.
 //
-// `harness` is the protocol the cockpit will speak to it, and the engine
-// must not infer it from the app id: the cockpit picks codex-app-server
-// only when the binary answers `codex app-server --help` and falls back to
-// codex-mcp otherwise, so one id legitimately reports either word.
+// The cockpit advertises the native harness it detected on this machine.
 type AppDescriptor struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// id matches an AppInfo.id on the same Register.
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	// harness is one of "claude-headless", "codex-app-server", "codex-mcp".
+	// harness is one of "claude-headless", "codex-app-server", "kimi-print".
 	// An unrecognised word leaves the descriptor UNUSED rather than
 	// refusing the registration -- the same rule the closed app-id set
 	// follows, for the same reason.
@@ -1341,7 +1338,7 @@ type AppDescriptor struct {
 	FollowUps bool `protobuf:"varint,4,opt,name=follow_ups,json=followUps,proto3" json:"follow_ups,omitempty"`
 	// inference_only reports that this harness runs the app with NO tools
 	// when AppSessionStart.inference_only is set: no shell, no file edits, no
-	// MCP. The engine admits a tool-free model turn in a goal whose execution
+	// UTCP. The engine admits a tool-free model turn in a goal whose execution
 	// destination is Auto only on a machine that says true, because only
 	// then is the turn a model call rather than work on the owner's computer
 	// (spec 2026-10-29, D4). False -- including a Cockpit that predates the
@@ -1436,7 +1433,7 @@ func (x *AppDescriptor) GetSignIn() bool {
 // selected.
 type AppInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// id is the app's stable identifier: "claude-code" or "codex".
+	// id is the app's stable identifier, e.g. "kimi-code".
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// version is the CLI's own version string, reported verbatim.
 	Version string `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
@@ -3198,7 +3195,7 @@ type AppSessionStart struct {
 	// session_id correlates every later message. Server-minted; it is
 	// the v1:worker:appSession row's short id.
 	SessionId string `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	// app is one of the engine's closed ids ("claude-code", "codex").
+	// app is one of the engine's closed ids (see core/airoute).
 	App string `protobuf:"bytes,2,opt,name=app,proto3" json:"app,omitempty"`
 	// kind selects what opening the app means:
 	//
@@ -3222,12 +3219,12 @@ type AppSessionStart struct {
 	// lifetime it owns. A named directory is still subject to the machine's
 	// veto; an empty one must never be a reason to refuse the session.
 	Workspace string `protobuf:"bytes,6,opt,name=workspace,proto3" json:"workspace,omitempty"`
-	// credential is the per-run bearer for mcp_endpoint. Short-lived,
+	// credential is the per-run bearer for utcp_endpoint. Short-lived,
 	// user-scoped, revoked at end; the cockpit writes it into the app's
-	// MCP configuration and deletes that file when the session ends.
+	// UTCP configuration and deletes that file when the session ends.
 	Credential string `protobuf:"bytes,7,opt,name=credential,proto3" json:"credential,omitempty"`
-	// mcp_endpoint is the streamable-HTTP MCP URL (https://mcp.<domain>/mcp).
-	McpEndpoint string `protobuf:"bytes,8,opt,name=mcp_endpoint,json=mcpEndpoint,proto3" json:"mcp_endpoint,omitempty"`
+	// utcp_endpoint is the UTCP HTTP manual URL (https://utcp.<domain>/utcp).
+	UtcpEndpoint string `protobuf:"bytes,8,opt,name=utcp_endpoint,json=utcpEndpoint,proto3" json:"utcp_endpoint,omitempty"`
 	// limits carries the delegation policy's ceilings for this run.
 	Limits *AppSessionLimits `protobuf:"bytes,9,opt,name=limits,proto3" json:"limits,omitempty"`
 	// run_id / step_id attribute the session for the ledger (memql#5053).
@@ -3273,7 +3270,7 @@ type AppSessionStart struct {
 	// AppSessionEnd -- which is what the version records.
 	Model  string `protobuf:"bytes,15,opt,name=model,proto3" json:"model,omitempty"`
 	Effort string `protobuf:"bytes,16,opt,name=effort,proto3" json:"effort,omitempty"`
-	// One model invocation: no coding tools or MCP back-channel. Older workers
+	// One model invocation: no coding tools or UTCP back-channel. Older workers
 	// ignore this optimization and retain the existing session behavior.
 	InferenceOnly bool `protobuf:"varint,17,opt,name=inference_only,json=inferenceOnly,proto3" json:"inference_only,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -3359,9 +3356,9 @@ func (x *AppSessionStart) GetCredential() string {
 	return ""
 }
 
-func (x *AppSessionStart) GetMcpEndpoint() string {
+func (x *AppSessionStart) GetUtcpEndpoint() string {
 	if x != nil {
-		return x.McpEndpoint
+		return x.UtcpEndpoint
 	}
 	return ""
 }
@@ -3937,7 +3934,7 @@ type AppSessionEnd struct {
 	ResultJson string `protobuf:"bytes,7,opt,name=result_json,json=resultJson,proto3" json:"result_json,omitempty"`
 	// model is the model the APP REPORTED serving this session with: Claude
 	// Code's result event (`modelUsage`), Codex's thread settings as its
-	// app-server or mcp-server stated them, replaced by any reroute the app
+	// the provider stated them, replaced by any reroute the app
 	// announced. NOT the model the cockpit asked for -- a request is not a
 	// report, and a servedModel copied from the request would record as
 	// measured something nobody measured (design D9). EMPTY MEANS THE APP DID
@@ -6764,7 +6761,7 @@ const file_worker_proto_rawDesc = "" +
 	"\x06action\x18\x01 \x01(\tR\x06action\x12\x1f\n" +
 	"\vdetail_json\x18\x02 \x01(\fR\n" +
 	"detailJson\x12*\n" +
-	"\x02ts\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x02ts\"\x9f\x04\n" +
+	"\x02ts\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x02ts\"\xa1\x04\n" +
 	"\x0fAppSessionStart\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x10\n" +
@@ -6775,8 +6772,8 @@ const file_worker_proto_rawDesc = "" +
 	"\tworkspace\x18\x06 \x01(\tR\tworkspace\x12\x1e\n" +
 	"\n" +
 	"credential\x18\a \x01(\tR\n" +
-	"credential\x12!\n" +
-	"\fmcp_endpoint\x18\b \x01(\tR\vmcpEndpoint\x12A\n" +
+	"credential\x12#\n" +
+	"\rutcp_endpoint\x18\b \x01(\tR\futcpEndpoint\x12A\n" +
 	"\x06limits\x18\t \x01(\v2).znasllc.memql.worker.v1.AppSessionLimitsR\x06limits\x12\x15\n" +
 	"\x06run_id\x18\n" +
 	" \x01(\tR\x05runId\x12\x17\n" +

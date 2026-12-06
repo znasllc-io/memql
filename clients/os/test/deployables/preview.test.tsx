@@ -351,19 +351,15 @@ describe("acts that are not legal", () => {
 });
 
 describe("opening a preview", () => {
-  it("shows the link once and says so", async () => {
+  it("shows the stable sandbox address and who may use it", async () => {
     const { section } = await openPreview(READY_SEED);
     await click(within(section).getByRole("button", { name: "Open a preview" }));
 
     const link = await within(section).findByRole("link", { name: /Open the preview/ });
     expect(link.getAttribute("href")).toBe(
-      "https://shop.memql.example.com/_memql/preview?grant=mql_prv_TEST",
+      "https://test--shop.memql.example.com/",
     );
-    // THE SENTENCE IS PART OF THE CONTRACT: the cluster keeps only a digest,
-    // so a person who loses this link cannot be given it again, and a surface
-    // that did not say so would be setting them up.
-    expect(within(section).getByText(/shown once/)).toBeTruthy();
-    expect(within(section).getByText(/30 minutes/)).toBeTruthy();
+    expect(within(section).getByText(/Sign in as an owner or developer/)).toBeTruthy();
   });
 
   it("names the version and the deployable the link opens", async () => {
@@ -398,6 +394,9 @@ describe("the promotion", () => {
     // The act joined the bar as the page was read, and a bar that has just changed takes no press for a moment.
     await readTheBar();
     await click(promote);
+    expect(connection.callsNamed("promoteSiteCandidate")).toHaveLength(0);
+    await readTheBar();
+    await click(await screen.findByRole("button", {name:"Publish this build"}));
 
     // THE VERSION IS NAMED ON THE WIRE, which is the whole safety of the
     // mutation: the engine refuses a promotion whose candidate is not the one
@@ -478,10 +477,10 @@ describe("previews that are open", () => {
     expect(within(section).queryByText("Previews open now")).toBeNull();
   });
 
-  it("ends one, and says that ending stops it for everybody", async () => {
+  it("ends the selected browser session", async () => {
     const { connection, section } = await openPreview(READY_SEED);
     await click(within(section).getByRole("button", { name: "End this preview" }));
     expect(connection.callsNamed("revokeSitePreviewGrant")).toHaveLength(1);
-    expect(within(section).getByText(/stops it working for anybody holding it/)).toBeTruthy();
+    expect(within(section).getByText(/Ending a session closes that browser’s access/)).toBeTruthy();
   });
 });

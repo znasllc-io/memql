@@ -7,7 +7,7 @@ import (
 )
 
 // OAuthServerMetadata is the RFC 8414 Authorization Server Metadata
-// document. An MCP custom connector (and any other OAuth client) fetches
+// document. An UTCP custom connector (and any other OAuth client) fetches
 // it from /.well-known/oauth-authorization-server to discover the
 // authorization/token/registration endpoints, the JWKS feed, and the
 // supported flow parameters -- so the user doesn't hand-paste them.

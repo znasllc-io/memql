@@ -2230,6 +2230,7 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 		h := NewHandler(Options{
 			Resolver: staticResolver{site: accessSite(func(s *Site) {
 				s.Status = status
+				s.StorefrontTesting = true
 				s.BundleRef = "blob://sites/site1/v1/"
 				s.CandidateRef = candidate
 			})},
@@ -2243,7 +2244,7 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 	unlock := func(token string) *http.Request {
 		req := accessUnlock("")
 		if token != "" {
-			req.AddCookie(&http.Cookie{Name: memql.PreviewCookieName, Value: token})
+			addSandboxSession(req, token)
 		}
 		return req
 	}
@@ -2251,7 +2252,7 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 	for _, status := range []string{"draft", "live"} {
 		t.Run(status+" with a grant reaches the surface", func(t *testing.T) {
 			h, up, exec := build(t, status)
-			token := exec.issue(t, PreviewGrant{ID: "g1", SiteID: "site1", CandidateRef: candidate})
+			token := exec.issueFor(t, "demo.example.com", PreviewGrant{ID: "g1", SiteID: "site1", CandidateRef: candidate})
 
 			rec := serveAccess(h, unlock(token))
 
@@ -2285,7 +2286,7 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 	} {
 		t.Run(tc.status+" with a grant gets the status", func(t *testing.T) {
 			h, up, exec := build(t, tc.status)
-			token := exec.issue(t, PreviewGrant{ID: "g1", SiteID: "site1", CandidateRef: candidate})
+			token := exec.issueFor(t, "demo.example.com", PreviewGrant{ID: "g1", SiteID: "site1", CandidateRef: candidate})
 
 			rec := serveAccess(h, unlock(token))
 
@@ -2303,8 +2304,8 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 	t.Run("draft with no grant is not reachable", func(t *testing.T) {
 		h, up, _ := build(t, "draft")
 
-		if rec := serveAccess(h, unlock("")); rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404", rec.Code)
+		if rec := serveAccess(h, unlock("")); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
 		}
 		if up.count() != 0 {
 			t.Fatal("a draft deployable with no grant forwarded the request to the bff")
@@ -2312,10 +2313,10 @@ func TestAccessUnderAPreviewGrant(t *testing.T) {
 	})
 	t.Run("draft with another deployable's grant is not reachable", func(t *testing.T) {
 		h, up, exec := build(t, "draft")
-		token := exec.issue(t, PreviewGrant{ID: "g2", SiteID: "some-other-site", CandidateRef: candidate})
+		token := exec.issueFor(t, "demo.example.com", PreviewGrant{ID: "g2", SiteID: "some-other-site", CandidateRef: candidate})
 
-		if rec := serveAccess(h, unlock(token)); rec.Code != http.StatusNotFound {
-			t.Fatalf("status = %d, want 404", rec.Code)
+		if rec := serveAccess(h, unlock(token)); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
 		}
 		if up.count() != 0 {
 			t.Fatal("a grant for another deployable forwarded the request to the bff")

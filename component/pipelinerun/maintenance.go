@@ -25,6 +25,9 @@ func (i *Integration) reconcileMaintenance(ctx context.Context, d Deps, runID st
 	if !r.Finished() || r.Conclusion != ConclusionFailure || (r.MaintenanceState != "" && r.MaintenanceState != "pending") {
 		return nil
 	}
+	if err := reconcileStageInvestigations(ctx, d, r); err != nil {
+		return err
+	}
 	if r.PolicySnapshot == nil {
 		return i.recordMaintenance(ctx, d, *r, "none", "", "This older run has no captured maintenance policy.")
 	}

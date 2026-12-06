@@ -229,9 +229,9 @@ func TestAHoleIsTypedByWhatBothSidesObserved(t *testing.T) {
 	}
 
 	three := [][]Action{
-		{{Tool: "mcp", Args: Obj(map[string]*Node{"limit": LitOf("10", "number")})}},
-		{{Tool: "mcp", Args: Obj(map[string]*Node{"limit": LitOf("20", "number")})}},
-		{{Tool: "mcp", Args: Obj(map[string]*Node{"limit": LitOf("30", "number")})}},
+		{{Tool: "utcp", Args: Obj(map[string]*Node{"limit": LitOf("10", "number")})}},
+		{{Tool: "utcp", Args: Obj(map[string]*Node{"limit": LitOf("20", "number")})}},
+		{{Tool: "utcp", Args: Obj(map[string]*Node{"limit": LitOf("30", "number")})}},
 	}
 	tmpl := Generalize(three)
 	if len(tmpl.Holes) != 1 || tmpl.Holes[0].Type != "number" {

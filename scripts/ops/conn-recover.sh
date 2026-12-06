@@ -53,7 +53,7 @@ DEPLOYER_IDLE_TIMEOUT_MS="${DEPLOYER_IDLE_TIMEOUT_MS:-300000}"
 # See enforce_bff_rollout_invariant().
 NODE_REPLICAS=(
   "agent=2" "planner=2"
-  "workbench=2" "identity=2" "mcp=1"
+  "workbench=2" "identity=2" "utcp=1"
 )
 
 #=============================================================================

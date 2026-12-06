@@ -576,7 +576,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 // one role-floor rule about it. Returns nil to admit.
 //
 // The lookup is skipped entirely for a client that declares no floor, which is
-// every client but the built-in editor -- so the portal and every MCP connector
+// every client but the built-in editor -- so the portal and every UTCP connector
 // pay nothing for this.
 func (s *Server) passkeyRoleFloorRefusal(ctx context.Context, clientId, userId string) *identity.RoleFloorRefusal {
 	if !identity.ClientDeclaresRoleFloor(clientId) {

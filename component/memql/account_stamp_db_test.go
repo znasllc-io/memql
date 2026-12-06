@@ -306,16 +306,22 @@ func TestAccountStampRawSurface(t *testing.T) {
 		require.ErrorContains(t, err, "organization_forbidden")
 	})
 
+	// Runs are server-written. A step is a person-writable child of a run.
+	newParentRun := func(account string) string {
+		server := f.trusted(account)
+		goal := f.mustInsert(server, conceptGoal, f.id("goal"), goalPayload())
+		return f.mustInsert(server, conceptRun, f.id("run"), runPayload(goal))
+	}
 	t.Run("an explicit account that differs from the parent's is refused", func(t *testing.T) {
-		goal := f.mustInsert(f.trusted(f.beta), conceptGoal, f.id("goal"), goalPayload())
-		p := runPayload(goal)
+		run := newParentRun(f.beta)
+		p := stepPayload(run)
 		p["accountId"] = f.acme
-		_, err := f.insert(member, conceptRun, f.id("run"), p)
+		_, err := f.insert(member, conceptStep, f.id("step"), p)
 		require.ErrorContains(t, err, codeAccountMismatch)
 		// Naming the parent's own account does not get round the membership
 		// check: the member is not in beta.
 		p["accountId"] = f.beta
-		_, err = f.insert(member, conceptRun, f.id("run"), p)
+		_, err = f.insert(member, conceptStep, f.id("step"), p)
 		require.ErrorContains(t, err, "organization_forbidden")
 	})
 
@@ -324,25 +330,25 @@ func TestAccountStampRawSurface(t *testing.T) {
 	// parent's account only when they may write to that account; otherwise it
 	// is recorded under their own, and is not refused.
 	t.Run("a person's raw child does not take a parent's account they may not write to", func(t *testing.T) {
-		theirs := f.mustInsert(f.trusted(f.beta), conceptGoal, f.id("goal"), goalPayload())
-		run := f.mustInsert(member, conceptRun, f.id("run"), runPayload(theirs))
-		require.Equal(t, f.acme, f.accountOf(conceptRun, run), "a parent id filed the row under an account its writer is not in")
+		theirs := newParentRun(f.beta)
+		step := f.mustInsert(member, conceptStep, f.id("step"), stepPayload(theirs))
+		require.Equal(t, f.acme, f.accountOf(conceptStep, step), "a parent id filed the row under an account its writer is not in")
 
-		own := f.mustInsert(f.trusted(f.acme), conceptGoal, f.id("goal"), goalPayload())
-		run = f.mustInsert(member, conceptRun, f.id("run"), runPayload(own))
-		require.Equal(t, f.acme, f.accountOf(conceptRun, run), "a parent in the writer's own account is followed")
+		own := newParentRun(f.acme)
+		step = f.mustInsert(member, conceptStep, f.id("step"), stepPayload(own))
+		require.Equal(t, f.acme, f.accountOf(conceptStep, step), "a parent in the writer's own account is followed")
 
 		// A cluster operator is asked the same since the client boundary
 		// (client approval, step 1): one the parent's client account has not
 		// added files the raw child under their own account, the primary one,
 		// and one it has added follows the parent.
 		operatorID := "stamp-raw-operator-" + f.suffix
-		run = f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptRun, f.id("run"), runPayload(theirs))
-		require.Equal(t, "self", f.accountOf(conceptRun, run), "a parent id filed an operator's row under a client account that has not added them")
+		step = f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptStep, f.id("step"), stepPayload(theirs))
+		require.Equal(t, "self", f.accountOf(conceptStep, step), "a parent id filed an operator's row under a client account that has not added them")
 		seedPrincipal(t, f.engine, operatorID, auth.RoleOwner)
 		admitToAccount(t, f.engine, f.beta, operatorID, auth.AccountDeveloper)
-		run = f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptRun, f.id("run"), runPayload(theirs))
-		require.Equal(t, f.beta, f.accountOf(conceptRun, run), "a cluster operator's raw child follows a parent in an account they are in")
+		step = f.mustInsert(f.person(operatorID, auth.RoleOwner), conceptStep, f.id("step"), stepPayload(theirs))
+		require.Equal(t, f.beta, f.accountOf(conceptStep, step), "a cluster operator's raw child follows a parent in an account they are in")
 	})
 
 	// A template that accepts a payload passes its caller's `accountId` through,
@@ -645,14 +651,14 @@ func TestAccountStampListHeldOnWritesThatDoNotNameIt(t *testing.T) {
 	legacy := conceptGoal + ":" + f.id("goal")
 	seedRawRow(t, context.Background(), f.db, conceptGoal, legacy, time.Now().Add(-time.Hour), "stamp-test",
 		map[string]any{"statement": "legacy", "origin": "user", "status": "open", "ownerUserId": f.member, "accountIds": []string{f.beta}})
-	f.mustInsert(member, conceptGoal, BareShortId(legacy), map[string]any{"status": "active"})
+	f.mustInsert(member, conceptGoal, BareShortId(legacy), map[string]any{"statement": "Revised legacy goal"})
 	require.NotEqual(t, f.beta, f.accountOf(conceptGoal, legacy), "a person's write filed a row in an account they may not write to, through a stored list")
 
 	t.Run("one the person may write to decides", func(t *testing.T) {
 		own := conceptGoal + ":" + f.id("goal")
 		seedRawRow(t, context.Background(), f.db, conceptGoal, own, time.Now().Add(-time.Hour), "stamp-test",
 			map[string]any{"statement": "legacy", "origin": "user", "status": "open", "ownerUserId": f.member, "accountIds": []string{f.acme}})
-		f.mustInsert(member, conceptGoal, BareShortId(own), map[string]any{"status": "active"})
+		f.mustInsert(member, conceptGoal, BareShortId(own), map[string]any{"statement": "Revised legacy goal"})
 		require.Equal(t, f.acme, f.accountOf(conceptGoal, own))
 	})
 }

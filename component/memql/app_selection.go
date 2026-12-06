@@ -12,6 +12,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/language/parser"
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/id"
 )
 
@@ -36,7 +37,7 @@ func AppRoutingPolicyFrom(value any) AppRoutingPolicy {
 		return p
 	}
 	if mode := mapString(row, "mode"); mode != "" {
-		p.Mode = mode
+		p.Mode = strings.TrimSpace(mode)
 	}
 	p.Revision = mapString(row, "revision")
 	for key, dst := range map[string]*int{"usageWeight": &p.UsageWeight, "speedWeight": &p.SpeedWeight, "reliabilityWeight": &p.ReliabilityWeight} {
@@ -100,7 +101,7 @@ func IsAppQuotaRefusal(message string) bool {
 // TestIsAppAuthRefusalNamesTheMeasuredSentences). Neither app gives a code that
 // reaches this seam, only its sentence, so an unfamiliar sentence reads as an
 // ordinary failure: no failover, and no block. A word like "credential" or
-// "auth" alone is deliberately not a phrase, because MemQL's own MCP back-channel
+// "auth" alone is deliberately not a phrase, because MemQL's own UTCP back-channel
 // credential fails in those words and no sign-in fixes that.
 func IsAppAuthRefusal(message string) bool {
 	message = strings.ToLower(message)
@@ -346,7 +347,7 @@ func (e *MemQLEngine) SelectAppForCall(ctx context.Context, req AppCallRequest, 
 		}
 		var candidates []candidate
 		for _, door := range doors {
-			if req.AppId != "*" && req.AppId != door.AppId {
+			if (req.AppId != "*" && req.AppId != door.AppId) || !req.AllowsAppTurn(door.AppId) {
 				continue
 			}
 			for _, machine := range door.Machines {
@@ -464,8 +465,8 @@ func (e *MemQLEngine) evaluateFleetSetAppRouting(ctx context.Context, args map[s
 		return nil, fmt.Errorf("app settings changed; reload before saving")
 	}
 	p := AppRoutingPolicyFrom(args)
-	if p.Mode != "auto" && p.Mode != "roundRobin" && p.Mode != "claude-code" && p.Mode != "codex" {
-		return nil, fmt.Errorf("choose Auto, Round robin, Claude Code only or Codex only")
+	if p.Mode != "auto" && p.Mode != "roundRobin" && !airoute.IsRunnableApp(p.Mode) {
+		return nil, fmt.Errorf("choose Auto, Round robin or one supported app")
 	}
 	for _, n := range []int{p.UsageWeight, p.SpeedWeight, p.ReliabilityWeight} {
 		if n < 0 || n > 100 {

@@ -1,6 +1,6 @@
 package conformance
 
-// dim_db_test.go -- the DB-backed contract dimensions, driven through the MCP
+// dim_db_test.go -- the DB-backed contract dimensions, driven through the UTCP
 // run_query / run_mutation meta-tools against a seeded engine. These SKIP when
 // no Postgres is reachable and RUN in CI where the conformance job provides one.
 //
@@ -18,7 +18,7 @@ import (
 	"testing"
 )
 
-// seedRecord creates one data record via the MCP run_mutation path and returns
+// seedRecord creates one data record via the UTCP run_mutation path and returns
 // its canonical stored id.
 func seedRecord(t *testing.T, e *Env, recordId, partitionId, label string, data map[string]any) string {
 	t.Helper()
@@ -34,7 +34,7 @@ func seedRecord(t *testing.T, e *Env, recordId, partitionId, label string, data 
 	return storedID(t, out)
 }
 
-// storedID pulls the written node id out of a mutation's MCP result, tolerating
+// storedID pulls the written node id out of a mutation's UTCP result, tolerating
 // the shapes the engine emits (array of node objects, single node object, or a
 // {nodes:[...]} bundle).
 func storedID(t *testing.T, out any) string {

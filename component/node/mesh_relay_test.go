@@ -295,7 +295,7 @@ type meshSpec struct {
 // but a mesh never gives an identity node's only neighbours no other route,
 // since identity relays nothing and the property is about participants.
 func randomMesh(rng *rand.Rand, n int) meshSpec {
-	kinds := []NodeType{NodeTypeBFF, NodeTypeAgent, NodeTypePlanner, NodeTypeWorkbench, NodeTypeEdge, NodeTypeMCP}
+	kinds := []NodeType{NodeTypeBFF, NodeTypeAgent, NodeTypePlanner, NodeTypeWorkbench, NodeTypeEdge, NodeTypeUTCP}
 	spec := meshSpec{types: make([]NodeType, n)}
 	for i := range spec.types {
 		spec.types[i] = kinds[rng.Intn(len(kinds))]

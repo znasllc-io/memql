@@ -28,7 +28,7 @@ package memql
 // bypass list at all: node bootstrap (component/node/bootstrap.go, calling
 // Engine.Execute with context.Background() and no AccessContext), the
 // authoring promote/demote/rearm paths, the authored scheduler, the planner
-// reactive loop and the MCP automation runner all reach the engine in-process
+// reactive loop and the UTCP automation runner all reach the engine in-process
 // and never send an ExecuteQueryMsg. The executor placement would have needed
 // each of them enumerated on a bypass list; this placement sidesteps them
 // entirely.

@@ -534,6 +534,7 @@ export interface ApprovalResume {
   outcomeRecovery?: boolean;
   approvalId: string;
   runId: string;
+  goalDigest?: string;
   permissionAnswer?: Record<string, unknown>;
   feedbackAnswer?: Record<string, unknown>;
   error: string;
@@ -597,15 +598,16 @@ export function useDecideApproval(): DecideApprovalState {
       const feedback = approval?.kind === "feedback" && approval.decision === "answered"
         && (subject?.progressLimit === true || outcomeRecovery) && answer && Object.keys(answer).length === 1
         && (answer.value === "retry" || answer.value === "abandon" || (typeof answer.feedback === "string" && !!answer.feedback.trim()));
-      if (!approval || idTail(String(approval.id ?? "")) !== key || ((approval.decision !== "approved" || !computer) && !feedback) ||
-        (!computer && !feedback) || typeof approval.runId !== "string") return;
+      const goalDigest = approval?.kind === "planReview" && subject?.reviewType === "goal-execution" && approval.decision === "approved"
+        && typeof approval.artifactHash === "string" && approval.artifactHash === answer?.planDigest ? approval.artifactHash : "";
+      if (!approval || idTail(String(approval.id ?? "")) !== key || (!goalDigest && !(computer && approval.decision === "approved") && !feedback) || typeof approval.runId !== "string") return;
       const run = (await query.workRunForOwner({ runId: approval.runId }, { signal })).rows()[0];
       const waiting = run?.waitingOn as Record<string, unknown> | undefined;
       if (signal?.aborted || inFlight.current.has(key) || resumedApprovals.current.has(key)) return;
       const abandonedReporting = outcomeRecovery && run?.status === "abandoned" && run.errorCode === "run_abandoned" && idTail(String(run.humanResumeId ?? "")) === key;
       if (!run || run.cancelRequested === true || (!abandonedReporting && (run.status !== "waiting" || waiting?.kind !== "approval" || idTail(String(waiting.subject ?? "")) !== key))) return;
       setApprovalResumes(held => held[key] ? held : { ...held, [key]: {
-        approvalId, runId: approval.runId as string, outcomeRecovery, ...(feedback ? { feedbackAnswer: answer } : { permissionAnswer: { permissionMode: answer!.permissionMode, permissionHash: approval.artifactHash } }), error: "",
+        approvalId, runId: approval.runId as string, outcomeRecovery, ...(goalDigest ? { goalDigest } : feedback ? { feedbackAnswer: answer } : { permissionAnswer: { permissionMode: answer!.permissionMode, permissionHash: approval.artifactHash } }), error: "",
       } });
     } catch (err: unknown) {
       if (!signal?.aborted) setError(`Could not check whether this work can resume. ${describe(err)}`);
@@ -661,6 +663,14 @@ export function useDecideApproval(): DecideApprovalState {
           decision,
           ...(answer === undefined ? {} : { answer }),
         });
+        if (decision === "approved" && answer?.planDigest) {
+          const receipt = result.rows()[0];
+          if (!receipt || idTail(String(receipt.approvalId ?? "")) !== key || receipt.decision !== "approved" || receipt.runResumed !== true) {
+            throw new Error("The plan was approved. The cluster has not confirmed that work resumed.");
+          }
+          resumedApprovals.current.add(key);
+          setApprovalResumes(held => { const next = { ...held }; delete next[key]; return next; });
+        }
         if (decision === "approved" && answer?.permissionMode) {
           const receipt = result.rows()[0];
           if (!receipt || idTail(String(receipt.approvalId ?? "")) !== key) throw new Error("The cluster has not confirmed this permission. Retry to check the saved decision.");

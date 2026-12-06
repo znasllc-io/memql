@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/memql"
@@ -65,6 +67,8 @@ func (i *Integration) IntegrationName() string { return "sitePreview" }
 // Capabilities implements memql.IntegrationProvider.
 func (i *Integration) Capabilities() []memql.IntegrationCapability {
 	return []memql.IntegrationCapability{
+		{Name: "authorizeBrowser", Description: "Authorize this browser for a sandbox through the owning account.", Handler: i.authorizeBrowser,
+			ArgsSchema: map[string]string{"siteId": "string", "hostname": "string", "challenge": "string"}},
 		{
 			Name: "open",
 			Description: "Open private storefront Testing on its separate hostname, or a non-storefront candidate preview. " +
@@ -109,12 +113,41 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 // THE SITE AND STORE READS RUN UNDER THE CALLER, which is what makes them
 // authorization rather than lookup -- see store.go's file note.
 func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	return i.open(ctx, args, "", "")
+}
+
+func (i *Integration) sandboxMember(ctx context.Context, siteID string) bool {
+	user, err := auth.RequirePersonSession(ctx)
+	checker, ok := i.engine.(interface {
+		SiteSandboxMember(context.Context, string, string) bool
+	})
+	return err == nil && auth.RoleIsOwnSession(ctx) && ok && checker.SiteSandboxMember(ctx, siteID, user)
+}
+
+func (i *Integration) authorizeBrowser(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if !i.sandboxMember(ctx, asString(args["siteId"])) {
+		return nil, fmt.Errorf("You are not authorized to view this sandbox.")
+	}
+	host, challenge := asString(args["hostname"]), asString(args["challenge"])
+	if host == "" || len(challenge) != 64 {
+		return nil, fmt.Errorf("Invalid sandbox sign-in request.")
+	}
+	return i.open(ctx, args, host, challenge)
+}
+
+func (i *Integration) open(ctx context.Context, args map[string]any, requestedHost, challenge string) ([]memorynodes.MemoryNode, error) {
 	siteID := strings.TrimSpace(asString(args["siteId"]))
 	if siteID == "" {
 		return nil, fmt.Errorf("sitePreviewOpen: siteId is required")
 	}
 
-	site, ok, err := i.store.SiteByID(ctx, siteID)
+	read := ctx
+	if challenge != "" {
+		// Membership was checked against the current site before reading its
+		// deployment and store configuration. The grant itself is written as the person.
+		read = sandboxConfigurationContext(ctx)
+	}
+	site, ok, err := i.store.SiteByID(read, siteID)
 	if err != nil {
 		return nil, err
 	}
@@ -127,9 +160,16 @@ func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int
 			site.Hostname)
 	}
 	storefront := site.Kind == storefrontKind
-	version, hostname := site.CandidateRef, site.Hostname
-	if storefront {
-		version, hostname = site.BundleRef, frontdoor.StorefrontTestingHost(site.Hostname)
+	version := site.sandboxVersion()
+	hostname, _, err := i.store.destinationHostsFor(read, site, requestedHost)
+	if err != nil {
+		return nil, err
+	}
+	if requestedHost != "" && requestedHost != hostname {
+		return nil, fmt.Errorf("This hostname does not belong to the sandbox.")
+	}
+	if !frontdoor.WebSandboxKind(site.Kind) {
+		return nil, fmt.Errorf("this deployable does not serve a website")
 	}
 	if strings.TrimSpace(version) == "" || hostname == "" {
 		return nil, fmt.Errorf("sitePreviewOpen: publish a build with a valid website address before opening it")
@@ -138,7 +178,7 @@ func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int
 		return nil, fmt.Errorf("sitePreviewOpen: this website is %s; restore it before opening Testing", site.Status)
 	}
 
-	preview, err := i.boundStore(ctx, site.PreviewStoreID)
+	preview, err := i.boundStore(read, site.PreviewStoreID)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +195,14 @@ func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int
 	if err != nil {
 		return nil, err
 	}
+	entryURL := "https://" + hostname + "/"
+	if challenge != "" {
+		digest = memql.SandboxGrantDigest(hostname, site.ID, challenge, token)
+		if digest == "" {
+			return nil, fmt.Errorf("Invalid sandbox sign-in request.")
+		}
+		entryURL = PreviewEnterURL(hostname, token)
+	}
 	now := time.Now().UTC()
 	grant := Grant{
 		ID:             id.NewShortId(),
@@ -164,6 +212,19 @@ func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int
 		PreviewStoreID: site.PreviewStoreID,
 		IssuedAt:       now,
 		ExpiresAt:      now.Add(memql.ClampPreviewGrantTTL(i.cfg.GrantTTL)),
+	}
+	if challenge != "" {
+		claims, _ := auth.ClaimsFromContext(ctx)
+		grant.IdentitySessionID, _ = claims["sid"].(string)
+		if grant.IdentitySessionID == "" {
+			return nil, fmt.Errorf("You are not authorized to view this sandbox.")
+		}
+		if epoch := claims["revocation_epoch"]; epoch != nil {
+			grant.IdentityEpoch, err = strconv.ParseInt(fmt.Sprint(epoch), 10, 64)
+			if err != nil || grant.IdentityEpoch < 0 {
+				return nil, fmt.Errorf("Invalid sign-in session.")
+			}
+		}
 	}
 	if err := i.store.CreateGrant(ctx, grant, digest); err != nil {
 		return nil, err
@@ -183,7 +244,7 @@ func (i *Integration) handleOpen(ctx context.Context, args map[string]any, _ int
 		"ttlMinutes":         int(memql.ClampPreviewGrantTTL(i.cfg.GrantTTL) / time.Minute),
 		// THE ONE TIME THE TOKEN IS READABLE. It is in this reply and in the
 		// operator's browser, and nowhere else ever again.
-		"url": PreviewEnterURL(hostname, token),
+		"url": entryURL,
 	})
 }
 
@@ -197,8 +258,41 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 	if err != nil {
 		return nil, err
 	}
+	member := i.sandboxMember(ctx, siteID)
 	if !ok {
-		return nil, fmt.Errorf("sitePreviewReadiness: no deployable %q is readable by this caller", siteID)
+		unavailable := fmt.Errorf("sitePreviewReadiness: no deployable %q is readable by this caller", siteID)
+		if !member {
+			return nil, unavailable
+		}
+		// Visiting a website does not grant access to its deployment or store records.
+		// A member who can only visit receives the address and its availability.
+		read := sandboxConfigurationContext(ctx)
+		site, found, err := i.store.SiteByID(read, siteID)
+		if err != nil {
+			return nil, err
+		}
+		if !found || !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
+			return nil, unavailable
+		}
+		host, _, err := i.store.destinationHosts(read, site)
+		if err != nil {
+			return nil, err
+		}
+		store, err := i.boundStore(read, site.PreviewStoreID)
+		if err != nil {
+			return nil, err
+		}
+		url := ""
+		if host != "" {
+			url = "https://" + host + "/"
+		}
+		return i.node("visit:"+site.ID, map[string]any{
+			"siteId":          site.ID,
+			"testingUrl":      url,
+			"sandboxMember":   true,
+			"visitOnly":       true,
+			"canVisitSandbox": site.sandboxAvailable(host) && memql.SitePreviewBindingRefusal(site.Kind == storefrontKind, store).Empty(),
+		})
 	}
 
 	storefront := site.Kind == storefrontKind
@@ -221,10 +315,16 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		return nil, err
 	}
 
-	version, testingURL := site.CandidateRef, ""
-	if storefront {
-		version = site.BundleRef
-		if host := frontdoor.StorefrontTestingHost(site.Hostname); host != "" {
+	testingURL, productionURL := "", ""
+	if frontdoor.WebSandboxKind(site.Kind) {
+		host, public, err := i.store.destinationHosts(ctx, site)
+		if err != nil {
+			return nil, err
+		}
+		if public != "" {
+			productionURL = "https://" + public + "/"
+		}
+		if host != "" {
 			testingURL = "https://" + host + "/"
 		}
 	}
@@ -252,6 +352,18 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		goLive, previewRefusal, promote = exempt, exempt, exempt
 	}
 
+	available := site.sandboxAvailable(testingURL)
+	member = member && testingURL != ""
+	canVisit := available && member && previewRefusal.Empty()
+	if available && member && !previewRefusal.Empty() && !preview.Readable {
+		// Membership authorizes the sandbox even when its store is managed by
+		// someone else. Test the same binding the browser admission will use.
+		configured, err := i.boundStore(sandboxConfigurationContext(ctx), site.PreviewStoreID)
+		if err != nil {
+			return nil, err
+		}
+		canVisit = memql.SitePreviewBindingRefusal(storefront, configured).Empty()
+	}
 	return i.node("readiness:"+site.ID, map[string]any{
 		"siteId":             site.ID,
 		"hostname":           site.Hostname,
@@ -273,13 +385,15 @@ func (i *Integration) handleReadiness(ctx context.Context, args map[string]any, 
 		"previewStoreId":                 site.PreviewStoreID,
 		"previewStoreDomain":             preview.Domain,
 		"previewStoreHasStorefrontToken": preview.Readable && preview.HasStorefrontToken,
-		"testingUrl":                     testingURL,
-		"canPreview":                     previewRefusal.Empty() && strings.TrimSpace(version) != "" && !site.SystemOwned && (site.Status == "live" || site.Status == "draft") && (!storefront || testingURL != ""),
-		"canPromote":                     !storefront && promote.Empty(),
-		"canGoLive":                      goLive.Empty(),
-		"previewRefusal":                 refusalPayload(previewRefusal),
-		"promoteRefusal":                 refusalPayload(promote),
-		"goLiveRefusal":                  refusalPayload(goLive),
+		"testingUrl":                     testingURL, "productionUrl": productionURL,
+		"canPreview":      available && previewRefusal.Empty(),
+		"sandboxMember":   member,
+		"canVisitSandbox": canVisit,
+		"canPromote":      frontdoor.WebSandboxKind(site.Kind) && site.CandidateRef != site.BundleRef && promote.Empty(),
+		"canGoLive":       goLive.Empty(),
+		"previewRefusal":  refusalPayload(previewRefusal),
+		"promoteRefusal":  refusalPayload(promote),
+		"goLiveRefusal":   refusalPayload(goLive),
 	})
 }
 

@@ -97,7 +97,7 @@ func TestSession_CodexAttachReusesProviderStateWithFreshCredential(t *testing.T)
 
 func TestCodexHomeAttachExcludesActiveWriterAndRecoversAfterSweep(t *testing.T) {
 	ws, state := t.TempDir(), t.TempDir()
-	first, err := writeMCPConfig(apps.IDCodex, ws, testCodexEndpoint, testBearer, "first", state)
+	first, err := writeProviderConfig(apps.IDCodex, ws, "first", state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,14 +105,14 @@ func TestCodexHomeAttachExcludesActiveWriterAndRecoversAfterSweep(t *testing.T) 
 	if err := first.rememberProviderRef("saved-ref"); err != nil {
 		t.Fatal(err)
 	}
-	settings := sessionMCPSettings{ResumeRef: "saved-ref"}
-	if other, err := writeMCPConfig(apps.IDCodex, ws, testCodexEndpoint, "second", "second", state, settings); err == nil {
+	settings := providerSettings{ResumeRef: "saved-ref"}
+	if other, err := writeProviderConfig(apps.IDCodex, ws, "second", state, settings); err == nil {
 		other.Remove()
 		t.Fatal("two sessions acquired one conversation home")
 	}
 	body, err := os.ReadFile(first.configPath)
-	if err != nil || !strings.Contains(string(body), testBearer) {
-		t.Fatal("failed attach changed active bearer", err)
+	if err != nil || !strings.Contains(string(body), "default_permissions") {
+		t.Fatal("failed attach changed active permissions", err)
 	}
 	// Model process death: the kernel releases the lock, but cleanup never ran.
 	first.releaseHome()
@@ -121,7 +121,7 @@ func TestCodexHomeAttachExcludesActiveWriterAndRecoversAfterSweep(t *testing.T) 
 		t.Fatalf("swept %d configs", removed)
 	}
 	first.removed = true
-	next, err := writeMCPConfig(apps.IDCodex, ws, testCodexEndpoint, "second", "second", state, settings)
+	next, err := writeProviderConfig(apps.IDCodex, ws, "second", state, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestCodexHomeLegacyAttachAndScope(t *testing.T) {
 	if err := os.MkdirAll(legacy, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m, err := writeMCPConfig(apps.IDCodex, ws, testCodexEndpoint, testBearer, "legacy", t.TempDir(), sessionMCPSettings{ResumeRef: "legacy-ref"})
+	m, err := writeProviderConfig(apps.IDCodex, ws, "legacy", t.TempDir(), providerSettings{ResumeRef: "legacy-ref"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestCodexHomeLegacyAttachAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ref := range []string{"legacy-ref", "../../outside"} {
-		if other, err := writeMCPConfig(apps.IDCodex, t.TempDir(), testCodexEndpoint, testBearer, fmt.Sprint("foreign-", ref), t.TempDir(), sessionMCPSettings{ResumeRef: ref}); err == nil {
+		if other, err := writeProviderConfig(apps.IDCodex, t.TempDir(), fmt.Sprint("foreign-", ref), t.TempDir(), providerSettings{ResumeRef: ref}); err == nil {
 			other.Remove()
 			t.Fatal("attach searched outside its workspace")
 		}

@@ -54,7 +54,7 @@
 //
 // -- so it ran uncached only on the PRs where a cycle cannot have been
 // introduced. Demonstrated on 2026-08-06 by introducing a genuine area-level
-// cycle in real source (component/safety/approval -> component/mcp ->
+// cycle in real source (component/safety/approval -> component/utcp ->
 // component/memql -> component/safety; legal Go, no package cycle): run as
 // CI's complement step runs it, `ok (cached)`; forced with `-count=1`,
 // `FAIL: area-level dependency CYCLE across 5 directories`.
@@ -190,7 +190,7 @@ var requiredAreas = []string{
 	"component/identity",
 	"component/inbound",
 	"component/language",
-	"component/mcp",
+	"component/utcp",
 	"component/memql",
 	"component/metadata",
 	"component/metrics",

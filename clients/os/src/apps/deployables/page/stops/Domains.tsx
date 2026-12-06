@@ -219,7 +219,7 @@ function DomainListRow({ domain: d, site, changed, onOpen }: { domain: DomainRow
     <RecordRow
       icon={<Globe size={18} aria-hidden />}
       name={d.hostname}
-      secondary={where}
+      secondary={[d.destination === "sandbox" ? "Sandbox" : "Production", where].filter(Boolean).join(" · ")}
       state={statusLabel(d.status)}
       tone={serving ? "accent" : "muted"}
       stateExtra={changed ? <span className="os-livelist-tick">updated</span> : null}
@@ -278,6 +278,7 @@ export function DomainWizard({ site, name, domainId = "", trail, back, onLeave }
   onLeave: () => void;
 }) {
   const accounts = useAccountOptions();
+  const [destination,setDestination]=useState<"production" | "sandbox">("production");
   const [hostnameDraft, setHostname] = useState<string | null>(null);
 
   const { busy, error, outcome, add, reset } = useAddDomain();
@@ -365,7 +366,9 @@ export function DomainWizard({ site, name, domainId = "", trail, back, onLeave }
       // Bound, the name is a fact: there is nothing behind the line to open.
       openable: bound === null,
       body: bound !== null ? undefined : (
-        <Input
+        <><Select id="os-domain-destination" label="Environment" value={destination} onChange={next => setDestination(next === "sandbox" ? "sandbox" : "production")}>
+          <option value="production">Production</option><option value="sandbox">Sandbox</option>
+        </Select><Input
           id="os-domain-hostname"
           label="Domain to bind"
           value={hostname}
@@ -376,9 +379,9 @@ export function DomainWizard({ site, name, domainId = "", trail, back, onLeave }
             reset();
           }}
           onEnter={() => {
-            if (wellFormed) void add(site.id, typed);
+            if (wellFormed) void add(site.id, typed, destination);
           }}
-        />
+        /></>
       ),
     },
     ...SETUP_STEPS.map((id): Stop => {
@@ -475,7 +478,7 @@ export function DomainWizard({ site, name, domainId = "", trail, back, onLeave }
       return [
         { label: "Cancel", text: true, onAct: onLeave },
         // ABSENT, NEVER DISABLED (rule 12). The bar says what is still missing.
-        ...(wellFormed ? [{ label: "Add domain", tone: "primary" as const, busy, onAct: () => void add(site.id, typed) }] : []),
+        ...(wellFormed ? [{ label: "Add domain", tone: "primary" as const, busy, onAct: () => void add(site.id, typed, destination) }] : []),
       ];
     }
     const host = bound.hostname;

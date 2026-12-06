@@ -107,7 +107,7 @@ func (s *Service) workflowBooking(ctx context.Context, site callrules.SiteRef, t
 	if err != nil || !cfg.Insights {
 		return out, accountRefusal("workflow_insights_required")
 	}
-	if err = s.commerceConfig().admission(s.now()); err != nil {
+	if err = s.commerceConfig(site.SiteID).admission(s.now()); err != nil {
 		return out, err
 	}
 	// Pinning a skill to a booking takes the same account check as running it

@@ -56,11 +56,11 @@ var errRehydrateSkippedDisabled = errors.New("authored construct is @disabled; s
 // re-hydration matches on this prefix so it only recompiles promoted PLAIN
 // constructs into the shared registry; automation bundles keep their existing
 // owner-scoped re-arm path (authoring_rearm.go).
-const durablePromoteBundlePrefix = "mcp-promote-"
+const durablePromoteBundlePrefix = "utcp-promote-"
 
 // durablePromoteBundleTitle is the human-readable title stamped on a
 // durable-promote bundle (surfaced on the #954 management/review surfaces).
-const durablePromoteBundleTitle = "MCP durable promotion"
+const durablePromoteBundleTitle = "UTCP durable promotion"
 
 // AuditActionConstructPromoted is the audit action stamped when a plain
 // construct is durably promoted into the shared registry. lower_snake_case to
@@ -75,7 +75,7 @@ const AuditActionConstructPromoted = "authored_construct_promoted"
 // owner is the AUTHENTICATED actor promoting; it is the per-row authz owner the
 // persisted rows are stamped to (the mutations stamp ownerUserId from
 // actor.userId, so the write runs under the owner's envelope). The OWNER-ONLY
-// gate is enforced by the caller (the MCP promote handler / promoteGate); the
+// gate is enforced by the caller (the UTCP promote handler / promoteGate); the
 // core-first never-shadow invariant is enforced by PromoteAuthoredConstruct.
 //
 // Ordering: it registers into the shared registry FIRST -- that is the
@@ -129,7 +129,7 @@ type PromoteBundleResult struct {
 // propagation event).
 //
 // owner is the AUTHENTICATED actor; the OWNER-ONLY gate is enforced by the
-// caller (the gRPC handler matches the MCP promote owner gate). A bundle that
+// caller (the gRPC handler matches the UTCP promote owner gate). A bundle that
 // fails validation promotes nothing and returns OK=false with the diagnostics +
 // a non-nil error; a per-construct promote failure stops at that construct and
 // returns the error (the ones already promoted stay -- each is independently

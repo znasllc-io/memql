@@ -108,7 +108,7 @@ patches:
   - target: { kind: Deployment, name: workbench }
     patch: |
       - { op: replace, path: /spec/replicas, value: 2 }
-  - target: { kind: Deployment, name: mcp }
+  - target: { kind: Deployment, name: utcp }
     patch: |
       - { op: replace, path: /spec/replicas, value: 2 }
   - target: { kind: Deployment, name: edge }
@@ -325,11 +325,11 @@ images:
     digest: sha256:c68b33dd6fcd736a920b981555821f84498f2ec970d7a90692bb651568be9f9c
   - name: acrmemql.azurecr.io/memql-workbench
     digest: sha256:d3d849354d5615534ad74a090a42fa4b693727b9cd3dc6561aa890b5e92118d0
-  # memql-mcp (epic memql#1550) is in base, so this overlay must pin it too.
+  # memql-utcp (epic memql#1550) is in base, so this overlay must pin it too.
   # This all-zeros digest keeps the digest-pin gate green and fails closed if
-  # ever reconciled. Decide whether to expose MCP (separate review) and pin a
+  # ever reconciled. Decide whether to expose UTCP (separate review) and pin a
   # real digest when it ships.
-  - name: acrmemql.azurecr.io/memql-mcp
+  - name: acrmemql.azurecr.io/memql-utcp
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 
 components:

@@ -258,3 +258,44 @@ func TestAPromotionIsStillRefusedWithoutItsStoredCandidate(t *testing.T) {
 		})
 	}
 }
+
+func TestWebCandidateConcurrentPublishAndPromotion(t *testing.T) {
+	eng, db, ctx, account := candidateTestPerson(t, "cand-race")
+	for i := 0; i < 8; i++ {
+		site := newCandidateTestSite(t, eng, db, ctx, account, "candidate-race", "spa")
+		site.must("stage", site.setCandidate("v2"))
+		start := make(chan struct{})
+		published, promoted := make(chan error, 1), make(chan error, 1)
+		go func() { <-start; published <- site.setCandidate("v3") }()
+		go func() { <-start; promoted <- site.promote("v2") }()
+		close(start)
+		p, q := <-published, <-promoted
+		if p != nil && !IsRowVersionChanged(p) {
+			t.Fatal(p)
+		}
+		if q != nil && !IsRowVersionChanged(q) && !strings.Contains(q.Error(), PreviewRefusalCandidateMoved) {
+			t.Fatal(q)
+		}
+		switch {
+		case p == nil && q == nil:
+			site.expectRow("v2", "v3")
+		case p == nil:
+			site.expectRow("v1", "v3")
+		case q == nil:
+			site.expectRow("v2", "")
+		default:
+			t.Fatal("neither write committed")
+		}
+	}
+}
+
+func TestSandboxCanRebuildPublishedBytesWithoutLosingNewerCandidate(t *testing.T) {
+	eng, db, ctx, account := candidateTestPerson(t, "cand-identical")
+	site := newCandidateTestSite(t, eng, db, ctx, account, "same-bytes", "spa")
+	site.must("rebuild unchanged bytes", site.setCandidate("v1"))
+	site.must("advance sandbox", site.setCandidate("v2"))
+	if err := site.promote("v1"); err == nil || !strings.Contains(err.Error(), PreviewRefusalCandidateMoved) {
+		t.Fatalf("stale promotion of the serving ref: %v", err)
+	}
+	site.expectRow("v1", "v2")
+}

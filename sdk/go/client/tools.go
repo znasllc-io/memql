@@ -10,9 +10,9 @@ import (
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 )
 
-// tools.go -- the MCP-shaped tool RPC surface. memql#174.
+// tools.go -- the native gRPC tool surface. memql#174.
 //
-// Hand-rolled (parallels concept_browser.go) because the MCP wire
+// Hand-rolled (parallels concept_browser.go) because the native wire
 // messages -- ListToolsMsg / CallToolMsg -- are not DSL queries /
 // mutations. They're the gRPC envelope for the tool-call portion of
 // the agent loop, so sdk-gen has no input to generate from. Every
@@ -45,7 +45,7 @@ type ToolDefinition struct {
 }
 
 // ListToolsArgs is the optional argument shape for ListTools. Cursor
-// is the MCP pagination token; pass "" for the first page.
+// is the opaque pagination token; pass "" for the first page.
 type ListToolsArgs struct {
 	Cursor string
 }
@@ -66,7 +66,7 @@ type CallToolArgs struct {
 
 // ToolResultContent is one content fragment of a tool's reply.
 // Type discriminates: "text" / "image" / "resource". Fields populate
-// per type per MCP spec.
+// per protobuf content type.
 type ToolResultContent struct {
 	Type     string
 	Text     string

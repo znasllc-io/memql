@@ -19,7 +19,7 @@ import (
 // zero" with no scope at all. So the one audience that needed the qualifier was
 // the one audience structurally unable to see it, and a rule written from the
 // sentence they COULD see fires forever on bff, cognition, agent, planner,
-// workbench, mcp and edge -- burying the single condition the metric exists to
+// workbench, utcp and edge -- burying the single condition the metric exists to
 // surface under seven node types' worth of permanent noise.
 //
 // Found by reading /metrics on a live cluster during memql#3784: bff reported

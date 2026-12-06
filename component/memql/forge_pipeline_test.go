@@ -219,7 +219,7 @@ func TestForgeOwnerFastTrack(t *testing.T) {
 //     needs_approval (the validation act); a reader may not. `developer` is a
 //     literal cluster role and was missing from BOTH this authority and the
 //     old forgeDeveloper spec until memql#4112 -- a gap that presented as an
-//     empty queue, not as a refusal, because the MCP tool gate admitted the
+//     empty queue, not as a refusal, because the UTCP tool gate admitted the
 //     call and the row filter then matched nothing. The tier is a rank floor
 //     now (memql#5438), and TestForgeDeveloperTierIsOneFloor holds the tools,
 //     the queue and this rule to the same one.

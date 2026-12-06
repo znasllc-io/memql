@@ -1,6 +1,9 @@
 package airoute
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // The runnable set is CLOSED and it is declared here rather than in
 // component/worker, because the DSL parser has to refuse `app:<id>` for an id
@@ -8,11 +11,9 @@ import "testing"
 // component/worker imports component/language.
 func TestRunnableAppsIsClosedAndSorted(t *testing.T) {
 	apps := RunnableApps()
-	if len(apps) != 2 {
-		t.Fatalf("RunnableApps() = %v, want exactly the two the engine drives", apps)
-	}
-	if apps[0] != AppClaudeCode || apps[1] != AppCodex {
-		t.Fatalf("RunnableApps() = %v, want [%q %q] in sorted order", apps, AppClaudeCode, AppCodex)
+	want := []string{AppClaudeCode, AppCodex, AppKimiCode}
+	if !slices.Equal(apps, want) {
+		t.Fatalf("RunnableApps() = %v, want %v", apps, want)
 	}
 	for _, id := range apps {
 		if !IsRunnableApp(id) {

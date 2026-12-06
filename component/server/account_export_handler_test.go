@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/identity/verifier"
 	"github.com/znasllc-io/memql/core/httpstream"
 )
 
@@ -136,15 +137,23 @@ func newTestExportHandler(d AccountExportDownloads) *AccountExportHandler {
 	})
 }
 
-// personContext is a person's own signed-in session, as the server's
-// authentication leaves it in the request context.
+// personContext is a person's own signed-in session as the bff's HTTP
+// authentication leaves it in the request context: the verified claims and the
+// token info built from them (verifier.AttachToContext, which
+// verifier.HTTPMiddleware calls) and NO AccessContext, which no HTTP middleware
+// attaches. The handler resolves the caller from the claims itself.
+//
+// This helper used to stamp auth.ContextWithAccess beside the claims. That is a
+// context only server-side on-behalf-of code builds, and it hid that the route
+// refused every real caller (account_export_verified_claims_test.go). Do not put
+// an AccessContext back: a test that needs the borrowed or anonymous shapes
+// builds them by name, as TestAccountExportRefusalsAreAllTheSame404 does.
 func personContext(role auth.Role, extraClaims map[string]any) context.Context {
 	claims := map[string]any{"sub": exportPerson, "role": string(role)}
 	for k, v := range extraClaims {
 		claims[k] = v
 	}
-	ctx := auth.ContextWithClaims(context.Background(), claims)
-	return auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: exportPerson, Role: role})
+	return verifier.AttachToContext(context.Background(), verifiedClaimsOf(claims))
 }
 
 func exportRequest(ctx context.Context, method, path, rangeHeader string) *http.Request {

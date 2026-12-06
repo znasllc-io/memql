@@ -33,7 +33,7 @@ func TestDelegatedSourceReadsRenewProgressAcrossReplicas(t *testing.T) {
 			args["nativeResultEvidence"] = workstate.ArtifactHash(map[string]any{"claimed": "A fabricated result cannot renew work."})
 		}
 		// These are the same executed-result and durable-record seams used by
-		// Apps/MCP, not a synthetic tool_result observation or model assertion.
+		// Apps/UTCP, not a synthetic tool_result observation or model assertion.
 		require.NoError(t, a.eng.RecordDelegatedToolSource(ctx, tool, args, raw))
 		return raw
 	}

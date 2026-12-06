@@ -25,7 +25,7 @@ import (
 // bare name, and a directory the user can write to must never shadow them.
 func TestServicePath_AppendsTheAppDirectoriesAfterTheSystemOnes(t *testing.T) {
 	got := servicePath(launchdDefaultPath, "/Users/someone")
-	want := "/usr/bin:/bin:/usr/sbin:/sbin:/Users/someone/.local/bin:/Users/someone/.claude/local:/opt/homebrew/bin:/usr/local/bin"
+	want := "/usr/bin:/bin:/usr/sbin:/sbin:/Users/someone/.local/bin:/Users/someone/.claude/local:/Users/someone/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin"
 	if got != want {
 		t.Errorf("servicePath = %q\nwant           %q", got, want)
 	}
@@ -37,7 +37,7 @@ func TestServicePath_AppendsTheAppDirectoriesAfterTheSystemOnes(t *testing.T) {
 func TestServicePath_NeverMovesOrRepeatsAnEntry(t *testing.T) {
 	current := "/opt/homebrew/bin:/Users/someone/.local/bin:/usr/bin:/bin"
 	got := servicePath(current, "/Users/someone")
-	want := current + ":/Users/someone/.claude/local:/usr/local/bin"
+	want := current + ":/Users/someone/.claude/local:/Users/someone/.kimi-code/bin:/usr/local/bin"
 	if got != want {
 		t.Errorf("servicePath = %q\nwant           %q", got, want)
 	}
@@ -118,7 +118,7 @@ func TestLaunchAgentPlist_CarriesTheServicePath(t *testing.T) {
 	home := "/Users/some & one"
 	plist := launchAgentPlist("com.znasllc.memql-worker", "/Applications/MemQL.app/Contents/MacOS/MemQL", "", home+"/.memql/state", home)
 	want := "<key>PATH</key>\n        <string>" +
-		"/usr/bin:/bin:/usr/sbin:/sbin:/Users/some &amp; one/.local/bin:/Users/some &amp; one/.claude/local:/opt/homebrew/bin:/usr/local/bin" +
+		"/usr/bin:/bin:/usr/sbin:/sbin:/Users/some &amp; one/.local/bin:/Users/some &amp; one/.claude/local:/Users/some &amp; one/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin" +
 		"</string>"
 	if !strings.Contains(plist, want) {
 		t.Errorf("plist has no escaped service PATH; want\n%s\nin\n%s", want, plist)

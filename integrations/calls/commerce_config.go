@@ -1,16 +1,17 @@
 package calls
 
 import (
+	"encoding/json"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/integrations/calls/providers"
 )
 
-// CommerceConfig is an explicit simulation/sandbox admission envelope. Values
-// are ceilings, not a profit forecast. Live payments are deliberately refused.
+// CommerceConfig bounds new payment and verification effects for the resolved site.
 // AvailableCash excludes pending processor payouts; ProtectedCents includes the
 // owner's cash cushion and expected tax/refund/dispute obligations. FixedCents
 // covers already-committed infrastructure. A missing or stale observation closes
@@ -31,21 +32,52 @@ type CommerceConfig struct {
 	Invalid                                                                                      bool
 }
 
-func (s *Service) commerceConfig() CommerceConfig {
+func (s *Service) commerceConfig(siteID string) CommerceConfig {
 	if s.commerce != nil {
 		return s.commerce()
 	}
+	destinations, err := callrules.InstalledDestinations()
+	if err != nil {
+		return CommerceConfig{Mode: providers.Disabled, Invalid: true}
+	}
 	mode := providers.Mode(strings.TrimSpace(os.Getenv("MEMQL_CALLS_COMMERCE_MODE")))
+	switch {
+	case destinations.Website != "":
+		switch siteID {
+		case destinations.Sandbox:
+			mode = providers.Mock
+		case destinations.Production: // An operator explicitly enables live effects after wiring keys.
+			if mode != providers.Live {
+				// A configured public destination always enforces the live commerce gates.
+				// Missing its configuration must not admit legacy, unmetered hosting.
+				return CommerceConfig{Mode: providers.Live, Invalid: true}
+			}
+		default:
+			mode = providers.Disabled
+		}
+	case mode == providers.Live:
+		mode = providers.Disabled
+	}
 	if mode == "" || mode == providers.Disabled {
 		return CommerceConfig{Mode: providers.Disabled}
 	}
 	c := CommerceConfig{Mode: mode}
-	if mode != providers.Mock && mode != providers.Sandbox {
+	if mode != providers.Mock && mode != providers.Sandbox && mode != providers.Live {
 		c.Invalid = true
 		return c
 	}
+	// The sandbox limits may describe fictitious funds. A live provider must
+	// only admit new commitments against the separately installed observation.
+	setting := func(name string) string { return os.Getenv("MEMQL_CALLS_COMMERCE_" + name) }
+	if mode == providers.Live {
+		var observation map[string]string
+		if err := json.Unmarshal([]byte(os.Getenv("MEMQL_CALLS_COMMERCE_LIVE_ENVELOPE")), &observation); err != nil {
+			c.Invalid = true
+		}
+		setting = func(name string) string { return observation[name] }
+	}
 	parse := func(name string) int64 {
-		n, err := strconv.ParseInt(os.Getenv("MEMQL_CALLS_COMMERCE_"+name), 10, 64)
+		n, err := strconv.ParseInt(setting(name), 10, 64)
 		if err != nil || n < 0 || n > 1000000000 {
 			c.Invalid = true
 		}
@@ -64,12 +96,11 @@ func (s *Service) commerceConfig() CommerceConfig {
 	c.MaxVerificationAttempts = int(parse("MAX_VERIFICATION_ATTEMPTS"))
 	c.MaxOpenCalls = int(parse("MAX_OPEN_CALLS"))
 	c.MaxParticipants = int(parse("MAX_PARTICIPANTS"))
-	var err error
-	c.ValidUntil, err = time.Parse(time.RFC3339, os.Getenv("MEMQL_CALLS_COMMERCE_VALID_UNTIL"))
+	c.ValidUntil, err = time.Parse(time.RFC3339, setting("VALID_UNTIL"))
 	if err != nil {
 		c.Invalid = true
 	}
-	if mode == providers.Sandbox {
+	if mode == providers.Sandbox || mode == providers.Live {
 		c.Payments, err = providers.NewStripe(providers.StripeConfig{Mode: mode, SecretKey: os.Getenv("MEMQL_CALLS_STRIPE_SECRET_KEY"), WebhookSecret: os.Getenv("MEMQL_CALLS_STRIPE_WEBHOOK_SECRET")})
 		if err != nil {
 			c.Invalid = true
@@ -92,7 +123,7 @@ func (c CommerceConfig) admission(now time.Time) error {
 	if !c.enabled() {
 		return accountRefusal("commerce_disabled")
 	}
-	if c.Invalid || (c.Mode != providers.Mock && c.Mode != providers.Sandbox) || c.VerificationUnitCents <= 0 || c.FulfillmentReserveBPS < 1 || c.FulfillmentReserveBPS > 10000 || c.MaxAccounts < 1 || c.MaxAccounts >= 1000 || c.MaxVerificationAttempts < 1 || c.MaxVerificationAttempts > 20 || c.MaxPendingVerifications < 1 || c.MaxOpenCalls < 1 || c.MaxParticipants < 1 {
+	if c.Invalid || (c.Mode != providers.Mock && c.Mode != providers.Sandbox && c.Mode != providers.Live) || c.VerificationUnitCents <= 0 || c.FulfillmentReserveBPS < 1 || c.FulfillmentReserveBPS > 10000 || c.MaxAccounts < 1 || c.MaxAccounts >= 1000 || c.MaxVerificationAttempts < 1 || c.MaxVerificationAttempts > 20 || c.MaxPendingVerifications < 1 || c.MaxOpenCalls < 1 || c.MaxParticipants < 1 {
 		return accountRefusal("admission_unavailable")
 	}
 	if c.ValidUntil.IsZero() || !now.Before(c.ValidUntil) {

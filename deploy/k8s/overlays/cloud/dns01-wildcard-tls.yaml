@@ -17,7 +17,7 @@
 # memql-front-door-tls for the role hosts, the portal and the apex; this issuer issues
 # ONE additional certificate for the sites plane. Two consequences worth having:
 #
-#   - the reversal cannot regress sign-in. api / identity / mcp / portal terminate with a
+#   - the reversal cannot regress sign-in. api / identity / utcp / portal terminate with a
 #     Secret this file does not touch, so a DNS-01 misconfiguration cannot reach them.
 #   - the failure mode is exactly today's. Until the placeholders below are real the
 #     Certificate never becomes Ready, memql-wildcard-tls is never written, and

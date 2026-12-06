@@ -18,7 +18,7 @@
 //       shell.*        process execution        (shell.exec, shell.script)
 //       http.*         outbound HTTP            (http.get, http.post)
 //       integration.*  a named integration      (integration.<domain>.<fn>)
-//       mcp.*          an MCP tool invocation   (mcp.<tool>)
+//       utcp.*          an UTCP tool invocation   (utcp.<tool>)
 //
 //   - @sideEffect("read"|"write"|"exec") lives HERE. This is the
 //     UNSPOOFABLE side-effect classification (ADR §7): an authored or

@@ -16,11 +16,11 @@ package annotations
 
 // docDisabled is @disabled on every construct that takes it (one doc, so the
 // page prints it once). The paths: functions() and help() in
-// component/memql/executor_builtin.go; MCP promotion and function-backed tool
-// registration in mcp_promote.go and function_tools.go; the call refusal in
+// component/memql/executor_builtin.go; UTCP promotion and function-backed tool
+// registration in utcp_promote.go and function_tools.go; the call refusal in
 // engine.go and function_validator.go; the builtin executor check in
 // executor_builtin.go; automations in automations/scheduler.go, run_relay.go,
-// server/server.go and app/mcp_automation_runner.go; the load skips in
+// server/server.go and app/utcp_automation_runner.go; the load skips in
 // unified_kinds_loader.go (tool, seed, prompt, provider), unified_spec_loader.go
 // and spec_converter.go (spec, trait), actions/loader.go (action) and
 // rule_registry.go (rule); capabilities in capability_loader.go and
@@ -31,12 +31,12 @@ const docDisabled = "Takes the construct out of service without deleting it. Eve
 	"is an accepted no-op, so `@disabled` is the only off switch. A disabled construct stays in the tree, is still maintained, " +
 	"and must stay valid, because re-enabling it is only removing the annotation. What it does depends on the construct:\n" +
 	"\n" +
-	"- A disabled query, mutation, logic or builtin is hidden from `functions()` and from the MCP surface, its `@mcp` tool " +
+	"- A disabled query, mutation, logic or builtin is hidden from `functions()` and from the UTCP surface, its `@utcp` tool " +
 	"included, and a direct call is refused with `function \"name\" is disabled`; `help()` still describes it, reporting " +
 	"`\"enabled\": false`. A disabled builtin also skips the check that its Go executor exists, so a builtin whose executor " +
 	"is gone can be disabled without refusing boot.\n" +
-	"- A disabled automation is neither scheduled nor subscribed to its trigger, is dropped from the MCP surface, and is " +
-	"refused on every manual run path: the MCP dry run and live run, the run relay and the HTTP trigger.\n" +
+	"- A disabled automation is neither scheduled nor subscribed to its trigger, is dropped from the UTCP surface, and is " +
+	"refused on every manual run path: the UTCP dry run and live run, the run relay and the HTTP trigger.\n" +
 	"- A disabled tool, seed, prompt, provider, action, spec or trait is skipped at load. A tool is not registered, and its " +
 	"name stays reserved so no ungoverned tool is generated from the function behind it. A seed is never materialised and a " +
 	"prompt never registers. A provider is not registered and no auth is resolved for it, and on a `@base` provider it skips " +

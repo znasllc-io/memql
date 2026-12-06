@@ -7,40 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
-// claudegrant_test.go pins what a Claude Code turn is ALLOWED to do, and the
-// two environment facts its MCP connection depends on.
-//
-// The grant is the machine owner's decision, not the user's settings file:
-// inside a session Claude Code may edit files and run shell commands inside
-// the session workspace, and call MemQL's tools over MCP -- nothing else, and
-// nothing a personal ~/.claude/settings.json adds or takes away. Every part
-// of that lives in the argv, so the argv is asserted from the fake's own log
-// for the reason the rest of this package does: a flag this client believes
-// it passed and did not is invisible from this side of the fork, and a
-// missing one fails SILENTLY -- the turn runs under whatever the user's
-// settings say.
-
-// claudeInitWithMCP is an init event carrying `mcp_servers`.
-//
-// NOT A RECORDING, unlike the fixtures beside it, and said so: recording one
-// means running a real prompt against a real MCP server. The shape is read
-// from the claude 2.1.283 binary itself -- its init builder emits
-// `mcp_servers: [{name, status}]` beside `cwd`, `session_id`, `model` and
-// `permissionMode`, and its status enum is connected / failed / needs-auth /
-// pending / disabled. STATUS is substituted per case.
 const claudeInitWithMCP = `{"type":"system","subtype":"init","cwd":"/w","session_id":"sess-mcp","tools":["Bash","Edit","Read","mcp__memql__query"],"mcp_servers":[{"name":"memql","status":"STATUS"}],"model":"claude-haiku-4-5-20251001","permissionMode":"dontAsk"}`
 
 // claudeAfterInit is the rest of a turn that got past its init event.
 const claudeAfterInit = `{"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"text","text":"pong"}]},"parent_tool_use_id":null,"session_id":"sess-mcp"}
 {"type":"result","subtype":"success","is_error":false,"num_turns":1,"session_id":"sess-mcp","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1},"result":"pong"}`
-
-func initWithMCPStatus(server, status string) string {
-	line := strings.Replace(claudeInitWithMCP, "STATUS", status, 1)
-	return strings.Replace(line, `"name":"memql"`, `"name":"`+server+`"`, 1)
-}
 
 // separatorAt is the index of the `--` that ends option parsing.
 func separatorAt(t *testing.T, argv []string) int {
@@ -74,8 +47,6 @@ func TestClaudeHeadlessArgvCarriesTheSessionGrant(t *testing.T) {
 	if !hasArg(options, "--setting-sources=") {
 		t.Errorf("--setting-sources= is missing, so ~/.claude/settings.json decides what this session may do: %v", argv)
 	}
-	// No MCP server but the session's own. A user's global servers would
-	// ride a session somebody else started, on their credentials.
 	if !hasArg(options, "--strict-mcp-config") {
 		t.Errorf("--strict-mcp-config is missing, so the user's own MCP servers load too: %v", argv)
 	}
@@ -87,7 +58,7 @@ func TestClaudeHeadlessArgvCarriesTheSessionGrant(t *testing.T) {
 	// The file tools are granted under the workspace only (a CLI rule's "/"
 	// is the working directory), and the MemQL server whole. Bash is not
 	// here on purpose: it is approved only through the sandbox below.
-	if got := argValue(t, options, "--allowedTools"); got != "Edit(/**) Read(/**) mcp__memql" {
+	if got := argValue(t, options, "--allowedTools"); got != "Edit(/**) Read(/**)" {
 		t.Errorf("--allowedTools = %q, want exactly the workspace file tools and the MemQL server", got)
 	}
 
@@ -121,13 +92,9 @@ func TestClaudeHeadlessArgvCarriesTheSessionGrant(t *testing.T) {
 	}
 }
 
-// TestClaudeHeadlessGrantHoldsWithoutAnMCPConfig: a session with no MCP
-// configuration still loads NO MCP server -- strict with nothing to load is
-// "none", where dropping the flag would be "the user's".
-func TestClaudeHeadlessGrantHoldsWithoutAnMCPConfig(t *testing.T) {
+func TestClaudeUsesOnlyTheSessionGrant(t *testing.T) {
 	bin, log := fakeClaude(t, prints(claudePongTurn))
 	spec := claudeSpec(t, bin)
-	spec.MCPConfigPath = ""
 	h := startClaude(t, spec)
 
 	if _, err := h.Turn(context.Background(), "say pong", &recorder{}); err != nil {
@@ -142,11 +109,6 @@ func TestClaudeHeadlessGrantHoldsWithoutAnMCPConfig(t *testing.T) {
 	}
 }
 
-// TestClaudeHeadlessPinsTheCertStore: Claude Code must trust the system
-// store as well as its bundled roots, because a local cluster's MCP endpoint
-// is signed by an mkcert CA that lives only in the system keychain. It is
-// PINNED -- the worker's own environment does not get a say, because a
-// narrower value there is a session that silently has no MemQL tools.
 func TestClaudeHeadlessPinsTheCertStore(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_CERT_STORE", "bundled")
 	seen := filepath.Join(t.TempDir(), "cert-store")
@@ -162,73 +124,6 @@ func TestClaudeHeadlessPinsTheCertStore(t *testing.T) {
 	}
 	if string(got) != "bundled,system" {
 		t.Errorf("CLAUDE_CODE_CERT_STORE = %q, want bundled,system whatever the worker's own environment says", got)
-	}
-}
-
-// TestClaudeHeadlessMCPServerThatCannotServeFailsTheTurn: an init event that
-// says MemQL's server FAILED or NEEDS AUTH ends the turn at once, naming the
-// server and the status. The process is stopped rather than left to run a
-// whole turn without a single MemQL tool -- on somebody's subscription, to
-// produce an answer the caller would read as MemQL's.
-func TestClaudeHeadlessMCPServerThatCannotServeFailsTheTurn(t *testing.T) {
-	for _, status := range []string{"failed", "needs-auth"} {
-		t.Run(status, func(t *testing.T) {
-			// After the init line the fake would sit for a minute; only a
-			// turn that stopped it returns in time.
-			bin, _ := fakeClaude(t, prints(initWithMCPStatus("memql", status))+"exec sleep 60\n")
-			h := startClaude(t, claudeSpec(t, bin))
-
-			done := make(chan error, 1)
-			go func() {
-				_, err := h.Turn(context.Background(), "use a memql tool", &recorder{})
-				done <- err
-			}()
-			var err error
-			select {
-			case err = <-done:
-			case <-time.After(20 * time.Second):
-				t.Fatal("the turn kept running after MemQL's MCP server reported it cannot serve")
-			}
-			if err == nil {
-				t.Fatalf("a turn whose MemQL server reported %q reported success", status)
-			}
-			for _, want := range []string{`"memql"`, status} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("err = %v, want it to name %s", err, want)
-				}
-			}
-		})
-	}
-}
-
-// TestClaudeHeadlessMCPServerStillConnectingIsNotAFailure: `pending` is a
-// server still connecting when the init event was printed. Claude Code
-// finishes the connection on its own, and failing on it would fail every
-// turn whose MCP endpoint answers a little slower than the app starts.
-func TestClaudeHeadlessMCPServerStillConnectingIsNotAFailure(t *testing.T) {
-	for _, status := range []string{"pending", "connected"} {
-		t.Run(status, func(t *testing.T) {
-			bin, _ := fakeClaude(t, prints(initWithMCPStatus("memql", status)+"\n"+claudeAfterInit))
-			h := startClaude(t, claudeSpec(t, bin))
-			res, err := h.Turn(context.Background(), "use a memql tool", &recorder{})
-			if err != nil {
-				t.Fatalf("a %s MemQL server failed the turn: %v", status, err)
-			}
-			if res.Text != "pong" {
-				t.Errorf("Text = %q, want the turn's answer", res.Text)
-			}
-		})
-	}
-}
-
-// TestClaudeHeadlessOnlyMemQLsServerDecides: a server that is not MemQL's
-// (a machine's managed configuration can add one) failing does not cost the
-// session MemQL's tools, so it does not fail the turn.
-func TestClaudeHeadlessOnlyMemQLsServerDecides(t *testing.T) {
-	bin, _ := fakeClaude(t, prints(initWithMCPStatus("someone-elses", "failed")+"\n"+claudeAfterInit))
-	h := startClaude(t, claudeSpec(t, bin))
-	if _, err := h.Turn(context.Background(), "use a memql tool", &recorder{}); err != nil {
-		t.Fatalf("another server's failure failed the turn: %v", err)
 	}
 }
 

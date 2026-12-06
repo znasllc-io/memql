@@ -491,7 +491,7 @@ export interface ReadPackFilePayload {
   path: string;
 }
 
-// MCP-shaped tool RPC envelopes. memql#174. ListTools / CallTool are
+// Native tool RPC envelopes. memql#174. ListTools / CallTool are
 // outbound (consumer -> server). There is no inbound half: client-
 // executed tools ran in the connected browser and reached it over the
 // client-tool relay, which went with the conversational product
@@ -644,7 +644,14 @@ export interface QueryResultPayload {
 
 export interface QueryErrorPayload {
   requestId: string;
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string; metadata?: Record<string, string> };
+}
+
+/** Keep the public support reference attached to the same error for all callers. */
+export function queryFailure(operation: string, payload: QueryErrorPayload): Error & { errorId?: string } {
+  const failure = new Error(`${operation}: ${payload.error?.message ?? "(no message)"}`);
+  const errorId = payload.error?.metadata?.errorId;
+  return errorId ? Object.assign(failure, { errorId }) : failure;
 }
 
 export interface EventPayload {
@@ -1372,7 +1379,7 @@ export interface ReadPackFileResultPayload {
   found?: boolean;
 }
 
-// MCP tool reply envelopes.
+// Native tool reply envelopes.
 
 export interface ToolDefinitionWire {
   name?: string;

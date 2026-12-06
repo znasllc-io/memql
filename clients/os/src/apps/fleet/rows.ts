@@ -1091,7 +1091,7 @@ export interface AppSessionDetailRow extends AppSessionRow {
   transcriptTruncated: boolean;
   producedArtifactIds: string[];
   appSessionRef: string;
-  mcpEndpoint: string;
+  utcpEndpoint: string;
   credentialExpiresAt: string;
   errorMessage: string;
   cancelReason: string;
@@ -1173,7 +1173,7 @@ export function appSessionDetailFromRow(raw: Row): AppSessionDetailRow {
     transcriptTruncated: row["transcriptTruncated"] === true,
     producedArtifactIds: stringList(row, "producedArtifactIds"),
     appSessionRef: rowString(row, "appSessionRef"),
-    mcpEndpoint: rowString(row, "mcpEndpoint"),
+    utcpEndpoint: rowString(row, "utcpEndpoint"),
     credentialExpiresAt: rowString(row, "credentialExpiresAt"),
     errorMessage: rowString(row, "errorMessage"),
     cancelReason: rowString(row, "cancelReason"),

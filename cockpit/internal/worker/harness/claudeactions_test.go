@@ -9,22 +9,6 @@ import (
 	"testing"
 )
 
-// claudeactions_test.go drives the Claude Code client against RECORDED
-// tool traffic and asserts the recording it produces.
-//
-// Every fixture was captured from claude 2.1.270 on 2026-09-13 by running
-// the real binary in a scratch directory holding notes.txt, with one stdio
-// MCP server named `echo` whose one tool echoes its text back. The lines
-// are trimmed to the fields a reader here could care about: the workspace
-// path is shortened to /w, and the thinking, hook, rate-limit and
-// thinking_tokens lines are dropped. Everything else -- including the
-// ToolSearch call Claude Code makes to load the deferred MCP tool before
-// it can call it -- is as printed.
-
-// claudeRecordedTurn is `claude -p --output-format stream-json --verbose
-// --model haiku --mcp-config <echo> --allowedTools "Read Bash Write Edit
-// mcp__echo__echo" -- "<read notes.txt; run ls -1; run a command that
-// exits 3; write out.txt; edit it; call the echo tool with ping>"`.
 const claudeRecordedTurn = `{"type":"system","subtype":"init","cwd":"/w","session_id":"sess-rec","claude_code_version":"2.1.270","model":"claude-haiku-4-5-20251001","permissionMode":"default"}
 {"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"text","text":"I'll execute these steps in order. Starting with step 1:"}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
 {"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01UJqot242Qo8TW9Y6KgRamm","name":"Read","input":{"file_path":"/w/notes.txt"}}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
@@ -37,9 +21,9 @@ const claudeRecordedTurn = `{"type":"system","subtype":"init","cwd":"/w","sessio
 {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01ULvDD2AmfTHJ8V4GN3ESkH","type":"tool_result","content":"File created successfully at: /w/out.txt (file state is current in your context \u2014 no need to Read it back)"}]},"parent_tool_use_id":null,"session_id":"sess-rec","tool_use_result":{"type":"create","filePath":"/w/out.txt","content":"hello","structuredPatch":[],"originalFile":null,"userModified":false}}
 {"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_018Ru4q14KCxHfuz6PU77qPD","name":"Edit","input":{"replace_all":false,"file_path":"/w/out.txt","old_string":"hello","new_string":"goodbye"}}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
 {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_018Ru4q14KCxHfuz6PU77qPD","type":"tool_result","content":"The file /w/out.txt has been updated successfully. (file state is current in your context \u2014 no need to Read it back)"}]},"parent_tool_use_id":null,"session_id":"sess-rec","tool_use_result":{"filePath":"/w/out.txt","oldString":"hello","newString":"goodbye","originalFile":"hello","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-hello","\\ No newline at end of file","+goodbye","\\ No newline at end of file"]}],"userModified":false,"replaceAll":false}}
-{"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01GbW6bALaYNmPfoiRmcHaNL","name":"ToolSearch","input":{"query":"select:mcp__echo__echo","max_results":1}}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
-{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01GbW6bALaYNmPfoiRmcHaNL","content":[{"type":"tool_reference","tool_name":"mcp__echo__echo"}]}]},"parent_tool_use_id":null,"session_id":"sess-rec","tool_use_result":{"matches":["mcp__echo__echo"],"query":"select:mcp__echo__echo","total_deferred_tools":117}}
-{"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01U1dXc3Da8DmxEaxmw4wQyf","name":"mcp__echo__echo","input":{"text":"ping"}}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
+{"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01GbW6bALaYNmPfoiRmcHaNL","name":"ToolSearch","input":{"query":"select:ExampleTool","max_results":1}}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01GbW6bALaYNmPfoiRmcHaNL","content":[{"type":"tool_reference","tool_name":"ExampleTool"}]}]},"parent_tool_use_id":null,"session_id":"sess-rec","tool_use_result":{"matches":["ExampleTool"],"query":"select:ExampleTool","total_deferred_tools":117}}
+{"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01U1dXc3Da8DmxEaxmw4wQyf","name":"ExampleTool","input":{"text":"ping"}}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
 {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01U1dXc3Da8DmxEaxmw4wQyf","type":"tool_result","content":[{"type":"text","text":"echo: ping"}]}]},"parent_tool_use_id":null,"session_id":"sess-rec","tool_use_result":[{"type":"text","text":"echo: ping"}]}
 {"type":"assistant","message":{"type":"message","role":"assistant","content":[{"type":"text","text":"done"}]},"parent_tool_use_id":null,"session_id":"sess-rec"}
 {"type":"result","subtype":"success","is_error":false,"num_turns":8,"session_id":"sess-rec","total_cost_usd":0.0542359,"usage":{"input_tokens":68,"output_tokens":1657},"result":"done"}`
@@ -109,7 +93,7 @@ func TestClaudeRecordsOneActionPerCompletedCall(t *testing.T) {
 		{"toolu_01ULvDD2AmfTHJ8V4GN3ESkH", ActionFSWrite, "Write", "absent", "false", "string"},
 		{"toolu_018Ru4q14KCxHfuz6PU77qPD", ActionFSWrite, "Edit", "absent", "false", "string"},
 		{"toolu_01GbW6bALaYNmPfoiRmcHaNL", ActionAgent, "ToolSearch", "absent", "false", "array"},
-		{"toolu_01U1dXc3Da8DmxEaxmw4wQyf", ActionMCP, "mcp__echo__echo", "absent", "false", "string"},
+		{"toolu_01U1dXc3Da8DmxEaxmw4wQyf", ActionOther, "ExampleTool", "absent", "false", "string"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("recorded %d actions, want one per completed call (%d): %+v", len(got), len(want), got)
@@ -137,7 +121,7 @@ func TestClaudeRecordsOneActionPerCompletedCall(t *testing.T) {
 		}
 	}
 
-	read, ls, write, edit, mcp := got[0], got[1], got[3], got[4], got[6]
+	read, ls, write, edit, other := got[0], got[1], got[3], got[4], got[6]
 	// The Read carries what its record says the app got -- the file's
 	// text without the line numbers the model is shown -- for the session
 	// to compare with the file.
@@ -155,15 +139,12 @@ func TestClaudeRecordsOneActionPerCompletedCall(t *testing.T) {
 			t.Errorf("%s contents = %+v", w.AppTool, w.Contents)
 		}
 	}
-	if mcp.MCP == nil || *mcp.MCP != (MCPTarget{Server: "echo", Tool: "echo"}) {
-		t.Errorf("mcp target = %+v", mcp.MCP)
-	}
-	if mcp.ResultDigest != Digest([]byte("echo: ping")) {
-		t.Errorf("mcp digest %s, want the single text block's text", mcp.ResultDigest)
+	if other.ResultDigest != Digest([]byte("echo: ping")) {
+		t.Errorf("other digest %s, want the single text block's text", other.ResultDigest)
 	}
 	var args map[string]any
-	if err := json.Unmarshal(mcp.Args, &args); err != nil || args["text"] != "ping" {
-		t.Errorf("mcp args = %s, want the input whole", mcp.Args)
+	if err := json.Unmarshal(other.Args, &args); err != nil || args["text"] != "ping" {
+		t.Errorf("other args = %s, want the input whole", other.Args)
 	}
 }
 
@@ -365,28 +346,16 @@ func TestClaudeRepeatedResultIsRecordedOnce(t *testing.T) {
 	}
 }
 
-func TestClaudeKindsAndMCPTargets(t *testing.T) {
+func TestClaudeToolKinds(t *testing.T) {
 	for name, want := range map[string]string{
 		"Bash": ActionExec, "Read": ActionFSRead, "Grep": ActionFSRead, "Write": ActionFSWrite,
 		"NotebookEdit": ActionFSWrite, "WebFetch": ActionFetch, "ToolSearch": ActionAgent,
-		"StructuredOutput": ActionAgent, "Task": ActionAgent, "mcp__memql__query": ActionMCP,
+		"StructuredOutput": ActionAgent, "Task": ActionAgent, "OtherProviderTool": ActionOther,
 		"PushNotification": ActionOther, "CronCreate": ActionOther, "SomethingNew": ActionOther,
 	} {
 		if got := claudeKind(name); got != want {
 			t.Errorf("claudeKind(%q) = %q, want %q", name, got, want)
 		}
 	}
-	for name, want := range map[string]*MCPTarget{
-		"mcp__echo__echo":                 {Server: "echo", Tool: "echo"},
-		"mcp__claude_ai_Gmail__get_draft": {Server: "claude_ai_Gmail", Tool: "get_draft"},
-		"mcp__memql__query":               {Server: "memql", Tool: "query"},
-		"mcp__noseparator":                nil,
-		"mcp____tool":                     nil,
-		"Bash":                            nil,
-	} {
-		got := claudeMCPTarget(name)
-		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
-			t.Errorf("claudeMCPTarget(%q) = %+v, want %+v", name, got, want)
-		}
-	}
+
 }

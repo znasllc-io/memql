@@ -227,7 +227,7 @@ action tagIt {
 }
 
 func TestVerify_OpenCapabilityNamespaceSkipped(t *testing.T) {
-	// mcp.* capability verbs are runtime-dynamic (the MCP server's own tool
+	// utcp.* capability verbs are runtime-dynamic (the UTCP server's own tool
 	// list) and never declared in the catalog; boot binds them textually, so
 	// the symbol check must skip them.
 	tree := loadTree(t, fstest.MapFS{
@@ -238,9 +238,9 @@ capability shell.script {
     script string @required
   }
 }`),
-		"deployment/actions.memql": file(`use capabilities.mcp.github.{ searchIssues }
+		"deployment/actions.memql": file(`use capabilities.utcp.github.{ searchIssues }
 
-@description("Calls a runtime-dynamic MCP verb.")
+@description("Calls a runtime-dynamic UTCP verb.")
 action findIssues {
   args {
     query string @required

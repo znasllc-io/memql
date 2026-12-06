@@ -10,7 +10,7 @@ import { AccessCodesPanel } from "../access/AccessCodesPanel";
 import { usePackageActions, useSiteLifecycle } from "../packages/actions";
 import { ProblemNotice } from "../packages/ReportView";
 import { everyOtherAppSkipped, type DeployTarget, type Placement, type SiteVersion } from "../packages/calls";
-import { deploymentFromRow, recordedAsCandidate, type DeploymentRow, type PackageRow } from "../packages/rows";
+import { deploymentFromRow, type DeploymentRow, type PackageRow } from "../packages/rows";
 import type { PartsHeld } from "../parts";
 import { deployedByLabel, deployerOf, type NameOf } from "../people";
 import { usePackageDeployments } from "../packages/usePackages";
@@ -20,6 +20,7 @@ import { WholesaleSection } from "../wholesale/WholesaleSection";
 import type { CredentialRow } from "../sources/rows";
 import { confirmationWordFor } from "../words";
 import { actsFor, candidateBlockedReason, candidateTargetOffered, runForApp, siblingRunInFlight, type ActName } from "./acts";
+import { shortRef } from "../preview/rows";
 import { usePreviewReadiness, usePreviewWrites } from "../preview/usePreview";
 import { DeployableWorkspace, type WorkspaceDetail } from "./DeployableWorkspace";
 import { RuntimeSettingsPanel } from "./stops/RuntimeSettings";
@@ -154,19 +155,9 @@ export function DeployablePage({
   // unchanged click used to do. Held per GATE: a new parked run, or another
   // deployable, starts from its own record again, so an answer given to one
   // gate never confirms the next.
-  const parkedRunId = run !== null && run.status === "awaiting_confirm" ? run.id : "";
-  const recordedTarget: DeployTarget = parkedRunId !== "" && recordedAsCandidate(run, app) ? "candidate" : "serving";
-  const [deployTarget, setDeployTarget] = useState<DeployTarget>(recordedTarget);
-  // Which answer the last confirm from this page sent, so a refusal of a
-  // candidate lands beside the choice while the gate is still the question.
-  const [confirmedAs, setConfirmedAs] = useState<DeployTarget | null>(null);
-  useEffect(() => {
-    setDeployTarget(recordedTarget);
-    setConfirmedAs(null);
-  }, [site.id, parkedRunId, recordedTarget]);
   const offerCandidate = candidateTargetOffered({ site, pkg, run, can });
   const candidateBlocked = offerCandidate ? candidateBlockedReason(run) : "";
-  const gateTarget: DeployTarget = offerCandidate && candidateBlocked === "" ? deployTarget : "serving";
+  const gateTarget = "candidate";
   const lifecycle = useSiteLifecycle();
   const [zipOpen, setZipOpen] = useState(false);
 
@@ -194,6 +185,7 @@ export function DeployablePage({
   // with the detail it opened (DESIGN.md rule 11). The state lives HERE rather
   // than in the stop because the Head that owns the trail is drawn here.
   const [domainView, setDomainView] = useState<{ kind: "list" } | { kind: "domain"; id: string } | { kind: "add" }>({ kind: "list" });
+  const [promotionRef, setPromotionRef] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
   useEffect(() => {
@@ -201,6 +193,7 @@ export function DeployablePage({
     setChosenVersion(null);
     setListDimension(null);
     setDomainView({ kind: "list" });
+    setPromotionRef("");
     setConfirming(false);
     setTyped("");
   }, [site.id, initialDetail, openRevision]);
@@ -249,7 +242,7 @@ export function DeployablePage({
         ? null
         : {
             hasCandidate: previewReadiness.hasCandidate,
-            canPromote: site.kind !== "shopify_storefront" && previewReadiness.canPromote && site.candidateRef !== site.bundleRef,
+            canPromote: previewReadiness.canPromote && site.candidateRef !== site.bundleRef,
             canGoLive: previewReadiness.canGoLive,
             goLiveRefusal: previewReadiness.goLiveRefusal,
           },
@@ -263,7 +256,6 @@ export function DeployablePage({
   function act(named: ActName) {
     // Whatever this act is, a refusal it draws is its own: only the candidate
     // confirm below marks one as belonging beside the choice.
-    setConfirmedAs(null);
     switch (named) {
       case "Discard":
       case "Delete":
@@ -285,13 +277,13 @@ export function DeployablePage({
         // refuses a promotion whose candidate is not the one stored, so a
         // candidate republished between this page reading it and the click
         // is refused rather than promoted by surprise.
-        if (previewReadiness !== null) void previewWrites.promote(site.id, previewReadiness.candidateRef);
+        if (previewReadiness?.candidateRef) setPromotionRef(previewReadiness.candidateRef);
         return;
       case "Cancel":
         if (pkg !== null && run !== null) void headActions.cancel(pkg.id, run.id).then(reseed);
         return;
       case "Deploy":
-      case "Deploy as candidate":
+      case "Deploy to sandbox":
       case "Deploy the update":
       case "Redeploy":
       case "Retry the deploy":
@@ -310,8 +302,7 @@ export function DeployablePage({
         // so a Deploy that left it out could confirm, as a candidate, a run
         // somebody else opened as one, under a button promising the live site.
         if (pkg !== null && run !== null && run.status === "awaiting_confirm") {
-          const target: DeployTarget = named === "Deploy as candidate" ? "candidate" : "serving";
-          setConfirmedAs(target);
+          const target = "candidate";
           void headActions
             .deploy(pkg.id, { confirm: true, placements: onlyThisApp(pkg, site, target), deploymentId: run.id })
             .then(reseed);
@@ -370,7 +361,7 @@ export function DeployablePage({
   const busy = lifecycle.busy || headActions.busy;
   // A refused candidate confirm, while the gate it answered is still open,
   // belongs beside the choice rather than at the top of the page.
-  const refusalAtChoice = offerCandidate && confirmedAs === "candidate" && headActions.refusal !== null;
+  const refusalAtChoice = offerCandidate && headActions.refusal !== null;
   const acts: Act[] = reading.acts.map((spec) => ({
     label: spec.name,
     tone: spec.tone,
@@ -527,7 +518,7 @@ export function DeployablePage({
         {/* The period at the right of the Head (spec 8), where the page has statistics to read for it. */}
         {inPage === "statistics" && statisticsMeasured(site) ? <StatisticsPeriodControl /> : null}
       </Head>
-      {inPage === "runtime" ? <RuntimeSettingsPanel site={site} canEdit={can.publish} onOpenStore={site.kind === "shopify_storefront" && can.store ? () => setDetail("store") : undefined} /> :
+      {inPage === "runtime" ? <RuntimeSettingsPanel site={site} canEdit={can.publish} canEditSandbox={can.preview} onOpenStore={site.kind === "shopify_storefront" && can.store ? () => setDetail("store") : undefined} /> :
         inPage === "statistics" ? <SiteStatisticsView site={site} onShowAll={openList} /> :
         inPage === "statisticsList" && listDimension !== null ? <StatisticsListPage site={site} dimension={listDimension} /> :
         // KEYED, so a code held for one deployable is never drawn over another.
@@ -638,21 +629,7 @@ export function DeployablePage({
             onOpenSourceSettings={pkg && onOpenSource ? () => onOpenSource(pkg.id, "settings") : undefined}
             onOpenVersion={(version, _shown, served) => openVersion(version, served)}
             readiness={previewReadiness}
-            deployChoice={offerCandidate ? {
-              target: gateTarget,
-              onChoose: (next) => {
-                setDeployTarget(next);
-                // A refusal of the candidate answered a question that changing
-                // the choice stops asking.
-                if (refusalAtChoice) {
-                  headActions.clear();
-                  setConfirmedAs(null);
-                }
-              },
-              hostname: site.hostname,
-              blocked: candidateBlocked,
-              refusal: refusalAtChoice ? headActions.refusal : null,
-            } : undefined}
+            deployChoice={offerCandidate ? { blocked: candidateBlocked, refusal: refusalAtChoice ? headActions.refusal : null } : undefined}
           />
 
           {/* A refusal renders IN SURFACE, beside the rail -- never a toast,
@@ -664,7 +641,17 @@ export function DeployablePage({
         </Panel>}
       </div>
 
-      <ActionBar state={reading.state} detail={reading.detail} tone={reading.tone} acts={versionOpen !== null ? versionActs : confirming ? [] : acts}>
+      <ActionBar state={reading.state} detail={reading.detail} tone={reading.tone} acts={versionOpen !== null ? versionActs : confirming || promotionRef ? [] : acts}>
+        {promotionRef ? <div className="os-form-row">
+          <Caption>{previewReadiness?.candidateRef === promotionRef
+            ? `Publish sandbox build ${shortRef(promotionRef)} to ${previewReadiness.productionUrl || site.hostname}?`
+            : "The sandbox build changed. Review the new build before publishing."}</Caption>
+          {previewWrites.error && <p role="alert">{previewWrites.error}</p>}
+          <Button onClick={() => setPromotionRef("")}>Cancel</Button>
+          {previewReadiness?.candidateRef === promotionRef ? <Button disabled={Boolean(previewWrites.busy)} onClick={async () => {
+            if (await previewWrites.promote(site.id, promotionRef)) setPromotionRef("");
+          }}>Publish this build</Button> : null}
+        </div> : null}
         {confirming && confirmAct ? (
           <ConfirmRow
             site={site}

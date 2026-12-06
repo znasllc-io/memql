@@ -132,6 +132,7 @@ func computeCapabilitiesForRuntime(goos string, getenv func(string) string, desk
 	contracts := map[string]int{"workerHost.pipeline_step": 5, "workerHost.fs_read": 2}
 	if goos == "darwin" || goos == "linux" {
 		contracts["workerHost.computer_permission"] = 1
+		contracts["workerHost.goal_machine_permission"] = 1
 	}
 	var targetPolicy map[string]any
 	if hasDesktop {

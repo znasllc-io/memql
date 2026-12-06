@@ -209,7 +209,7 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 			"component", "memql.engine", "error", ulErr)
 	}
 
-	// Load MCP tools
+	// Load UTCP tools
 	toolRegistry, err := loadToolRegistry(e.Logger)
 	if err != nil {
 		return err
@@ -221,7 +221,7 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 			"component", "memql.engine", "error", ulErr)
 	}
 
-	// Auto-register enabled MemQL functions as MCP tools (Option A).
+	// Auto-register enabled MemQL functions as UTCP tools (Option A).
 	// This exposes functions to tool-calling agents without allowing free-form MemQL.
 	registerFunctionTools(e.Logger, functionRegistry, toolRegistry)
 

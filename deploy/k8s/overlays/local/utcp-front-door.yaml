@@ -1,0 +1,36 @@
+# Direct HTTP tool discovery and calls on the local tool host.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: utcp-front-door
+  namespace: memql
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    # NO router.priority HERE, DELIBERATELY (memql#3810). Precedence over the
+    # `*.<domain>` wildcard is still declared -- without it the wildcard can
+    # outrank utcp. and UTCP clients reach the site edge instead of the protocol
+    # head -- but it is declared ON THE WILDCARD, in edge-front-door.yaml, which
+    # names itself lowest.
+    #
+    # This host matters most for that choice, because it is the one that CANNOT
+    # be measured: verify-frontdoor.sh's `precedence` check reads :8085's
+    # /healthz and this Ingress routes :8090, so no probe can ever report more
+    # than inconclusive for utcp. A ranking declared in one place, on the Ingress
+    # whose rules are a single shape, is a claim a reader can check by reading;
+    # three coordinated numbers on three files was not, and the host where that
+    # went wrong (api.) was one of the two the probe DOES cover.
+spec:
+  tls:
+    - hosts: ["utcp.memql.localhost"]
+      secretName: memql-front-door-tls
+  rules:
+    - host: utcp.memql.localhost
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: utcp
+                port:
+                  number: 8090

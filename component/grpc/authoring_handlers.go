@@ -14,10 +14,10 @@ package memql
 //     become callable BY NAME within the session, never shadowing core, and are
 //     dropped when the stream ends.
 //
-// This MIRRORS the MCP `define` wiring (component/mcp/tool_surface.go
+// This MIRRORS the UTCP `define` wiring (component/utcp/tool_surface.go
 // handleDefine): same gate (owner/developer via auth.CanAuthor, the
 // authoring-tier bar), same AuthorSessionBundle call, same owner-scoped
-// AuthoredRuntimeRegistry. The difference is the surface (gRPC stream vs MCP
+// AuthoredRuntimeRegistry. The difference is the surface (gRPC stream vs UTCP
 // tool) and where the session registry lives (per-streamSession here vs
 // per-Server there). Owner-gated DURABLE activation/promotion is out of scope
 // (issue #232 / ActivateApprovedBundle); this surface only validates + injects.
@@ -127,7 +127,7 @@ func (s *streamSession) handleAuthoringSessionDefineBundle(envelope *memqlv1.Mem
 // durably promotes every plain construct into the SHARED engine registry (issue
 // znasllc-io/memql-cockpit#232, engine half). It is the owner-gated, restart-
 // durable, LIVE-cross-node-propagating counterpart to the session-define
-// surface above. OWNER-only: it matches the MCP `promote` gate (roleCanPromote /
+// surface above. OWNER-only: it matches the UTCP `promote` gate (roleCanPromote /
 // promoteGate -- owner role, strictly higher than the owner-or-developer
 // CanAuthor bar the define/validate surface uses).
 //
@@ -350,7 +350,7 @@ func durableDemotedConstructsToProto(demoted []memqlengine.DefinedConstruct) []*
 // requireOwnerRole resolves the caller's access and enforces the OWNER-only
 // gate the durable promote needs (issue #232). This is the higher bar than
 // requireAuthoringRole (owner OR developer): promotion makes a construct durable
-// + cluster-wide, so it matches the MCP `promote` op's owner-only gate
+// + cluster-wide, so it matches the UTCP `promote` op's owner-only gate
 // (roleCanPromote). Returns allowed=true to proceed; when allowed=false the
 // denial has already been sent and the returned error is the send error.
 func (s *streamSession) requireOwnerRole(requestId, correlate string) (bool, error) {
@@ -413,7 +413,7 @@ func durablePromotedConstructsToProto(promoted []memqlengine.DefinedConstruct) [
 }
 
 // requireAuthoringRole resolves the caller's access and enforces the authoring
-// gate (owner or developer -- the same auth.CanAuthor bar the MCP `define` op
+// gate (owner or developer -- the same auth.CanAuthor bar the UTCP `define` op
 // uses). Returns allowed=true to proceed. When allowed=false the denial has
 // already been sent to the client; the returned error is the send error (nil on
 // a successful send), which the caller bubbles up as the handler's return.

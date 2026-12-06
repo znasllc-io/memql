@@ -35,6 +35,7 @@ concept calendarEvent {
   allDay       bool @description("True = a date-scoped event with no meaningful clock time (birthdays, holidays, 'out of office'). The frontend renders these in the all-day band; reminder logic uses the date rather than the instant.")
   location     string  @description("Free-form location text ('Dojo on 5th', 'Zoom', a street address). Not geocoded in v1.")
   notes        string  @description("Free-form notes / agenda / description body for the event.")
+  workId       string  @description("Optional canonical ID of the existing harness work this event schedules. A meeting with separate preparation work stays independent.")
   recurrence   string  @description("Optional RFC-5545 RRULE recurrence rule carried verbatim (e.g. 'FREQ=WEEKLY;BYDAY=TU,TH'). Empty = a one-off event. The OS agenda and linked booking availability expand supported daily, weekly, monthly and yearly rules. The reminder trigger reads the stored event start.")
   source       enum("native", "externalSync")! @description("Provenance. Native entries are editable by their owner. A linked booking is projected as externalSync and changes at its source.")
   externalRef  string  @description("Stable source reference for a projected event. A linked booking uses the callkey: prefix. Empty for native events.")

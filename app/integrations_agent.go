@@ -192,7 +192,7 @@ func (a *agentSinkBridge) ToolResult(id, resultJSON, errMsg string) {
 
 // wireAgentTurnRunner hands the Replier to the agents plug-in.
 //
-// The plug-in is CORE -- it loads on identity, edge, mcp and every other node
+// The plug-in is CORE -- it loads on identity, edge, utcp and every other node
 // type, none of which builds integrations/agent at all. So the seam is an
 // interface it declares and this file, which exists only under the agent build
 // tag, is the one place that can fill it.

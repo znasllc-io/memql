@@ -86,7 +86,7 @@ images:
     newTag: __ENGINE_TAG__
   - name: acrmemql.azurecr.io/memql-workbench
     newTag: __ENGINE_TAG__
-  - name: acrmemql.azurecr.io/memql-mcp
+  - name: acrmemql.azurecr.io/memql-utcp
     newTag: __ENGINE_TAG__
   # The database operand. Its tag MUST begin with the PostgreSQL major -- CNPG's
   # webhook parses it to derive the major version. See deploy/db-image/README.md.

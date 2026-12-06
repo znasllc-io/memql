@@ -95,6 +95,33 @@ including input on platforms without a targeted backend. Input and focus calls
 pass through the target guard before any legacy helper. `inputTargetPolicy`
 describes supported transactions and required arguments.
 
+### Machine actions in a passkey-approved goal
+
+A plan for an Ask or OS goal identifies the enrolled computer and the effects it
+can authorize. Cockpit on macOS and Linux advertises
+`workerHost.goal_machine_permission: 1`. Reads can cover one exact operation
+or the explicitly reviewed directory. A write identifies its exact path and
+content fingerprint and discloses the possible replacement of existing content.
+The bounded single-file removal form uses the existing `exec` action with
+`/bin/rm -- ./filename` in the reviewed parent directory. The review names
+the file to be deleted. A changed machine, target or write payload requires a
+new review.
+
+Cockpit checks its own enrollment, workspace, denied paths and local consent at
+execution. The shell allowlist and process limits apply to commands. Scoped
+writes require an existing parent directory and replace the named entry
+atomically. The stream holder reserves each mutating effect before dispatch.
+A proven refusal before execution releases the reservation. After an uncertain
+network result, inspect the machine and the run before attempting the change
+again.
+
+When the effects of a command depend on its program, the plan can name the
+command, its working directory and timeout, and request a separate exact
+permission. Interactive desktop, HTTP and file-writing sessions likewise retain
+their explicit session decision. That decision is bound to the goal, reviewed
+revision and selected enrollment. Standing responsibilities continue to use the
+existing machine permissions described below.
+
 ### Scoped host permissions from Nexus
 
 Both builds on macOS and Linux advertise `workerHost.computer_permission: 1`;

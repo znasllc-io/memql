@@ -76,7 +76,7 @@ resources:
   - voice-front-door.yaml
   - front-door.yaml
   - api-front-door.yaml
-  - mcp-front-door.yaml
+  - utcp-front-door.yaml
   - os-front-door.yaml
   - vscode-front-door.yaml
   - edge-front-door.yaml
@@ -90,7 +90,7 @@ resources:
 # Remove cloud-only resources
 # ---------------------------------------------------------------------------
 patches:
-  - target: { kind: Deployment, name: "^(identity|bff|agent|planner|workbench|mcp|edge)$" }
+  - target: { kind: Deployment, name: "^(identity|bff|agent|planner|workbench|utcp|edge)$" }
     patch: |
       - op: add
         path: /spec/template/spec/containers/0/env/-
@@ -127,7 +127,7 @@ patches:
   - path: patches/site-health-local.yaml
     target:
       kind: Deployment
-      name: "^(identity|bff|agent|planner|workbench|mcp|edge)$"
+      name: "^(identity|bff|agent|planner|workbench|utcp|edge)$"
 
   # Front door backend wiring: identity serves TLS in-cluster (internal CA),
   # so traefik must proxy https and skip verification (ServersTransport in
@@ -220,7 +220,7 @@ patches:
         value: 1
   - target:
       kind: Deployment
-      name: mcp
+      name: utcp
     patch: |
       - op: replace
         path: /spec/replicas
@@ -268,7 +268,7 @@ patches:
         value: IfNotPresent
   - target:
       kind: Deployment
-      name: mcp
+      name: utcp
     patch: |
       - op: add
         path: /spec/template/spec/containers/0/imagePullPolicy
@@ -310,7 +310,7 @@ patches:
   - path: patches/bootstrap-secret-envfrom.yaml
     target:
       kind: Deployment
-      name: "^(identity|bff|agent|planner|workbench|mcp|edge)$"
+      name: "^(identity|bff|agent|planner|workbench|utcp|edge)$"
   # Override the Postgres pool bounds (base is tuned for Tiger Cloud limits;
   # local in-cluster Postgres can handle larger pools).
   - path: patches/db-pool-local.yaml
@@ -440,8 +440,8 @@ images:
   - name: acrmemql.azurecr.io/memql-workbench
     newName: memql-workbench
     newTag: local
-  - name: acrmemql.azurecr.io/memql-mcp
-    newName: memql-mcp
+  - name: acrmemql.azurecr.io/memql-utcp
+    newName: memql-utcp
     newTag: local
   - name: acrmemql.azurecr.io/memql-edge
     newName: memql-edge

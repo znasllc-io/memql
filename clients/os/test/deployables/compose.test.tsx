@@ -669,7 +669,7 @@ describe("the compose flow: where each app will live", () => {
     expect(confirmed).toContain("confirm: true");
     // The hostname the person chose, and the client half defaulted to the
     // cluster's own account (memql#5303, D12).
-    expect(confirmed).toContain('placements: {storefront: {accountId: "self", domains: [], hostname: "shop.memql.example.com", target: "serving"}}');
+    expect(confirmed).toContain('placements: {storefront: {accountId: "self", domains: [], hostname: "shop.memql.example.com", target: "candidate"}}');
   });
 
   it("carries a SKIP all the way to packageDeploy", async () => {
@@ -695,7 +695,7 @@ describe("the compose flow: where each app will live", () => {
     expect(confirmed).toContain("skip: true");
     // ...and the skipped app is not given an address it was never asked for,
     // nor the client default the deployed one gets.
-    expect(confirmed).toContain('storefront: {accountId: "self", domains: [], hostname: "shop.memql.example.com", target: "serving"}');
+    expect(confirmed).toContain('storefront: {accountId: "self", domains: [], hostname: "shop.memql.example.com", target: "candidate"}');
     expect(confirmed).not.toContain('web: {hostname');
     expect(confirmed).not.toContain('web: {accountId');
   });
@@ -1119,7 +1119,7 @@ describe("a gate over apps that already have their addresses", () => {
     await readTheBar();
     await click(deploy);
     const confirm = connection.callsNamed("packageDeploy").find((c) => c.includes("confirm: true")) ?? "";
-    expect(confirm).toContain('placements: {storefront: {target: "serving"}}');
+    expect(confirm).toContain('placements: {storefront: {target: "candidate"}}');
     expect(confirm).toContain('deploymentId: "dep-1"');
   });
 
@@ -1143,7 +1143,7 @@ describe("a gate over apps that already have their addresses", () => {
     await readTheBar();
     await click(deploy);
     const confirm = connection.callsNamed("packageDeploy").find((c) => c.includes("confirm: true")) ?? "";
-    expect(confirm).toContain('storefront: {target: "serving"}');
+    expect(confirm).toContain('storefront: {target: "candidate"}');
     expect(confirm).toMatch(/web: \{[^}]*skip: true\}/);
     expect(confirm).toContain('deploymentId: "dep-1"');
   });
@@ -1666,7 +1666,7 @@ describe("installing package DSL without publishing websites", () => {
     expect(confirmed).toContain('confirm: true');
     expect(confirmed).toContain('deploymentId: "dep-1"');
     for (const website of websites) expect(confirmed).toContain(`"${website}": {domains: [], skip: true}`);
-    expect(confirmed).not.toMatch(/hostname|accountId|memql\.io|znas\.io|target: "serving"/);
+    expect(confirmed).not.toMatch(/hostname|accountId|memql\.io|znas\.io|target: "candidate"/);
     expect(connection.callsNamed("sitePublishFromArtifact")).toHaveLength(0);
     await emit(connection, DEPLOYMENT_CONCEPT, parkedRun(packageId, { status: "succeeded", report, dslVersion: "packages/znasdelivery/content-hash/", deployables: websites.map(name => ({ name, refusal: { code: "deployable_skipped", message: "Skipped" } })) }), "NODE_UPDATED");
     await waitFor(() => expect(document.querySelector(".os-actbar")?.textContent).toContain("MemQL changes staged"));

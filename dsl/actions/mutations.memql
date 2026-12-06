@@ -21,14 +21,14 @@
 // (component/harness/actiontrace) and handed in as already-structured
 // arrays; the mutation stays declarative.
 // Internal write path: the harness Go side calls this after each LLM step;
-// it is NOT exposed on the MCP/SDK surface (no @mcp / @sdk).
+// it is NOT exposed on the UTCP/SDK surface (no @utcp / @sdk).
 // mintAction
 // ==================
 // Mint a v1:actions:action (primitive) from a completed LLM step (Phase 1,
 // #1736). ownerUserId is stamped from actor.userId (owned tier). The harness
 // calls this after an LLM step succeeds, passing the captured replayable
 // calls + the input/result fingerprints.
-// Internal write path -- not on the MCP/SDK surface.
+// Internal write path -- not on the UTCP/SDK surface.
 //
 // EVERY @required concept field is written HERE (memql#3619). It used to write
 // only two of the six that need it and leave kind / reliability /
@@ -65,7 +65,7 @@
 // (Phase 2, #1737). ownerUserId is stamped from actor.userId (owned tier).
 // The served capability verbs + availability + failover priority are the
 // data the resolver binds against.
-/// Register a v1:actions:surface (workbench / computer-use:<machineId> / mcp:<server>) with its
+/// Register a v1:actions:surface (workbench / computer-use:<machineId> / utcp:<server>) with its
 /// served capabilities + availability + failover priority. ownerUserId stamped from actor.userId
 /// (owned tier). #1737.
 @actor

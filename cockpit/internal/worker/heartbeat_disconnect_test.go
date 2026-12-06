@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
@@ -43,4 +44,28 @@ func TestHeartbeatFailureEndsAReadThatStillWaits(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("heartbeat failed but the worker stayed in Recv without reconnecting")
 	}
+}
+
+func TestCompletedHeartbeatCountsWhenReceiveEndsDuringSendCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, err := NewRunner(Options{Config: testHomeConfig(t, "heartbeat-disconnect"), Heartbeat: time.Second, Logger: quietLogger()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := newScriptStream(0)
+		disconnected := errors.New("stream disconnected")
+		r.heartbeatDeadline = func(time.Duration, func()) func() bool {
+			return func() bool {
+				// Send has succeeded. Let the receiver finish its cleanup while
+				// the sender is still retiring the heartbeat's watchdog.
+				s.drop(disconnected)
+				synctest.Wait()
+				return true
+			}
+		}
+		healthy, err := r.runStream(t.Context(), &Connection{conn: s})
+		if !errors.Is(err, disconnected) || !healthy {
+			t.Fatalf("completed heartbeat followed by disconnect: healthy=%t, err=%v", healthy, err)
+		}
+	})
 }

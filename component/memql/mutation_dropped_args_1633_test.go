@@ -18,7 +18,7 @@ import (
 //
 //  1. Wire the missing args through (args block + insert/update body) so the
 //     caller value reaches the concept payload.
-//  2. Reject unknown args at the MCP boundary instead of silently dropping
+//  2. Reject unknown args at the UTCP boundary instead of silently dropping
 //     them (rejectUnknownArgs, gated by WithStrictUnknownArgs).
 //
 // These tests load the REAL DSL tree so they fail against the pre-fix
@@ -160,12 +160,12 @@ func TestDroppedArgs1633_RejectUnknownArgs(t *testing.T) {
 	require.Contains(t, err.Error(), "bogusArg")
 }
 
-// TestDroppedArgs1633_StrictGateOnlyAtMCP confirms the unknown-arg rejection
-// fires only when WithStrictUnknownArgs is set (the MCP boundary), so internal
+// TestDroppedArgs1633_StrictGateOnlyAtUTCP confirms the unknown-arg rejection
+// fires only when WithStrictUnknownArgs is set (the UTCP boundary), so internal
 // engine callers stay lenient. With strict on, an undeclared arg errors before
 // any DB work; with strict off, it falls through to the (DB-needing) render and
 // does NOT error on the unknown arg.
-func TestDroppedArgs1633_StrictGateOnlyAtMCP(t *testing.T) {
+func TestDroppedArgs1633_StrictGateOnlyAtUTCP(t *testing.T) {
 	reg := load1633Functions(t)
 	e := &MemQLEngine{} // concepts/db nil
 
@@ -177,7 +177,7 @@ func TestDroppedArgs1633_StrictGateOnlyAtMCP(t *testing.T) {
 	_, err := e.executeMutationFunctionCall(WithStrictUnknownArgs(context.Background()), call, reg)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "bogusArg",
-		"strict MCP path must reject the unknown arg before touching the DB")
+		"strict UTCP path must reject the unknown arg before touching the DB")
 
 	// Without the strict flag the unknown arg is not the failure cause: the
 	// lenient path proceeds past arg validation (and fails later for an
@@ -186,6 +186,6 @@ func TestDroppedArgs1633_StrictGateOnlyAtMCP(t *testing.T) {
 	_, lenientErr := e.executeMutationFunctionCall(context.Background(), call, reg)
 	if lenientErr != nil {
 		require.NotContains(t, lenientErr.Error(), "bogusArg",
-			"internal (non-MCP) callers must stay lenient about unknown args")
+			"internal (non-UTCP) callers must stay lenient about unknown args")
 	}
 }

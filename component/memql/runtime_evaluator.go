@@ -609,7 +609,7 @@ func parseISO8601Duration(s string) (time.Duration, error) {
 //
 // The safety one: the divergence only ever appeared on a gate, and the
 // permissive rule is the one that fails OPEN. `return cond(args.allowed, true,
-// false)` handed the string "false" -- exactly what a JSON, HTTP or MCP caller
+// false)` handed the string "false" -- exactly what a JSON, HTTP or UTCP caller
 // sends for a boolean it stringified -- opened the gate. When two
 // implementations disagree and one of them fails open, the closed one wins.
 //

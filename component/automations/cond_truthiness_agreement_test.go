@@ -42,7 +42,7 @@ func isSharedRuleCall(call *ast.CallExpr) bool {
 // `return cond(...)`, this package's string evaluator for `x := cond(...)` --
 // and they carried SEPARATE truthiness rules: the strings "false" and "0" read
 // truthy on one path and falsy on the other. Those are exactly the shapes a
-// JSON, HTTP or MCP caller sends for a stringified boolean, so a gate opened
+// JSON, HTTP or UTCP caller sends for a stringified boolean, so a gate opened
 // or closed depending on the body's shape.
 //
 // Edition 2026 retires cond() for `p ? a : b`, and every body shape evaluates

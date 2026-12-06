@@ -8,7 +8,7 @@
       "testFiles": ["product_neutrality_test.go"],
       "deps": [
         "example.test/memql/app",
-        "example.test/memql/component/mcp",
+        "example.test/memql/component/utcp",
         "example.test/memql/component/memql",
         "example.test/memql/component/node",
         "example.test/memql/component/server",
@@ -27,7 +27,7 @@
       "testFiles": ["app/app_test.go"],
       "taggedFiles": ["app/build_agent.go"],
       "deps": [
-        "example.test/memql/component/mcp",
+        "example.test/memql/component/utcp",
         "example.test/memql/component/memql",
         "example.test/memql/component/node",
         "example.test/memql/component/server",
@@ -56,10 +56,10 @@
       "deps": ["example.test/memql/component/node"]
     },
     {
-      "importPath": "example.test/memql/component/mcp",
-      "dir": "component/mcp",
-      "moduleDir": "component/mcp",
-      "files": ["component/mcp/mcp.go", "component/mcp/icon.svg"],
+      "importPath": "example.test/memql/component/utcp",
+      "dir": "component/utcp",
+      "moduleDir": "component/utcp",
+      "files": ["component/utcp/utcp.go", "component/utcp/icon.svg"],
       "deps": ["example.test/memql/component/memql", "example.test/memql/dsl", "example.test/memql/docs"]
     },
     {

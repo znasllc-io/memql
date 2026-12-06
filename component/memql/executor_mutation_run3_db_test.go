@@ -9,7 +9,7 @@ import (
 )
 
 // executor_mutation_run3_db_test.go is the real-engine reproduction + fix guard
-// for the run-3 MCP QA write-path failures rolled up under memql#1672:
+// for the run-3 UTCP QA write-path failures rolled up under memql#1672:
 //
 //   - #1686  updateClusterSettings wiped internalDomains when omitted.
 //            #1678 was the same defect on touchSession / updateSessionDevices /

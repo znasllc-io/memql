@@ -132,7 +132,7 @@ func TestServerOnlyQueriesRefuseClientOrigin(t *testing.T) {
 		"currentUser":     false,
 		"userById":        false, // admin-gated, but reachable from the wire
 		// memql#2883: searchUsers is gated by ROLE, not by origin, because
-		// unlike its siblings it has a real client caller (the MCP tool). It
+		// unlike its siblings it has a real client caller (the UTCP tool). It
 		// must therefore still RESOLVE from the wire -- the role check happens
 		// when the predicate evaluates, not at expansion.
 		"searchUsers": false,

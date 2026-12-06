@@ -5,7 +5,7 @@ package memql
 //
 // parseViaLangparser is the engine's entry to the internal query form, and
 // three doors reach it with a string a client supplied: ExecuteQueryMsg.query
-// on the gRPC stream, the HTTP gateway's POST body, and the MCP `query` tool
+// on the gRPC stream, the HTTP gateway's POST body, and the UTCP `query` tool
 // argument. None of them can bound this by SIZE -- a generated SDK call
 // inlines its argument values into the same text, and depth costs the same
 // frames however few bytes it is written in -- so the bound lives in the

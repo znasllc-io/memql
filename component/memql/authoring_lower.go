@@ -25,7 +25,7 @@ import (
 //     construct's diagnostic -- the three-part message, positioned on the
 //     author's line and column -- at define time, not at the first call;
 //   - REGISTRATION (lowerAuthoredForRegistry), inside the promote and the
-//     stage every route funnels through -- MCP and gRPC promote, the durable
+//     stage every route funnels through -- UTCP and gRPC promote, the durable
 //     bundle promote, training a staged construct, and the boot and
 //     cross-node re-hydration of stored v1:authoring:construct rows -- against
 //     the registries the construct is about to enter;
@@ -389,7 +389,7 @@ func (e *MemQLEngine) checkRehydratedPushdown() []string {
 // that does not lower is refused HERE, with its diagnostic, rather than at its
 // first call. The owner's staged constructs and the session's own resolve
 // beside the core ones, at the precedence execution resolves them at. Every
-// production define goes through it: the MCP define tool, the gRPC define,
+// production define goes through it: the UTCP define tool, the gRPC define,
 // work templates, and the durable stage and promote of a bundle.
 func (e *MemQLEngine) DefineSessionBundle(reg *AuthoredRuntimeRegistry, owner, bundleSource, origin string) (SessionDefineResult, error) {
 	if e == nil {

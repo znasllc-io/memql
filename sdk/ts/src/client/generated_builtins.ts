@@ -783,6 +783,10 @@ export interface CallsPolicySetArgs {
   reportMetadataDays?: number;
   /** Operator opt-in for trusted processing in consented, configured Insights calls; no family processing. */
   processingEnabled?: number;
+  /** Operator opt-in for private rooms, saved monitoring rooms only their own signed-in Callkey enters: 0 disabled by default, 1 enabled. Needs simulatedFunding and callConfiguration. Turn it on only once every replica runs a version that knows private rooms. */
+  privateRooms?: number;
+  /** Operator opt-in for approved camera stills and owner-addressed watch reports: 0 disabled by default, 1 enabled. Never enables family capture or processing. */
+  cameraWatch?: number;
   /** Operator opt-in for configured local simulated prepaid rooms. Requires simulatedFunding; never real payment authority. */
   callConfiguration?: number;
   /** Operator-only opt-in for bounded local usage preview. Requires simulatedFunding. Never charges usage or enables real payments. */
@@ -823,6 +827,8 @@ export function buildCallsPolicySet(args: CallsPolicySetArgs): string {
   if (args.reportsEnabled !== undefined) parts.push("reportsEnabled: " + renderMemQLValue(args.reportsEnabled));
   if (args.reportMetadataDays !== undefined) parts.push("reportMetadataDays: " + renderMemQLValue(args.reportMetadataDays));
   if (args.processingEnabled !== undefined) parts.push("processingEnabled: " + renderMemQLValue(args.processingEnabled));
+  if (args.privateRooms !== undefined) parts.push("privateRooms: " + renderMemQLValue(args.privateRooms));
+  if (args.cameraWatch !== undefined) parts.push("cameraWatch: " + renderMemQLValue(args.cameraWatch));
   if (args.callConfiguration !== undefined) parts.push("callConfiguration: " + renderMemQLValue(args.callConfiguration));
   if (args.usagePreview !== undefined) parts.push("usagePreview: " + renderMemQLValue(args.usagePreview));
   if (args.simulatedFunding !== undefined) parts.push("simulatedFunding: " + renderMemQLValue(args.simulatedFunding));
@@ -2500,6 +2506,8 @@ QueryClient.prototype.createGoal = function (this: QueryClient, args: CreateGoal
 
 /** The reachable half of creating a binding: mint the ownership token, prefill the account tie, and write the row. `createCustomDomain` itself is @serverOnly precisely so this is the only way in -- a caller who chooses their own verification token proves nothing by publishing it. */
 export interface CustomDomainAddArgs {
+  /** Use sandbox for the review hostname or serving for the production hostname. Existing bindings default to serving. */
+  destination?: string;
   /** The v1:platform:site row this domain should serve. */
   siteId: string;
   /** The client's own fully qualified host, e.g. www.acme.com or acme.com. */
@@ -2508,6 +2516,7 @@ export interface CustomDomainAddArgs {
 
 export function buildCustomDomainAdd(args: CustomDomainAddArgs): string {
   const parts: string[] = [];
+  if (args.destination !== undefined) parts.push("destination: " + renderMemQLValue(args.destination));
   parts.push("siteId: " + renderMemQLValue(args.siteId));
   parts.push("hostname: " + renderMemQLValue(args.hostname));
   return "builtin customDomainAdd(" + parts.join(", ") + ")";
@@ -3056,7 +3065,7 @@ QueryClient.prototype.emailStatistics = function (this: QueryClient, args: Email
 export interface FleetAppSignInArgs {
   /** v1:worker:registration.id of the machine. Another user's answers exactly as a made-up one does. */
   registrationId: string;
-  // Enum: claude-code | codex
+  // Enum: claude-code | codex | kimi-code
   app: string;
 }
 
@@ -5610,7 +5619,7 @@ export interface PackageDeployArgs {
   packageId: string;
   /** Pass true to proceed past the confirm gate. Absent or false parks the run with its report and returns. */
   confirm?: boolean;
-  /** Where each deployable goes on its FIRST deploy: an object keyed by deployable name, each value {hostname, accountId, ownDomain}. hostname is the site's own hostname under the cluster domain and is required for a never-deployed app (deployable_binding_missing otherwise); accountId ties the site to the client it is for; ownDomain binds the client's own domain. The pipeline applies the two optional halves itself after the site exists, as the same updateSiteAccount and customDomainAdd calls the page makes, under the caller's actor -- so the existing guards decide, and a refused one lands on the outcome without failing the publish. Chosen once and remembered on the site row. Each value may also carry skip (true leaves that app out of this run, recorded as skipped) and target (memql#5601): 'serving', the default, or 'candidate', which publishes the build as the site's candidateRef -- served only under a preview grant, with bundleRef and the public view untouched -- and needs the preview part. Candidates are for spa and static apps: a shopify_storefront serves one build on Testing and Production and refuses one. A candidate run whose DSL differs from the cluster's is refused, a target chosen when the run opens is kept at the confirm gate unless the confirming call names another, and a target that is not one of the two strings refuses the call. */
+  /** First-deploy settings keyed by deployable name: hostname, accountId, ownDomain and optional skip. Web builds are staged as candidates for sandbox review. Publish the exact staged bundle from Deployables to update production. A sandbox build cannot install changed shared DSL. */
   placements?: Record<string, unknown>;
   /** CONFIRM AN EXISTING RUN rather than starting a new one (memql#4954). A parked run is the one waiting for the person's answer, so the confirm that follows must ADVANCE it: pass the parked run's id with confirm:true and the pipeline resumes that row, re-reading the snapshot it already stored. Without it every call minted a fresh run -- including the confirm -- so confirming left the source with a row at awaiting_confirm nobody would ever answer, the list went on saying a deploy was waiting for a gate already answered, and the retry the person had just read the report for was replaced by a run that fetched the branch again. The run is claimed under the package's one database gate, so two confirmations cannot both start it; a run that is not parked or belongs to another package refuses rather than being quietly resumed. */
   deploymentId?: string;
@@ -7727,6 +7736,29 @@ QueryClient.prototype.restoreDocumentVersion = function (this: QueryClient, args
   return this.executeNamed("restoreDocumentVersion", buildRestoreDocumentVersion(args), opts);
 };
 
+/** Retry planning for the owner's existing Ask work after compilation failed before execution. Opens one live attempt on the same goal, preserving the statement, input and budget. The selected source applies only to the new attempt. Repeating the request returns its receipt. */
+export interface RetryWorkPlanningArgs {
+  runId: string;
+  source: string;
+}
+
+export function buildRetryWorkPlanning(args: RetryWorkPlanningArgs): string {
+  const parts: string[] = [];
+  parts.push("runId: " + renderMemQLValue(args.runId));
+  parts.push("source: " + renderMemQLValue(args.source));
+  return "builtin retryWorkPlanning(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    retryWorkPlanning(args: RetryWorkPlanningArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.retryWorkPlanning = function (this: QueryClient, args: RetryWorkPlanningArgs = {} as RetryWorkPlanningArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("retryWorkPlanning", buildRetryWorkPlanning(args), opts);
+};
+
 /** Revoke one of this person's saved computer permissions. In-flight actions may finish; no later dispatch may claim the receipt. */
 export interface RevokeComputerPermissionArgs {
   /** The approval receipt that granted the saved permission. */
@@ -9063,11 +9095,7 @@ QueryClient.prototype.sitePreviewNoteOrder = function (this: QueryClient, args: 
   return this.executeNamed("sitePreviewNoteOrder", buildSitePreviewNoteOrder(args), opts);
 };
 
-/** Open a short-lived preview of a deployable's candidate version, on the deployable's OWN origin (issue memql#5545).
-THE URL COMES BACK ONCE. The token exists in this reply, in the operator's address bar for one navigation, and as a cookie thereafter; only its SHA-256 is stored, so nothing can ever read it back -- not an operator, not a support session, not a backup.
-THE ORIGIN IS THE DEPLOYABLE'S OWN, and that is a requirement rather than a convenience: a storefront's cookies, its cart and Shopify's checkout return all assume that origin, so a preview served from anywhere else would fail in ways that say nothing about the candidate.
-FOUR GATES RUN BEFORE ANYTHING IS MINTED, in the order a person would ask them: is there a deployable I can see, is it one this applies to (a systemOwned site is exempt from the whole axis), is there a candidate to preview, and is there a DEVELOPMENT store to preview it against. The last is the second direction of the go-live guard, and the failure it prevents is silent: a preview pointed at the live store looks exactly like a preview until a test payment lands in the merchant's real orders.
-Returns {grantId, siteId, hostname, candidateRef, previewStoreId, previewStoreDomain, expiresAt, ttlMinutes, url}. */
+/** Prepare a sandbox observation and return its stable address. Each visiting browser signs in through MemQL OS with the owning account. */
 export interface SitePreviewOpenArgs {
   /** The deployable to preview. */
   siteId: string;
@@ -9186,6 +9214,31 @@ declare module "./query.js" {
 
 QueryClient.prototype.siteRestore = function (this: QueryClient, args: SiteRestoreArgs = {} as SiteRestoreArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("siteRestore", buildSiteRestore(args), opts);
+};
+
+/** Sign in to a sandbox using the current browser challenge and the person's account role. */
+export interface SiteSandboxAuthorizeBrowserArgs {
+  siteId: string;
+  hostname: string;
+  challenge: string;
+}
+
+export function buildSiteSandboxAuthorizeBrowser(args: SiteSandboxAuthorizeBrowserArgs): string {
+  const parts: string[] = [];
+  parts.push("siteId: " + renderMemQLValue(args.siteId));
+  parts.push("hostname: " + renderMemQLValue(args.hostname));
+  parts.push("challenge: " + renderMemQLValue(args.challenge));
+  return "builtin siteSandboxAuthorizeBrowser(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    siteSandboxAuthorizeBrowser(args: SiteSandboxAuthorizeBrowserArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.siteSandboxAuthorizeBrowser = function (this: QueryClient, args: SiteSandboxAuthorizeBrowserArgs = {} as SiteSandboxAuthorizeBrowserArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("siteSandboxAuthorizeBrowser", buildSiteSandboxAuthorizeBrowser(args), opts);
 };
 
 /** The website statistics a deployable's Statistics page and the Deployables Overview's Websites section read (the 2026-11-08 statistics design, section 7). Gated by the SITE, as siteTrafficInWindow is: a named deployable the caller may not read is dropped, an empty list means every deployable they may read, and naming an organization only narrows that -- so a client's member who names another client's deployable or organization gets the answer a deployable with no traffic gets, and learns nothing. */

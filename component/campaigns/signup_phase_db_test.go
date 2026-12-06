@@ -218,6 +218,7 @@ func (e *writeLog) Execute(ctx context.Context, q string) (any, error) {
 // The audience never exceeds its ceiling and no two signups' writes interleave.
 func (f *digestFixture) TestABurstOfSignupsLosesNoLockAndWritesNothingPastItsTime(t *testing.T) {
 	const signups, ceiling = 16, 5
+	const phase = 2 * time.Second
 	const sentence = "Too many signups at once. Try again in a moment."
 	n := f.newEmptyNewsletter(t, "phase-burst")
 	n.db.DB.SetMaxOpenConns(4) // the request pool, as deployed
@@ -238,18 +239,25 @@ func (f *digestFixture) TestABurstOfSignupsLosesNoLockAndWritesNothingPastItsTim
 	delay := func(q string) time.Duration {
 		for digest := range slowDigests {
 			if strings.Contains(q, digest) {
-				return 800 * time.Millisecond // past the phase below
+				return 2 * phase
 			}
 		}
-		return 20 * time.Millisecond
+		return 0
 	}
 	log := &writeLog{Engine: n.worker.store.engine, owners: owners}
 	actual := n.worker.store.engine
-	n.worker.store.engine = slowUnderLocks{Engine: log, held: &held, delay: delay}
+	// All sixteen visitors finish their initial mailbox lookup before a holder
+	// can delay its second lookup. A shared database can take longer than a
+	// few hundred milliseconds to finish even the undelayed signup's writes.
+	n.worker.store.engine = meetingEngine{
+		Engine:  slowUnderLocks{Engine: log, held: &held, delay: delay},
+		prefix:  "query audienceRosterSize",
+		meeting: newMeeting(signups),
+	}
 	defer func() { n.worker.store.engine = actual }()
 	defer heldGate(n, &held)()
 	limit, wait := signupLockedPhase, newsletterGateWait
-	signupLockedPhase, newsletterGateWait = 400*time.Millisecond, 2500*time.Millisecond
+	signupLockedPhase, newsletterGateWait = phase, (signups+1)*phase
 	defer func() { signupLockedPhase, newsletterGateWait = limit, wait }()
 
 	errs := signupsTogether(n.worker, n.owner, forms)
@@ -327,7 +335,7 @@ func (f *digestFixture) TestABurstOfSignupsLosesNoLockAndWritesNothingPastItsTim
 		seen[who] = true
 	}
 	// A fast signup can straddle the deliberately short phase while writing its
-	// member. Verify recovery instead of requiring all writes to fit in 400 ms.
+	// member. Verify that the retry finishes those writes under the normal limit.
 	n.worker.store.engine = actual
 	signupLockedPhase = limit
 	for _, who := range partial {

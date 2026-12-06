@@ -156,9 +156,9 @@ func TestActiveAskGoalsListsOnlyActiveRootRuns(t *testing.T) {
 	goals := listGoals(t, a, ctx, turns...)
 	require.Equal(t, []goalListing{
 		{"g1", "weather", "fixture-goal", weather, "Weather in Tucson", "What's the weather in Tucson this weekend?", "running", "", []string{"Use Celsius.", strings.Repeat("ö", 299) + "…", "Keep it under twenty dollars."}},
-		{"g2", "report", "report-goal", report, "Write the Tucson report.", "Write the Tucson report.", "compiling", "", nil},
+		{"g2", "report", "report-goal", report, "Write the Tucson report", "Write the Tucson report.", "compiling", "", nil},
 		{"g3", "packing", "packing-goal", packing, "Packing list", "Make a packing list.", "waiting", "", nil},
-		{"g4", "gear", "gear-goal", gear, strings.Repeat("é", 79) + "…", strings.Repeat("é", 100), "waiting", "", nil},
+		{"g4", "gear", "gear-goal", gear, "É" + strings.Repeat("é", 63), strings.Repeat("é", 100), "waiting", "", nil},
 		{"g5", "hike", "hike-goal", hike, "Hike near Tucson", strings.Repeat("ü", 599) + "…", "waiting", question, []string{"Only public trails."}},
 	}, goalListings(goals))
 	require.Equal(t, "feedback", goals[4].Approval["kind"], "a goal parked on your question carries that request")

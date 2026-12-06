@@ -493,6 +493,8 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// A page for the same reason as the GitHub one above: it must run on
 	// identity's own origin, so nativeUI leaves it here instead of sending the
 	// browser to OS. No preAuth: it carries no state and writes nothing itself.
+	// Like a static asset, the embedded button has no session or CSRF cookie.
+	mux.HandleFunc("GET "+PlanPasskeyPath, SecurityHeadersHandlerFunc(CSPHandlerFunc(s.handlePlanPasskey)))
 	mux.HandleFunc("GET "+PasskeyWindowPath, wrap(s.handlePasskeyWindow))
 	mux.HandleFunc("GET /check-email", wrap(s.handleCheckEmail))
 

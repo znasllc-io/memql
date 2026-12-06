@@ -105,8 +105,20 @@ func (a actsDB) query(t *testing.T, userId, q string) []map[string]any {
 // The goal matters: only a goal's run is executed again on a person's word.
 func (a actsDB) openRun(t *testing.T, extra map[string]any) string {
 	t.Helper()
+	return a.openRunForOrigin(t, extra, "user")
+}
+
+// A standing responsibility continues to use its existing computer permission
+// decisions. Only goals requested by a person enter passkey plan review.
+func (a actsDB) openResponsibilityRun(t *testing.T, extra map[string]any) string {
+	t.Helper()
+	return a.openRunForOrigin(t, extra, "responsibility")
+}
+
+func (a actsDB) openRunForOrigin(t *testing.T, extra map[string]any, origin string) string {
+	t.Helper()
 	goalId := newRowId(goalConcept)
-	a.write(t, "createWorkGoal", map[string]any{"goalId": goalId, "statement": "Draft the weekly report", "origin": "user", "requestedVia": "nexus"})
+	a.write(t, "createWorkGoal", map[string]any{"goalId": goalId, "statement": "Draft the weekly report", "origin": origin, "requestedVia": "nexus"})
 	runId := newRowId(runConcept)
 	args := map[string]any{
 		"runId": runId, "goalId": goalId, "automationName": "weeklyReport", "templateFingerprint": "fp-weekly",

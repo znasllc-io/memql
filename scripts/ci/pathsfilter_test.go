@@ -65,8 +65,8 @@ func TestCompilePatternMatchesPicomatch(t *testing.T) {
 		// --- single star is within-segment only ---
 		// REGRESSION: this matched only the literal ".svg" while the leading
 		// wildcard was being dropped.
-		{"star matches within a segment", "component/mcp/*.svg", "component/mcp/icon.svg", true},
-		{"star does not cross a separator", "component/mcp/*.svg", "component/mcp/nested/icon.svg", false},
+		{"star matches within a segment", "component/utcp/*.svg", "component/utcp/icon.svg", true},
+		{"star does not cross a separator", "component/utcp/*.svg", "component/utcp/nested/icon.svg", false},
 		{"star does not match an empty basename", "integrations/*.json", "integrations/sub/a.json", false},
 		{"star as a whole segment", "examples/*/dsl/**", "examples/deploypack/dsl/a/b.memql", true},
 		{"star as a whole segment spans exactly one", "examples/*/dsl/**", "examples/a/b/dsl/c.memql", false},

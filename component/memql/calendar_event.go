@@ -52,6 +52,25 @@ func (e *MemQLEngine) validateCalendarEventWrite(ctx context.Context, id string,
 		}
 		return nil
 	}
+	if linked, _ := final["workId"].(string); linked != "" {
+		rule, _ := final["recurrence"].(string)
+		if rule != "" || final["source"] != "native" {
+			return errors.New("only a single native calendar event can schedule existing work")
+		}
+		if payloadFieldChanged(prior, final, "workId") {
+			if len(linked) > 512 || !strings.HasPrefix(linked, "v1:work:goal:") || BareShortId(linked) == linked {
+				return errors.New("calendar work must refer to available work")
+			}
+			goals, err := e.PersonalWorkGoals(ctx, linked, nil, "")
+			if err != nil {
+				return errors.New("calendar work must refer to available work")
+			}
+			found, err := e.database().NewSelect().TableExpr("(?) h", goals).Where("h.id=?", linked).Exists(ctx)
+			if err != nil || !found {
+				return errors.New("calendar work must refer to available work")
+			}
+		}
+	}
 	if !payloadFieldChanged(prior, final, "startsAt") && !payloadFieldChanged(prior, final, "endsAt") {
 		return nil
 	}

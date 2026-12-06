@@ -12,26 +12,26 @@ import (
 const sessionConceptSrc = `@version("1.0.0")
 @description("Session test widget")
 @belongsTo(cluster)
-concept mcpWidget {
+concept utcpWidget {
   ownerUserId  string  @required
   label        string
 }`
 
-const sessionMutationSrc = `use mcpsess.concepts.{ mcpWidget }
+const sessionMutationSrc = `use utcpsess.concepts.{ utcpWidget }
 
 @description("Create a session widget")
-mutation mcpWidget mutationCreateMcpWidget {
+mutation utcpWidget mutationCreateUtcpWidget {
   args {
     widgetId  string  @required
   }
   insert {
-    id:    canonicalId(args.widgetId, "mcpWidget")
+    id:    canonicalId(args.widgetId, "utcpWidget")
     label: "x"
   }
 }`
 
 const sessionSpecSrc = `@description("session spec")
-spec actorEnvelope mcpSessSpec = actor => actor.role == "admin"`
+spec actorEnvelope utcpSessSpec = actor => actor.role == "admin"`
 
 // SplitBundleSource recognizes concept + function-family + shape constructs and
 // dedupes by (kind, name).
@@ -43,14 +43,14 @@ func TestSplitBundleSource(t *testing.T) {
 	for _, c := range got {
 		kinds[c.Name] = c.Kind
 	}
-	if kinds["mcpWidget"] != "concept" {
-		t.Errorf("mcpWidget kind = %q, want concept", kinds["mcpWidget"])
+	if kinds["utcpWidget"] != "concept" {
+		t.Errorf("utcpWidget kind = %q, want concept", kinds["utcpWidget"])
 	}
-	if kinds["mutationCreateMcpWidget"] != "mutation" {
-		t.Errorf("mutationCreateMcpWidget kind = %q, want mutation", kinds["mutationCreateMcpWidget"])
+	if kinds["mutationCreateUtcpWidget"] != "mutation" {
+		t.Errorf("mutationCreateUtcpWidget kind = %q, want mutation", kinds["mutationCreateUtcpWidget"])
 	}
-	if kinds["mcpSessSpec"] != "spec" {
-		t.Errorf("mcpSessSpec kind = %q, want spec", kinds["mcpSessSpec"])
+	if kinds["utcpSessSpec"] != "spec" {
+		t.Errorf("utcpSessSpec kind = %q, want spec", kinds["utcpSessSpec"])
 	}
 }
 
@@ -66,7 +66,7 @@ func TestAuthorSessionBundle_ValidatesAndRegisters(t *testing.T) {
 		t.Fatalf("expected OK, got %+v", res)
 	}
 	// The mutation is registered + compiled.
-	c, ok := reg.Lookup("owner-1", "mutation", "mutationCreateMcpWidget")
+	c, ok := reg.Lookup("owner-1", "mutation", "mutationCreateUtcpWidget")
 	if !ok {
 		t.Fatal("mutation not registered")
 	}
@@ -100,7 +100,7 @@ func TestAuthorSessionBundle_RedefineBumpsVersion(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionSpecSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("redefine should bump version, got: %v", err)
 	}
-	c, ok := reg.Lookup("owner-1", "spec", "mcpSessSpec")
+	c, ok := reg.Lookup("owner-1", "spec", "utcpSessSpec")
 	if !ok || c.Version != 2 {
 		t.Errorf("redefine version = %d (ok=%v), want 2", c.Version, ok)
 	}
@@ -202,8 +202,8 @@ func TestBuildAuthoredSpecOverlay_CoreFirst(t *testing.T) {
 	// A session spec that COLLIDES with a core spec name, plus a net-new one.
 	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "specIsActiveRecord", Version: 1, Status: AuthoredActive,
 		Compiled: &Spec{Name: "specIsActiveRecord", Kind: SpecKindRow, Expr: rowComparison("active", false)}})
-	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "mcpSessRowSpec", Version: 1, Status: AuthoredActive,
-		Compiled: &Spec{Name: "mcpSessRowSpec", Kind: SpecKindRow, Expr: rowComparison("kind", "widget")}})
+	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "utcpSessRowSpec", Version: 1, Status: AuthoredActive,
+		Compiled: &Spec{Name: "utcpSessRowSpec", Kind: SpecKindRow, Expr: rowComparison("kind", "widget")}})
 
 	overlay := e.buildAuthoredSpecOverlay("owner-1", nil, reg)
 
@@ -216,13 +216,13 @@ func TestBuildAuthoredSpecOverlay_CoreFirst(t *testing.T) {
 		t.Errorf("overlay specIsActiveRecord must keep the CORE body (active==true), got %+v", got.Expr)
 	}
 	// Net-new session spec is present.
-	if overlay["mcpSessRowSpec"] == nil {
+	if overlay["utcpSessRowSpec"] == nil {
 		t.Error("net-new session spec missing from overlay")
 	}
 
 	// A different owner can NOT see owner-1's session spec.
 	otherOverlay := e.buildAuthoredSpecOverlay("owner-2", nil, reg)
-	if otherOverlay["mcpSessRowSpec"] != nil {
+	if otherOverlay["utcpSessRowSpec"] != nil {
 		t.Error("owner-2 must not resolve owner-1's session spec")
 	}
 }
@@ -237,8 +237,8 @@ func TestResolveAuthoredSpecOverlay_InlineAndNeverShadow(t *testing.T) {
 	e := &MemQLEngine{specs: coreSpecs}
 
 	reg := NewAuthoredRuntimeRegistry()
-	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "mcpSessRowSpec", Version: 1, Status: AuthoredActive,
-		Compiled: &Spec{Name: "mcpSessRowSpec", Kind: SpecKindRow, Expr: rowComparison("kind", "widget")}})
+	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "utcpSessRowSpec", Version: 1, Status: AuthoredActive,
+		Compiled: &Spec{Name: "utcpSessRowSpec", Kind: SpecKindRow, Expr: rowComparison("kind", "widget")}})
 	// Session spec that collides with the core "shared" name -- must be dropped.
 	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "shared", Version: 1, Status: AuthoredActive,
 		Compiled: &Spec{Name: "shared", Kind: SpecKindRow, Expr: rowComparison("session", true)}})
@@ -246,7 +246,7 @@ func TestResolveAuthoredSpecOverlay_InlineAndNeverShadow(t *testing.T) {
 	overlay := e.buildAuthoredSpecOverlay("owner-1", nil, reg)
 
 	// (1) A reference to the session spec inlines its body.
-	resolved, err := e.resolveAuthoredSpecOverlay(&SpecReferenceExpression{Name: "mcpSessRowSpec"}, overlay)
+	resolved, err := e.resolveAuthoredSpecOverlay(&SpecReferenceExpression{Name: "utcpSessRowSpec"}, overlay)
 	if err != nil {
 		t.Fatalf("resolve session spec: %v", err)
 	}
@@ -298,15 +298,15 @@ func TestParseWithFunctions_SessionSpecInAuthoredQueryFilter(t *testing.T) {
 		Expr: &LogicalExpression{
 			Op:    LogicalAnd,
 			Left:  rowComparison("ownerUserId", "u1"),
-			Right: &SpecReferenceExpression{Name: "mcpSessRowSpec"},
+			Right: &SpecReferenceExpression{Name: "utcpSessRowSpec"},
 		},
 	}
 
 	reg := NewAuthoredRuntimeRegistry()
 	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "query", Name: "querySessionWidgets", Version: 1, Status: AuthoredActive,
 		Compiled: authoredQuery})
-	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "mcpSessRowSpec", Version: 1, Status: AuthoredActive,
-		Compiled: &Spec{Name: "mcpSessRowSpec", Kind: SpecKindRow, Expr: rowComparison("kind", "widget")}})
+	mustRegister(t, reg, &AuthoredConstruct{OwnerUserId: "owner-1", Kind: "spec", Name: "utcpSessRowSpec", Version: 1, Status: AuthoredActive,
+		Compiled: &Spec{Name: "utcpSessRowSpec", Kind: SpecKindRow, Expr: rowComparison("kind", "widget")}})
 
 	fnOverlay := e.buildAuthoredFunctionOverlay("owner-1", nil, reg)
 	specOverlay := e.buildAuthoredSpecOverlay("owner-1", nil, reg)
@@ -333,7 +333,7 @@ func TestParseWithFunctions_SessionSpecInAuthoredQueryFilter(t *testing.T) {
 		t.Error("public path must leave the session spec UNresolved (it is overlay-only)")
 	}
 	if e.specs != nil {
-		if _, lookupErr := e.specs.Get("mcpSessRowSpec"); lookupErr == nil {
+		if _, lookupErr := e.specs.Get("utcpSessRowSpec"); lookupErr == nil {
 			t.Error("session spec must NOT be visible in the engine's core spec registry")
 		}
 	}

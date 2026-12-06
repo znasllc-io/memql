@@ -22,7 +22,7 @@ package steps
 //
 // The dry-run drove the run through ExecuteWithEvent, so it stamped
 // CallerSuppliedPayload=FALSE onto a caller-chosen payload -- run_automation
-// binds the MCP caller's `input`, and RunInlineAutomation takes the automation
+// binds the UTCP caller's `input`, and RunInlineAutomation takes the automation
 // NAME from caller-submitted source. (The planner's Gate-2 path passes no
 // trigger at all; what is caller-influenced there is the SOURCE, not the
 // payload, and marking it caller-supplied is right for the same reason.) A later
@@ -155,7 +155,7 @@ func TestDryRunWritesNoWorkJournal(t *testing.T) {
 		AutomationName:   trustProbeAutomation,
 		AutomationSource: src,
 		TriggerEvent: &memql.DryRunTriggerEvent{
-			Topic:   "mcp.run." + trustProbeAutomation,
+			Topic:   "utcp.run." + trustProbeAutomation,
 			Kind:    "manual",
 			Payload: map[string]any{"node": map[string]any{"id": callerChosenSentinel}},
 		},

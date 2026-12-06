@@ -216,7 +216,7 @@ func TestAStructuredTurnNeedsAHarnessThatCanAnswerOne(t *testing.T) {
 	// the WILDCARD, which is where the choice between apps is made.
 	prose := runnableDoor(appIdCodex)
 	prose.Machines[0].StructuredResult = false
-	prose.Machines[0].Harness = "codex-mcp"
+	prose.Machines[0].Harness = "codex-app-server"
 	r2 := newProviderRegistry()
 	r2.SetAppInference(&stubApps{doors: []AppDoor{prose}})
 	entry2, _ := r2.EntryForUser(userCtx("alice"), "alice", AppWildcard)
@@ -236,7 +236,7 @@ func TestAStructuredTurnNeedsAHarnessThatCanAnswerOne(t *testing.T) {
 
 // THE INVERSION, asserted (design D3). An app door does NOT serve MemQL's own
 // tool-calling turns: the app is the agent there and MemQL is its tool
-// provider over MCP. The router skips a chain entry that lacks the modality,
+// provider over UTCP. The router skips a chain entry that lacks the modality,
 // so the absence is what makes a tool turn walk past every app door.
 func TestAnAppDoorDoesNotServeMemqlsOwnToolCallingTurns(t *testing.T) {
 	r := newProviderRegistry()
@@ -246,7 +246,7 @@ func TestAnAppDoorDoesNotServeMemqlsOwnToolCallingTurns(t *testing.T) {
 	if _, ok := entry.Client.(common.ToolCallingChatAIProvider); ok {
 		t.Error("an app door must not implement the tool-calling surface: driving an app that is " +
 			"itself driving produces two agents fighting over one conversation. MemQL reaches an " +
-			"app's tools through MCP, in the other direction.")
+			"app's tools through UTCP, in the other direction.")
 	}
 	if _, ok := entry.Client.(common.ChatStreamWithToolsProvider); ok {
 		t.Error("nor the streaming tool surface, for the same reason")
@@ -547,6 +547,41 @@ func TestAForwardableMachineOpensTheChatDoorButNotTheSessionDoor(t *testing.T) {
 	// And a node with no app inference at all says what it always said.
 	if why := newProviderRegistry().AppSessionRefusalHere(userCtx("alice"), "alice", appIdClaudeCode); why != appSourcesNotOnThisNode() {
 		t.Errorf("reason = %q, want %q", why, appSourcesNotOnThisNode())
+	}
+}
+
+// Kimi is reachable for an inference turn while a delegated step or a file
+// upload must still be routed to a harness capable of handling it.
+func TestKimiOnlyServesToolFreeInference(t *testing.T) {
+	door := runnableDoor("kimi-code")
+	if !door.Reachable() || !door.SupportsStructured() || door.Runnable() {
+		t.Fatalf("unexpected Kimi door capabilities: %+v", door)
+	}
+	apps := &stubApps{doors: []AppDoor{door}}
+	registry := newProviderRegistry()
+	registry.SetAppInference(apps)
+	for _, name := range []string{"app:kimi-code:k3.1-pro", AppWildcard} {
+		entry, _ := registry.EntryForUser(userCtx("alice"), "alice", name)
+		if !entry.Available || entry.Client.(*appProvider).SupportsVisionInput() {
+			t.Fatalf("%s should serve text and structured turns only", name)
+		}
+	}
+	apps.doors = append(apps.doors, runnableDoor(appIdCodex))
+	entry, _ := registry.EntryForUser(userCtx("alice"), "alice", AppWildcard)
+	if !entry.Client.(*appProvider).SupportsVisionInput() {
+		t.Fatal("a wildcard should still take vision through the available Codex app")
+	}
+	for _, req := range []AppCallRequest{
+		{handover: true},
+		{Images: []common.VisionContent{{}}},
+		{Inputs: []string{"a-file"}},
+	} {
+		if req.AllowsAppTurn(door.AppId) || !req.AllowsAppTurn("codex") {
+			t.Fatalf("unexpected apps for %+v", req)
+		}
+	}
+	if !(AppCallRequest{}).AllowsAppTurn(door.AppId) {
+		t.Fatal("Kimi did not admit a text inference turn")
 	}
 }
 

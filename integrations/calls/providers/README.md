@@ -6,13 +6,7 @@ settlement or retention. The calls service must commit an operation and its cost
 reservation before dispatch, preserve ambiguous outcomes, and reconcile an
 existing operation before attempting another one.
 
-Modes are `disabled`, `mock`, and `sandbox`. Unset means disabled. `mock` performs
-no network requests; the calls service implements the local simulated lifecycle.
-No production mode is accepted. Stripe requires a test secret key. Every Didit
-create request includes `sandbox_scenario`, which Didit rejects for live
-applications. Provider HTTP destinations are fixed, redirects are refused,
-responses are bounded, and requests have timeouts. Server credentials must never
-be sent to the browser or recorded in account rows.
+The service chooses the mode from the resolved runtime site. Mock mode performs no provider HTTP requests. Sandbox adapters use provider test credentials. Live adapters use production credentials and a pinned Didit workflow. Stripe receipts and webhooks must match their configured environment. Didit live requests omit sandbox scenarios and reject console test events. Credentials are server-side. Binding and cutover instructions are in [Calls operations](../../../docs/public/operate/calls.md).
 
 ## Stripe contract
 
@@ -42,7 +36,7 @@ body, with a five-minute clock window. It returns a minimal object reference;
 handlers must deduplicate durable event and payment identities and re-read the
 object. Charge refund and dispute events are reduced to their payment-intent
 reference, which the service maps to the original checkout or automatic top-up.
-Live events are refused. Pin webhook snapshot version to the adapter's
+Events from a different environment are refused. Pin webhook snapshot version to the adapter's
 `StripeAPIVersion` (`2026-11-18.endive`).
 
 ## Didit contract
@@ -86,8 +80,7 @@ Before deployed sandbox testing, configure separate sandbox keys, published
 workflow/version and webhook secrets; run approved, underage, review, decline,
 resubmit, replay, timeout and recovery cases. Use synthetic IDs only: Didit's
 sandbox does store any media uploaded even though its checks are simulated and
-not billed. Production remains disabled pending that validation and separate
-cash, retention, legal and provider configuration work.
+not billed. Live admission requires an explicitly configured production runtime, provider credentials and a current capacity envelope.
 
 Both providers allow branding. Stripe hosted Checkout supports logo, colors,
 fonts and shapes; Elements allows deeper appearance control while Stripe handles

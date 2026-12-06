@@ -53,7 +53,7 @@ A running product is a constellation of repos + images:
   and a separate **client** SPA (e.g. a Vite/React SPA, not a Go module).
   Plus the shared engine (`memql`) and the cockpit — four checkouts, tied by a
   workspace-level `go.work`.
-- **~9 images per release**: 3 engine-built (identity, mcp, voice) + **5
+- **~9 images per release**: 3 engine-built (identity, utcp, voice) + **5
   carrier-built (bff, cognition, agent, planner, workbench)** + the SPA.
 
 The **root cause of the deploy/topology weight is one fact**: product DSL is
@@ -73,7 +73,7 @@ cross-repo release dance**, both downstream of static DSL linking.
 ## Target architecture
 
 - **The engine is the whole platform.** Every node type (identity, bff,
-  cognition, agent, planner, voice, workbench, mcp) ships as a
+  cognition, agent, planner, voice, workbench, utcp) ships as a
   **product-agnostic engine image**. Every reusable capability (avatar/LiveKit,
   chat delivery, training, daily-space, …) lives in the engine as a **generic,
   DSL-configurable feature** — never product-specific code. The engine stays one

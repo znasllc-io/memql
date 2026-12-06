@@ -79,7 +79,9 @@ classes: |
   db      installation integrations/installation 1200s serial 1
   # Campaigns now covers 498 cases, including independent two-engine hops.
   # Keep each lock/write deadline assertion; give the full suite its own budget.
-  db      campaigns component/campaigns 600s     serial,uncached 1
+  # Three native runs exhausted 600s while individual cases were still
+  # progressing. Allow the full package 20 minutes on the shared runner.
+  db      campaigns component/campaigns 1200s    serial,uncached 1
   # The email statistics rollup walks shared watermarks over the campaign rows,
   # so its suite runs alone and uncached; about 10s on a laptop.
   db      emailstats component/emailstats 300s   serial,uncached 1
@@ -100,7 +102,9 @@ classes: |
   # AKS runner recorded for it (shard-timings.tsv), expect 210s to 290s, past
   # the default class's 180s. Its own class at about twice that; keep every
   # test and its operation deadlines.
-  db      wholesale packs/wholesalepack 600s     serial    1
+  # The expanded suite reached its 600s alarm during store setup, 18s into
+  # the active case. Give the remaining store and buyer tests room to finish.
+  db      wholesale packs/wholesalepack 1200s    serial    1
   # The store statistics suite boots a real engine, folds stores through the
   # rollup and asks the read; since the fixture store's independent totals it
   # also sweeps a store's orders through the Shopify connector. With this

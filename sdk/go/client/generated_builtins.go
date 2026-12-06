@@ -926,6 +926,12 @@ type CallsPolicySetArgs struct {
 	// Operator opt-in for trusted processing in consented, configured Insights calls; no family processing.
 	ProcessingEnabled    int
 	ProcessingEnabledSet bool // set true to send an explicit zero; nonzero values are always sent
+	// Operator opt-in for private rooms, saved monitoring rooms only their own signed-in Callkey enters: 0 disabled by default, 1 enabled. Needs simulatedFunding and callConfiguration. Turn it on only once every replica runs a version that knows private rooms.
+	PrivateRooms    int
+	PrivateRoomsSet bool // set true to send an explicit zero; nonzero values are always sent
+	// Operator opt-in for approved camera stills and owner-addressed watch reports: 0 disabled by default, 1 enabled. Never enables family capture or processing.
+	CameraWatch    int
+	CameraWatchSet bool // set true to send an explicit zero; nonzero values are always sent
 	// Operator opt-in for configured local simulated prepaid rooms. Requires simulatedFunding; never real payment authority.
 	CallConfiguration    int
 	CallConfigurationSet bool // set true to send an explicit zero; nonzero values are always sent
@@ -1008,6 +1014,20 @@ func CallsPolicySetBuild(args CallsPolicySetArgs) string {
 		}
 		b.WriteString("processingEnabled: ")
 		b.WriteString(fmt.Sprintf("%v", args.ProcessingEnabled))
+	}
+	if args.PrivateRoomsSet || args.PrivateRooms != 0 {
+		if b.Len() > 23 {
+			b.WriteString(", ")
+		}
+		b.WriteString("privateRooms: ")
+		b.WriteString(fmt.Sprintf("%v", args.PrivateRooms))
+	}
+	if args.CameraWatchSet || args.CameraWatch != 0 {
+		if b.Len() > 23 {
+			b.WriteString(", ")
+		}
+		b.WriteString("cameraWatch: ")
+		b.WriteString(fmt.Sprintf("%v", args.CameraWatch))
 	}
 	if args.CallConfigurationSet || args.CallConfiguration != 0 {
 		if b.Len() > 23 {
@@ -3420,6 +3440,8 @@ func CreateGoalBuild(args CreateGoalArgs) string {
 
 // CustomDomainAdd -- The reachable half of creating a binding: mint the ownership token, prefill the account tie, and write the row. `createCustomDomain` itself is @serverOnly precisely so this is the only way in -- a caller who chooses their own verification token proves nothing by publishing it.
 type CustomDomainAddArgs struct {
+	// Use sandbox for the review hostname or serving for the production hostname. Existing bindings default to serving.
+	Destination string
 	// The v1:platform:site row this domain should serve.
 	SiteId string
 	// The client's own fully qualified host, e.g. www.acme.com or acme.com.
@@ -3435,6 +3457,13 @@ func (qc *QueryClient) CustomDomainAdd(ctx context.Context, args CustomDomainAdd
 func CustomDomainAddBuild(args CustomDomainAddArgs) string {
 	var b strings.Builder
 	b.WriteString("builtin customDomainAdd(")
+	if args.Destination != "" {
+		b.WriteString("destination: ")
+		b.WriteString(quoteMemQL(args.Destination))
+	}
+	if b.Len() > 24 {
+		b.WriteString(", ")
+	}
 	b.WriteString("siteId: ")
 	b.WriteString(quoteMemQL(args.SiteId))
 	if b.Len() > 24 {
@@ -4167,7 +4196,7 @@ func EmailStatisticsBuild(args EmailStatisticsArgs) string {
 type FleetAppSignInArgs struct {
 	// v1:worker:registration.id of the machine. Another user's answers exactly as a made-up one does.
 	RegistrationId string
-	// Enum: claude-code | codex
+	// Enum: claude-code | codex | kimi-code
 	App string
 }
 
@@ -7521,7 +7550,7 @@ type PackageDeployArgs struct {
 	// Pass true to proceed past the confirm gate. Absent or false parks the run with its report and returns.
 	Confirm    bool
 	ConfirmSet bool // set true to send confirm; required because zero-value bool is ambiguous
-	// Where each deployable goes on its FIRST deploy: an object keyed by deployable name, each value {hostname, accountId, ownDomain}. hostname is the site's own hostname under the cluster domain and is required for a never-deployed app (deployable_binding_missing otherwise); accountId ties the site to the client it is for; ownDomain binds the client's own domain. The pipeline applies the two optional halves itself after the site exists, as the same updateSiteAccount and customDomainAdd calls the page makes, under the caller's actor -- so the existing guards decide, and a refused one lands on the outcome without failing the publish. Chosen once and remembered on the site row. Each value may also carry skip (true leaves that app out of this run, recorded as skipped) and target (memql#5601): 'serving', the default, or 'candidate', which publishes the build as the site's candidateRef -- served only under a preview grant, with bundleRef and the public view untouched -- and needs the preview part. Candidates are for spa and static apps: a shopify_storefront serves one build on Testing and Production and refuses one. A candidate run whose DSL differs from the cluster's is refused, a target chosen when the run opens is kept at the confirm gate unless the confirming call names another, and a target that is not one of the two strings refuses the call.
+	// First-deploy settings keyed by deployable name: hostname, accountId, ownDomain and optional skip. Web builds are staged as candidates for sandbox review. Publish the exact staged bundle from Deployables to update production. A sandbox build cannot install changed shared DSL.
 	Placements map[string]any
 	// CONFIRM AN EXISTING RUN rather than starting a new one (memql#4954). A parked run is the one waiting for the person's answer, so the confirm that follows must ADVANCE it: pass the parked run's id with confirm:true and the pipeline resumes that row, re-reading the snapshot it already stored. Without it every call minted a fresh run -- including the confirm -- so confirming left the source with a row at awaiting_confirm nobody would ever answer, the list went on saying a deploy was waiting for a gate already answered, and the retry the person had just read the report for was replaced by a run that fetched the branch again. The run is claimed under the package's one database gate, so two confirmations cannot both start it; a run that is not parked or belongs to another package refuses rather than being quietly resumed.
 	DeploymentId string
@@ -10121,6 +10150,32 @@ func RestoreDocumentVersionBuild(args RestoreDocumentVersionArgs) string {
 	return b.String()
 }
 
+// RetryWorkPlanning -- Retry planning for the owner's existing Ask work after compilation failed before execution. Opens one live attempt on the same goal, preserving the statement, input and budget. The selected source applies only to the new attempt. Repeating the request returns its receipt.
+type RetryWorkPlanningArgs struct {
+	RunId  string
+	Source string
+}
+
+// RetryWorkPlanning calls the engine builtin retryWorkPlanning.
+func (qc *QueryClient) RetryWorkPlanning(ctx context.Context, args RetryWorkPlanningArgs) (*Result, error) {
+	call := RetryWorkPlanningBuild(args)
+	return qc.executeNamed(ctx, "retryWorkPlanning", call)
+}
+
+func RetryWorkPlanningBuild(args RetryWorkPlanningArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin retryWorkPlanning(")
+	b.WriteString("runId: ")
+	b.WriteString(quoteMemQL(args.RunId))
+	if b.Len() > 26 {
+		b.WriteString(", ")
+	}
+	b.WriteString("source: ")
+	b.WriteString(quoteMemQL(args.Source))
+	b.WriteString(")")
+	return b.String()
+}
+
 // RevokeComputerPermission -- Revoke one of this person's saved computer permissions. In-flight actions may finish; no later dispatch may claim the receipt.
 type RevokeComputerPermissionArgs struct {
 	// The approval receipt that granted the saved permission.
@@ -11768,11 +11823,7 @@ func SitePreviewNoteOrderBuild(args SitePreviewNoteOrderArgs) string {
 	return b.String()
 }
 
-// SitePreviewOpen -- Open a short-lived preview of a deployable's candidate version, on the deployable's OWN origin (issue memql#5545).
-// THE URL COMES BACK ONCE. The token exists in this reply, in the operator's address bar for one navigation, and as a cookie thereafter; only its SHA-256 is stored, so nothing can ever read it back -- not an operator, not a support session, not a backup.
-// THE ORIGIN IS THE DEPLOYABLE'S OWN, and that is a requirement rather than a convenience: a storefront's cookies, its cart and Shopify's checkout return all assume that origin, so a preview served from anywhere else would fail in ways that say nothing about the candidate.
-// FOUR GATES RUN BEFORE ANYTHING IS MINTED, in the order a person would ask them: is there a deployable I can see, is it one this applies to (a systemOwned site is exempt from the whole axis), is there a candidate to preview, and is there a DEVELOPMENT store to preview it against. The last is the second direction of the go-live guard, and the failure it prevents is silent: a preview pointed at the live store looks exactly like a preview until a test payment lands in the merchant's real orders.
-// Returns {grantId, siteId, hostname, candidateRef, previewStoreId, previewStoreDomain, expiresAt, ttlMinutes, url}.
+// SitePreviewOpen -- Prepare a sandbox observation and return its stable address. Each visiting browser signs in through MemQL OS with the owning account.
 type SitePreviewOpenArgs struct {
 	// The deployable to preview.
 	SiteId string
@@ -11888,6 +11939,38 @@ func SiteRestoreBuild(args SiteRestoreArgs) string {
 	b.WriteString("builtin siteRestore(")
 	b.WriteString("siteId: ")
 	b.WriteString(quoteMemQL(args.SiteId))
+	b.WriteString(")")
+	return b.String()
+}
+
+// SiteSandboxAuthorizeBrowser -- Sign in to a sandbox using the current browser challenge and the person's account role.
+type SiteSandboxAuthorizeBrowserArgs struct {
+	SiteId    string
+	Hostname  string
+	Challenge string
+}
+
+// SiteSandboxAuthorizeBrowser calls the engine builtin siteSandboxAuthorizeBrowser.
+func (qc *QueryClient) SiteSandboxAuthorizeBrowser(ctx context.Context, args SiteSandboxAuthorizeBrowserArgs) (*Result, error) {
+	call := SiteSandboxAuthorizeBrowserBuild(args)
+	return qc.executeNamed(ctx, "siteSandboxAuthorizeBrowser", call)
+}
+
+func SiteSandboxAuthorizeBrowserBuild(args SiteSandboxAuthorizeBrowserArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin siteSandboxAuthorizeBrowser(")
+	b.WriteString("siteId: ")
+	b.WriteString(quoteMemQL(args.SiteId))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("hostname: ")
+	b.WriteString(quoteMemQL(args.Hostname))
+	if b.Len() > 36 {
+		b.WriteString(", ")
+	}
+	b.WriteString("challenge: ")
+	b.WriteString(quoteMemQL(args.Challenge))
 	b.WriteString(")")
 	return b.String()
 }

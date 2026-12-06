@@ -156,7 +156,7 @@ migrate_launch_agent() {
         <key>HOME</key>
         <string>${HOME}</string>
         <key>PATH</key>
-        <string>/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:${HOME}/.claude/local:/opt/homebrew/bin:/usr/local/bin</string>
+        <string>/usr/bin:/bin:/usr/sbin:/sbin:${HOME}/.local/bin:${HOME}/.claude/local:${HOME}/.kimi-code/bin:/opt/homebrew/bin:/usr/local/bin</string>
     </dict>
 </dict>
 </plist>

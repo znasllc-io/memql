@@ -9,10 +9,7 @@ owner: znas
 
 # Storefront Testing and Production
 
-A Shopify storefront has one deployable, one published website build, and two
-stable destinations. **Production** retains its existing hostname and store
-binding. **Testing** uses `test--` before that hostname and an independent store
-binding. A design deployment or rollback changes the build served by both.
+A Shopify storefront has two destinations on the same cluster. Production serves its published bundle. The sandbox serves its candidate, falling back to the published bundle when it has no candidate yet. Each destination selects its own Shopify store.
 
 | Destination | Example address | Store selection |
 |---|---|---|
@@ -29,18 +26,9 @@ own Shopify store. Merchants authorize the stores they control through
 
 1. Open the storefront's **Store** panel in Deployables.
 2. Select a connected store independently for **Testing** and **Production**.
-3. Choose **Visit → Testing** or **Visit → Production**.
+3. Choose **Visit → Sandbox** or **Visit → Production**.
 
-MemQL handles Testing access automatically when it opens the website. There is
-no candidate selection, exercise step, grant management, or promotion step in
-the storefront workflow. Testing remains available on a draft or live deployable
-that has a published build. Production requires the deployable to be live.
-
-Testing is private: opening its address without an active authorized session
-returns a message to open it through MemQL OS. It is served with private,
-no-store caching and noindex headers. An expired session can be renewed by
-choosing Visit → Testing again. Production remains public and always uses its
-own store, even if a browser sends an old preview cookie.
+Open the sandbox address and sign in with MemQL OS. Owners and developers of the storefront’s account receive a browser session for that hostname. Sandbox responses use private caching and discourage indexing. Production reads its own store on every request. Choose **Publish this build** to promote the exact reviewed bundle.
 
 ## Declare the stores in a package
 
@@ -89,8 +77,8 @@ invalid grant on Testing returns 401 and never falls through to Production.
 Publishing a shared design does not invalidate an otherwise authorized Testing
 session. Disabled and archived storefronts are not served through Testing.
 
-The edge resolves the canonical site once per destination cache entry and keeps
-the same `bundleRef`. On Testing it substitutes only the Testing store. Runtime
+The sandbox serves the candidate and falls back to the published build. It selects
+its own store and public runtime settings. Runtime
 configuration, public Storefront token resolution, Shopify content-security
 policy origins, and shopper-form store context follow that selected store.
 Admin tokens and webhook secrets never enter the browser configuration.
@@ -101,16 +89,9 @@ whether each destination's store names its own Storefront token
 the edge publishes for a store, so the console never treats a store as
 connected while it serves nothing.
 
-**Testing and Production serve ONE build, each against its own store.** That
-is the storefront model, decided on 2026-09-25: there is no candidate version
-of a storefront. Candidates -- a version published beside the serving one and
-shown only under a preview -- are a `spa` and `static` feature
-([Deployables](deployables.md#publishing-the-candidate-version-instead)). A
-package deploy's `target: candidate` placement is refused for a storefront, and
-`setSiteCandidate` and `POST /sites/{id}/bundles?target=candidate` refuse any
-version but the one it already serves, with `storefront_has_no_candidate`.
+A sandbox deployment updates the candidate. Manual promotion makes those bytes public while preserving each destination's store binding. [Web deployment workflow](deployables.md#publishing-the-candidate-version-instead).
 
-Site runtime settings are shared between destinations. Values that belong to
+Use **Runtime settings → Environment** to set public app values independently for each destination. Values that belong to
 ONE STORE -- the Customer Account API client of that store's Headless channel,
 the wholesale adapter configured for it -- go in the deployable's
 `storeSettings`, keyed by store id, and travel with the store each destination

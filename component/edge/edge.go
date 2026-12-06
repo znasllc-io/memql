@@ -26,6 +26,7 @@ package edge
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -127,7 +128,19 @@ func (e *engineExecutor) SiteForCustomDomain(ctx context.Context, hostname strin
 	if len(srows) == 0 {
 		return nil, nil
 	}
-	return siteFromRow(srows[0]), nil
+	site := siteFromRow(srows[0])
+	switch frontdoor.WebDestination(rowString(rows[0], "destination")) {
+	case frontdoor.WebServing:
+	case frontdoor.WebSandbox:
+		if !frontdoor.WebSandboxKind(site.Kind) || site.SystemOwned {
+			return nil, nil
+		}
+		site.StorefrontTesting = true
+		site.Hostname = hostname
+	default:
+		return nil, nil
+	}
+	return site, nil
 }
 
 // SiteForAccountFrontDoor resolves an `app.<reservedName>` host through a LIVE
@@ -294,11 +307,13 @@ func siteFromRow(r map[string]any) *Site {
 		ShopperForms:         rowBool(r, "shopperForms"),
 		Calls:                rowBool(r, "calls"), // siteFull projects it; absent is off
 		OwnerUserID:          rowString(r, "ownerUserId"),
+		AccountID:            rowString(r, "accountId"),
 		SystemOwned:          rowBool(r, "systemOwned"),
 		Binding:              rowObject(r, "binding"),
 		CandidateRef:         rowString(r, "candidateRef"),
 		PreviewBinding:       rowObject(r, "previewBinding"),
 		Settings:             rowStringMap(r, "settings"),
+		SandboxSettings:      rowStringMap(r, "sandboxSettings"),
 		StoreSettings:        rowStoreSettings(r, "storeSettings"),
 	}
 }
@@ -377,6 +392,13 @@ func rowObject(m map[string]any, key string) map[string]any {
 	return nil
 }
 
+func (e *engineExecutor) SandboxSessionActive(ctx context.Context, siteID, userID, sessionID string, epoch int64) bool {
+	members, ok := e.engine.(interface {
+		SandboxSessionActive(context.Context, string, string, string, int64) bool
+	})
+	return ok && members.SandboxSessionActive(ctx, siteID, userID, sessionID, epoch)
+}
+
 // PreviewGrantByToken resolves a preview grant by the SHA-256 of the token a
 // request presented (epic memql#5531, issue memql#5545).
 //
@@ -393,21 +415,31 @@ func rowObject(m map[string]any, key string) map[string]any {
 // resolver above depends on that distinction to cache the negative answer.
 func (e *engineExecutor) PreviewGrantByToken(ctx context.Context, tokenHash string) (*PreviewGrant, error) {
 	ctx = systemActorContext(ctx)
-	q := fmt.Sprintf("query sitePreviewGrantByToken(tokenHash: %s)", langparser.QuoteString(tokenHash))
-	res, err := e.engine.Execute(ctx, q)
+	q := fmt.Sprintf("query siteSandboxSessionByDigest(tokenHash: %s)", langparser.QuoteString(tokenHash))
+	res, err := e.engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
 	if err != nil {
-		return nil, fmt.Errorf("edge: query sitePreviewGrantByToken: %w", err)
+		return nil, fmt.Errorf("edge: query siteSandboxSessionByDigest: %w", err)
 	}
 	rows := memql.MaterializeRows(res)
 	if len(rows) == 0 {
 		return nil, nil
 	}
 	r := rows[0]
+	var epoch int64
+	if v := r["identityEpoch"]; v != nil {
+		epoch, err = strconv.ParseInt(fmt.Sprint(v), 10, 64)
+		if err != nil || epoch < 0 {
+			return nil, fmt.Errorf("invalid sandbox session epoch")
+		}
+	}
 	return &PreviewGrant{
-		ID:           memql.BareShortId(rowString(r, "id")),
-		SiteID:       memql.BareShortId(rowString(r, "siteId")),
-		CandidateRef: rowString(r, "candidateRef"),
-		RevokedAt:    rowString(r, "revokedAt"),
+		IdentitySessionID: rowString(r, "identitySessionId"),
+		IdentityEpoch:     epoch,
+		OwnerUserID:       memql.BareShortId(rowString(r, "ownerUserId")),
+		ID:                memql.BareShortId(rowString(r, "id")),
+		SiteID:            memql.BareShortId(rowString(r, "siteId")),
+		CandidateRef:      rowString(r, "candidateRef"),
+		RevokedAt:         rowString(r, "revokedAt"),
 		// AN UNPARSEABLE OR ABSENT STAMP IS THE ZERO TIME, which preview.go
 		// reads as EXPIRED. Failing toward the refusal is the only defensible
 		// direction for the one field bounding a bearer credential.

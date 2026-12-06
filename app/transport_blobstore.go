@@ -1,4 +1,4 @@
-//go:build bff || agent || workbench || mcp
+//go:build bff || agent || workbench || utcp
 
 package app
 

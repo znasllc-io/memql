@@ -267,10 +267,12 @@ test("aiChatStream -- queryError surfaces on result + iterator", async () => {
   const requestId = mock.lastRequestId();
 
   mock.streamFrame(requestId, {
-    queryError: { requestId, error: { message: "provider down" } },
+    queryError: { requestId, error: { message: "Work could not continue.", metadata: { errorId: "ERR-a1b2c3" } } },
   });
 
-  await assert.rejects(handle.result, /aiChatStream: provider down/);
+  const expected = { message: "aiChatStream: Work could not continue.", errorId: "ERR-a1b2c3" };
+  await assert.rejects(handle.result, expected);
+  await assert.rejects(Promise.resolve(handle.deltas[Symbol.asyncIterator]().next()), expected);
 });
 
 test("aiSuggest -- forwards domain + payload, returns structured result", async () => {

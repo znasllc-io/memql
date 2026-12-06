@@ -57,87 +57,6 @@ func TestStorefrontDestinationBindingRules(t *testing.T) {
 	}
 }
 
-func TestSiteCandidateRefusal(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		serving, candidate string
-		wantCode           string
-		why                string
-	}{
-		{
-			name:    "a candidate equal to the serving version is refused",
-			serving: "blob://sites/s/v2/", candidate: "blob://sites/s/v2/",
-			wantCode: PreviewRefusalCandidateIsServing,
-			why: "The preview would show exactly what the public already sees, and the " +
-				"promotion would be a write that changes nothing while reading like a release.",
-		},
-		{
-			name:    "a different candidate passes",
-			serving: "blob://sites/s/v2/", candidate: "blob://sites/s/v3/",
-			wantCode: "",
-			why:      "The ordinary candidate.",
-		},
-		{
-			name:    "an empty candidate is the cleared state and passes",
-			serving: "blob://sites/s/v2/", candidate: "",
-			wantCode: "",
-			why:      "Withdrawing a candidate must stay expressible; clearing is not setting.",
-		},
-		{
-			name:    "an empty serving version refuses nothing",
-			serving: "", candidate: "blob://sites/s/v1/",
-			wantCode: "",
-			why: "A deployable that has never published serves nothing, so its first " +
-				"candidate cannot be the version already serving.",
-		},
-		{
-			name:    "both empty refuses nothing",
-			serving: "", candidate: "",
-			wantCode: "",
-			why:      "There is no comparison to make.",
-		},
-		{
-			name:    "whitespace does not make two identical versions different",
-			serving: "blob://sites/s/v2/", candidate: "  blob://sites/s/v2/  ",
-			wantCode: PreviewRefusalCandidateIsServing,
-			why: "The values arrive off a row and out of a request; a padded copy is the " +
-				"same version, and reading it as a different one is the refusal silently lost.",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := SiteCandidateRefusal(tc.serving, tc.candidate)
-			if got.Code != tc.wantCode {
-				t.Fatalf("SiteCandidateRefusal(%q, %q) = %q, want %q\n%s",
-					tc.serving, tc.candidate, got.Code, tc.wantCode, tc.why)
-			}
-		})
-	}
-}
-
-// A STOREFRONT HAS NO SEPARATE CANDIDATE VERSION (memql#5601): a new candidate
-// that is not the serving version is refused. The serving version itself, an
-// inherited candidate and a cleared one pass, and so does every candidate on
-// any other kind.
-func TestSiteStorefrontCandidateRefusal(t *testing.T) {
-	const serving = "blob://sites/s/v1/"
-	for _, c := range []struct {
-		name                   string
-		storefront             bool
-		prior, candidate, want string
-	}{
-		{"a storefront's new candidate", true, "", "blob://sites/s/v2/", PreviewRefusalStorefrontHasNoCandidate},
-		{"replacing a storefront's inherited candidate", true, "blob://sites/s/v0/", "blob://sites/s/v2/", PreviewRefusalStorefrontHasNoCandidate},
-		{"a storefront naming its serving version", true, "", serving, ""},
-		{"a storefront's inherited candidate", true, "blob://sites/s/v0/", "blob://sites/s/v0/", ""},
-		{"clearing a storefront's candidate", true, "blob://sites/s/v0/", "", ""},
-		{"a spa's candidate", false, "", "blob://sites/s/v2/", ""},
-	} {
-		if got := SiteStorefrontCandidateRefusal(c.storefront, c.prior, serving, c.candidate).Code; got != c.want {
-			t.Errorf("%s: code %q, want %q", c.name, got, c.want)
-		}
-	}
-}
-
 func TestSitePromotionRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -205,10 +124,8 @@ func TestEveryPreviewRefusalCarriesAMessageAndARemedy(t *testing.T) {
 	refusals := []PreviewRefusal{
 		SiteGoLiveRefusal(true, unreadableStore("v1:shopify:store:gone")),
 		SitePreviewBindingRefusal(true, unreadableStore("v1:shopify:store:gone")),
-		SiteCandidateRefusal("blob://sites/s/v2/", "blob://sites/s/v2/"),
 		SitePromotionRefusal("", "blob://sites/s/v3/"),
 		SitePromotionRefusal("blob://sites/s/v4/", "blob://sites/s/v3/"),
-		SiteStorefrontCandidateRefusal(true, "", "blob://sites/s/v4/", "blob://sites/s/v5/"),
 	}
 
 	seen := map[string]bool{}
@@ -232,10 +149,8 @@ func TestEveryPreviewRefusalCarriesAMessageAndARemedy(t *testing.T) {
 	// guard refuses a systemOwned site in its own words.
 	for _, code := range []string{
 		PreviewRefusalStoreUnreadable,
-		PreviewRefusalCandidateIsServing,
 		PreviewRefusalNoCandidate,
 		PreviewRefusalCandidateMoved,
-		PreviewRefusalStorefrontHasNoCandidate,
 	} {
 		if !seen[code] {
 			t.Errorf("no case in this file produces %s, so nothing asserts it carries a remedy", code)

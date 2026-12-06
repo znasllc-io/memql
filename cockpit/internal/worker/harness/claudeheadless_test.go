@@ -271,10 +271,9 @@ func claudeSpec(t *testing.T, binary string) Spec {
 	t.Helper()
 	dir := t.TempDir()
 	return Spec{
-		Binary:        binary,
-		Workspace:     dir,
-		MCPConfigPath: filepath.Join(dir, ".mcp.json"),
-		Launch:        testLaunch,
+		Binary:    binary,
+		Workspace: dir,
+		Launch:    testLaunch,
 	}
 }
 
@@ -320,9 +319,6 @@ func TestClaudeHeadlessFirstTurnCarriesNoResume(t *testing.T) {
 	if !hasArg(argv, "--verbose") {
 		t.Errorf("stream-json under --print is REFUSED without --verbose: %v", argv)
 	}
-	if got := argValue(t, argv, "--mcp-config"); got != spec.MCPConfigPath {
-		t.Errorf("--mcp-config = %q, want %q", got, spec.MCPConfigPath)
-	}
 	if hasArg(argv, "--json-schema") {
 		t.Errorf("a schema nobody asked for changes what the app says: %v", argv)
 	}
@@ -347,10 +343,10 @@ func TestClaudeHeadlessFirstTurnCarriesNoResume(t *testing.T) {
 	}
 }
 
-// TestClaudeHeadlessPromptSurvivesTheVariadicMCPFlag pins the trap that
+// TestClaudeHeadlessPromptUsesStdin pins the trap that
 // previously put the prompt into the CLI option parser. Text stdin keeps
 // option-looking bytes entirely outside argv, including after variadic flags.
-func TestClaudeHeadlessPromptSurvivesTheVariadicMCPFlag(t *testing.T) {
+func TestClaudeHeadlessPromptUsesStdin(t *testing.T) {
 	bin, log := fakeClaude(t, prints(claudePongTurn))
 	h := startClaude(t, claudeSpec(t, bin))
 

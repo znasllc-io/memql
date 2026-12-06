@@ -199,6 +199,22 @@ func parseMediaEvent(body []byte) (mediaEvent, error) {
 	return out, nil
 }
 
+// DropCameraCaptureWebhook recognizes only the short hidden connection's join
+// and leave. The inbound receiver asks after authenticating the media server;
+// malformed, ordinary and other event kinds remain ordinary staged deliveries.
+func DropCameraCaptureWebhook(body []byte) bool {
+	ev, err := parseMediaEvent(body)
+	if err != nil || ev.Kind != eventParticipantJoined && ev.Kind != eventParticipantLeft || ev.ID == "" || ev.Room == "" || len(ev.Identity) != len("still-")+callrules.MediaIdentityBytes*8/5 || !strings.HasPrefix(ev.Identity, "still-") {
+		return false
+	}
+	for _, char := range strings.TrimPrefix(ev.Identity, "still-") {
+		if !strings.ContainsRune("abcdefghijklmnopqrstuvwxyz234567", char) {
+			return false
+		}
+	}
+	return true
+}
+
 // shareSources is the track sources a screen share publishes: exactly the ones the
 // stop_share control acts on (calls.HostActionSources), so a takeover stops what the host
 // would.
@@ -279,6 +295,8 @@ func (s *Service) participantGated(ctx context.Context, hint roomRow, ev mediaEv
 		return "", meterErr
 	}
 	room = &metered
+	// A private call exempts no identity without a seat: processingSampler answers no
+	// for one (reconcile.go's step 2 says why).
 	if seat == nil && room.open() {
 		sampler, e := s.processingSampler(fresh, *room, ev.Identity)
 		if e != nil {
@@ -446,6 +464,19 @@ func (s *Service) roomFinished(ctx context.Context, hint roomRow) (string, error
 	v, err := s.viewRoom(fresh, *room)
 	if err != nil {
 		return "", err
+	}
+	// A private call follows its own rule here too: the media server closing the room
+	// ends it only when no owner seat is in it by the rows' account, and then owner_left.
+	// An owner seat the rows still hold, a dropped connection for one, keeps the call, and
+	// the next pass that seat asks for opens the media room again.
+	if room.private() {
+		if v.privateOwnerPresent(now) {
+			return outcomeIgnored, nil
+		}
+		if err := s.endRows(fresh, v, callrules.EndReasonOwnerLeft, now); err != nil {
+			return "", err
+		}
+		return outcomeEnded, nil
 	}
 	ends, err := s.endsEmpty(fresh, v, now)
 	if err != nil || !ends {

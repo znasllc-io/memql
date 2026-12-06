@@ -27,7 +27,7 @@ package conformance
 // A scenario directory holds scenario.json and nothing the verdict runner
 // reads (no expect.json, no .memql file).
 //
-// WHERE IT RUNS: beside the differential lane, in the mcp-conformance job
+// WHERE IT RUNS: beside the differential lane, in the utcp-conformance job
 // (tryDB, harness_test.go). Without Postgres TestScenarios skips, and
 // MEMQL_REQUIRE_DB=1 turns the skip into a failure. The database is shared, so
 // every id a scenario seeds carries a tag unique to the run and the variant,
@@ -369,7 +369,7 @@ func TestScenarios(t *testing.T) {
 		if os.Getenv("MEMQL_REQUIRE_DB") == "1" {
 			t.Fatal("the scenario suites need Postgres, and MEMQL_REQUIRE_DB=1 makes its absence a failure")
 		}
-		t.Skip("the scenario suites need Postgres (MEMQL_DATABASE_DSN); they run in the CI mcp-conformance job")
+		t.Skip("the scenario suites need Postgres (MEMQL_DATABASE_DSN); they run in the CI utcp-conformance job")
 	}
 	rig := newScenarioRig(t, env, autos)
 	names := make([]string, 0, len(suites))

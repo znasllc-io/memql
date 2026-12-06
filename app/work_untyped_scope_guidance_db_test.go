@@ -200,7 +200,7 @@ func TestWorkDBUntypedScopeFeedbackContinuesExactPendingCall(t *testing.T) {
 				require.NoError(t, err)
 				return memql.MaterializeRows(r)
 			}
-			write("createWorkGoal", map[string]any{"goalId": goalID, "statement": "Synthetic scope feedback", "origin": "user"})
+			write("createWorkGoal", map[string]any{"goalId": goalID, "statement": "Synthetic scope feedback", "origin": "responsibility"})
 			write("createWorkRun", map[string]any{"runId": runID, "goalId": goalID, "automationName": "parent", "templateFingerprint": triggers[0].template.members["parent"].DefinitionFingerprint(id.New()), "mode": "live", "status": "running", "startedAt": time.Now().UTC().Format(time.RFC3339Nano)})
 			write("updateWorkRun", map[string]any{"runId": runID, "spent": map[string]any{"modelCalls": 3, "retries": 2}})
 			ex := triggers[0].executor()

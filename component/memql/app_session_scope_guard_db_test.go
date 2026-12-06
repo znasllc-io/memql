@@ -27,7 +27,7 @@ func TestAppSessionScopePersistsAndCannotBeRewrittenByItsOwner(t *testing.T) {
 	require.Equal(t, scope, latestPayload(t, internal, db, concept, id)["toolScope"])
 	read, err := eng.Execute(caller, fmt.Sprintf("query appSessionById(sessionId:%s)", langparser.QuoteString(sessionID)))
 	require.NoError(t, err)
-	require.Equal(t, scope, read.Bundle.Nodes[0].Payload.AsMap()["toolScope"], "the MCP replica reads the shaped durable contract")
+	require.Equal(t, scope, read.Bundle.Nodes[0].Payload.AsMap()["toolScope"], "the UTCP replica reads the shaped durable contract")
 	for field, value := range map[string]any{"toolScope": map[string]any{"agentRole": "owner"}, "status": "ended", "runId": "different", "stepId": "different", "sessionRunId": "different", "workerId": "different"} {
 		t.Run(field, func(t *testing.T) {
 			before := latestPayload(t, internal, db, concept, id)

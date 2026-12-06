@@ -6,7 +6,7 @@
 // it, and unsealed on the node that makes the call it pays for. Those are
 // rarely the same node: the key is added through the bff a browser is
 // connected to, and the call is made by an agent, a planner, a workbench or
-// the MCP node. So EVERY engine node needs the master key, and one that lacks
+// the UTCP node. So EVERY engine node needs the master key, and one that lacks
 // it fails in a way nothing reports until somebody's call lands there: the
 // account is passed over as "could not be unsealed on this node" and the call
 // moves to another account or refuses, on that replica only.

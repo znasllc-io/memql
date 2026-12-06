@@ -340,7 +340,7 @@ exit 3
             thread.join()
 
     def test_app_grant_selection_scope_opt_out_and_failure(self):
-        for present, disabled, failed in (("claude codex", False, False), ("claude", False, False),
+        for present, disabled, failed in (("claude codex kimi", False, False), ("kimi", False, False), ("claude", False, False),
                                           ("codex", False, False), ("", False, False),
                                           ("claude codex", True, False), ("claude codex", False, True)):
             with self.subTest(present=present, disabled=disabled, failed=failed):
@@ -367,7 +367,7 @@ printf 'RECOVERY=%s\\n' "${INSTALL_APPS_RECOVERY:-}" >&3
                     self.assertNotIn("allowed for this cluster", result.stdout)
                 else:
                     expected = ["worker", "apps"]
-                    for app, app_id in (("claude", "claude-code"), ("codex", "codex")):
+                    for app, app_id in (("claude", "claude-code"), ("codex", "codex"), ("kimi", "kimi-code")):
                         if app in present.split():
                             expected += ["--allow", app_id]
                     expected += ["--home", "https://api.fixture.example"]
@@ -427,6 +427,10 @@ printf '%s\\n' "$@" > "$HOME/apps-args"
             for app in ("claude", "codex"):
                 (app_dir / app).write_text("#!/bin/sh\nexit 0\n")
                 (app_dir / app).chmod(0o755)
+            kimi_bin = fixture_home / ".kimi-code/bin"
+            kimi_bin.mkdir(parents=True)
+            (kimi_bin / "kimi").write_text("#!/bin/sh\nexit 0\n")
+            (kimi_bin / "kimi").chmod(0o755)
             env = dict(self.env, HOME=str(fixture_home), MEMQL_INSTALL_VERSION="0.17.0",
                        MEMQL_INSTALL_ALLOW_LOOPBACK_HTTP="1")
             command = ["bash", str(HERE / driver), "--token", "mql_wkr_fixture",
@@ -446,13 +450,13 @@ printf '%s\\n' "$@" > "$HOME/apps-args"
                     result = SUITE_PROCESSES.run(command, env=env)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual((fixture_home / "apps-args").read_text().splitlines(),
-                                     ["worker", "apps", "--allow", "claude-code", "--allow", "codex", "--home", "https://fixture.example"])
+                                     ["worker", "apps", "--allow", "claude-code", "--allow", "codex", "--allow", "kimi-code", "--home", "https://fixture.example"])
                     self.assertNotIn("mql_wkr_fixture", result.stdout + result.stderr)
                     if failed:
                         self.assertIn("App permissions need attention", result.stdout)
-                        self.assertIn("worker apps --allow claude-code --allow codex --home https://fixture.example", result.stdout)
+                        self.assertIn("worker apps --allow claude-code --allow codex --allow kimi-code --home https://fixture.example", result.stdout)
                     else:
-                        self.assertIn("Claude Code, Codex allowed for this cluster", result.stdout)
+                        self.assertIn("Claude Code, Codex, Kimi Code allowed for this cluster", result.stdout)
             (fixture_home / "apps-args").unlink()
             result = SUITE_PROCESSES.run(command + ["--no-apps"], env=env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

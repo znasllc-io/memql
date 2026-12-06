@@ -24,7 +24,7 @@ package memql
 // its LoadPromotedBundles enumeration, and the difference is worth stating
 // because it is not a convenience. That enumeration matches the durable-promote
 // bundle PREFIX against `node.GetId()`, which over the in-process Execute path is
-// the CANONICAL id (`v1:authoring:bundle:mcp-promote-...`), so the prefix never
+// the CANONICAL id (`v1:authoring:bundle:utcp-promote-...`), so the prefix never
 // matches and it returns nothing at all. That is a PRE-EXISTING defect in the
 // promote re-hydration path, older than this epic and not this task's to fix;
 // pinning the staged-data stamp on top of it would have made this test fail for
@@ -150,8 +150,8 @@ func promoteConceptThroughTheRealStore(t *testing.T, eng *MemQLEngine, ctx conte
 // promote generated, and that is the same canonical-versus-bare mismatch the
 // file header records on the bundle side: parseConstructRow takes its Id from
 // `node.GetId()`, which over the in-process Execute path is
-// `v1:authoring:construct:mcp-promote-...`, while the id the promote generated
-// and wrote is the bare `mcp-promote-...`. A durable promote of one construct
+// `v1:authoring:construct:utcp-promote-...`, while the id the promote generated
+// and wrote is the bare `utcp-promote-...`. A durable promote of one construct
 // writes exactly one construct row, so the count is an unambiguous identifier
 // here and does not depend on which form wins.
 func readBackConstructRow(t *testing.T, eng *MemQLEngine, ctx context.Context, owner, bundleId string) AuthoringConstructRow {

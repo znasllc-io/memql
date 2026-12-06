@@ -22,6 +22,9 @@ const defaultCommandTimeoutSeconds = 60
 
 // Scope is produced by the server, never copied from a model's approval subject.
 type Scope struct {
+	// GoalClaim is an ephemeral, stream-holder-only reservation token. Its
+	// presence cannot be supplied by a plan or by the dispatch caller.
+	GoalClaim      string   `json:"-"`
 	Version        int      `json:"version"`
 	Kind           string   `json:"kind"`
 	RegistrationID string   `json:"registrationId"`

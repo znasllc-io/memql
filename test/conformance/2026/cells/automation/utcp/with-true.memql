@@ -1,0 +1,6 @@
+/// When a node joins the cluster, open a ticket; also exposed as its own UTCP tool.
+@trigger(event="node.created", concept="v1:cluster:node")
+@utcp(true)
+automation welcomeNodeUtcp {
+  raise := mutation raiseTicketUtcp(title: "A node joined the cluster")
+}

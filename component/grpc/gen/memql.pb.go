@@ -176,7 +176,7 @@ const (
 	EventKind_EVENT_KIND_AUTOMATION_STEP_STARTED   EventKind = 703
 	EventKind_EVENT_KIND_AUTOMATION_STEP_COMPLETED EventKind = 704
 	EventKind_EVENT_KIND_AUTOMATION_STEP_FAILED    EventKind = 705
-	// MCP Tool events (800s)
+	// UTCP Tool events (800s)
 	EventKind_EVENT_KIND_TOOL_CALLED    EventKind = 800
 	EventKind_EVENT_KIND_TOOL_COMPLETED EventKind = 801
 	EventKind_EVENT_KIND_TOOL_FAILED    EventKind = 802
@@ -1100,7 +1100,7 @@ type MemqlClientMessage_Ack struct {
 }
 
 type MemqlClientMessage_ListTools struct {
-	// MCP Tool operations
+	// UTCP Tool operations
 	ListTools *ListToolsMsg `protobuf:"bytes,16,opt,name=list_tools,json=listTools,proto3,oneof"`
 }
 
@@ -1316,7 +1316,7 @@ type MemqlClientMessage_ReadPackFile struct {
 type MemqlClientMessage_AuthoringValidateBundle struct {
 	// Authoring -- validate + session-define a user "bundle" (a set of
 	// .memql sources) over gRPC, the cockpit-facing counterpart to the
-	// MCP `define` tool (epic memql#1529 / issue #2128 / C1). Reuses the
+	// UTCP `define` tool (epic memql#1529 / issue #2128 / C1). Reuses the
 	// engine's Gate-1 authoring sandbox + session-scoped authored runtime.
 	//
 	// AuthoringValidateBundle runs the isolated compile-and-bind sandbox
@@ -2227,7 +2227,7 @@ type MemqlServerMessage_Heartbeat struct {
 }
 
 type MemqlServerMessage_ListToolsResult struct {
-	// MCP Tool results
+	// UTCP Tool results
 	ListToolsResult *ListToolsResult `protobuf:"bytes,50,opt,name=list_tools_result,json=listToolsResult,proto3,oneof"`
 }
 
@@ -4044,7 +4044,7 @@ func (x *GraphEdge) GetAs() string {
 	return ""
 }
 
-// ListToolsMsg requests available tools (MCP tools/list equivalent).
+// ListToolsMsg requests available tools (native gRPC discovery request).
 type ListToolsMsg struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -4098,7 +4098,7 @@ func (x *ListToolsMsg) GetCursor() string {
 	return ""
 }
 
-// ListToolsResult returns available tools (MCP tools/list response equivalent).
+// ListToolsResult returns available tools (native gRPC discovery response).
 type ListToolsResult struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -4160,7 +4160,7 @@ func (x *ListToolsResult) GetNextCursor() string {
 	return ""
 }
 
-// ToolDefinition describes an available tool (MCP Tool schema compatible).
+// ToolDefinition describes an available tool (UTCP Tool schema compatible).
 type ToolDefinition struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Unique tool name (camelCase identifier)
@@ -4237,7 +4237,7 @@ func (x *ToolDefinition) GetScopes() []string {
 	return nil
 }
 
-// CallToolMsg executes a tool (MCP tools/call equivalent).
+// CallToolMsg executes a tool (native gRPC invocation request).
 type CallToolMsg struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -4300,7 +4300,7 @@ func (x *CallToolMsg) GetArguments() *structpb.Struct {
 	return nil
 }
 
-// CallToolResult returns tool execution result (MCP tools/call response equivalent).
+// CallToolResult returns tool execution result (native gRPC invocation response).
 type CallToolResult struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`

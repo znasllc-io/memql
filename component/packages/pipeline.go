@@ -262,6 +262,8 @@ type DeployRequest struct {
 	// the wire, so nothing a client sends can put a run in the timeline
 	// marked as something nobody chose.
 	Automatic bool
+	// SandboxWeb routes web builds from the Deployables API to the review destination.
+	SandboxWeb bool
 	// FromDeploymentId retries an earlier run from the bytes it already
 	// fetched (task memql#4902): the run re-analyses the same snapshot rather
 	// than going back to the repository, so a Retry after a lost node deploys
@@ -486,6 +488,7 @@ func prepareDeploymentUnclaimed(ctx context.Context, d *Deps, req DeployRequest)
 	scope := scopeFrom(declaredNames(pkg), req.Placements)
 
 	if resumed != nil {
+		req.Automatic = req.Automatic || rowBool(resumed, "automatic")
 		// A PARKED RUN'S CONFIRMATION IS THAT RUN, NOT A NEW ONE (memql#4954).
 		// Re-stamp the scope, because the gate is where a person answers which
 		// apps they meant: a compose gate opens with no placements at all and
@@ -787,15 +790,27 @@ func runDeploy(ctx context.Context, d *Deps, req DeployRequest, pkg map[string]a
 			describeDomains(rep.DslDomains))
 	}
 
-	// ---- candidates only where a candidate is served (memql#5601) ----
-	//
-	// After the analysis, because the KIND and the DSL domains decide and the
-	// analysis is what knows them; before the build, the stage and every site
-	// write, because a storefront's publish re-points its store bindings first
-	// (a binding reaches the live site the moment it is written) and a DSL
-	// stage rolls the whole cluster.
-	if err := refuseUnservedCandidates(rep, req.Placements); err != nil {
-		return err
+	if req.Automatic || req.SandboxWeb {
+		// A webhook and a retry both enter here, after the source's actual
+		// web deployables are known. Never carry a serving placement forward.
+		if req.Placements == nil {
+			req.Placements = make(map[string]Placement)
+		}
+		for _, dep := range rep.Deployables {
+			switch dep.Kind {
+			case KindSPA, KindStatic, KindStorefront:
+				p := req.Placements[dep.Name]
+				p.Target = edge.TargetCandidate
+				req.Placements[dep.Name] = p
+			}
+		}
+		candidates := candidateNames(req.Placements)
+		if req.Automatic && len(candidates) == 0 {
+			return fmt.Errorf("automatic deployment requires a web sandbox")
+		}
+		if err := d.Store.recordScope(ctx, out.DeploymentId, scopeFrom(declaredNames(pkg), req.Placements), candidates); err != nil {
+			return err
+		}
 	}
 	if err := d.refuseCandidateDslChange(ctx, snapshot, rep, req.Placements); err != nil {
 		return err
@@ -867,7 +882,7 @@ func runDeploy(ctx context.Context, d *Deps, req DeployRequest, pkg map[string]a
 	}
 
 	dslStaged := false
-	if len(rep.DslDomains) > 0 {
+	if len(rep.DslDomains) > 0 && len(candidateNames(req.Placements)) == 0 && !req.Automatic {
 		dslVersion, staged, serr := d.stageAndRoll(ctx, snapshot, rep, out, req.PackageId, req.Actor.UserId)
 		if serr != nil {
 			return serr
@@ -920,7 +935,7 @@ func runDeploy(ctx context.Context, d *Deps, req DeployRequest, pkg map[string]a
 	// organization refuses every such write) must not stop its sites deploying.
 	// What it leaves is the previous list, which can close a gate and opens none
 	// the live tree lacks.
-	if writesDslDomains(rep, req.Placements, bundles) {
+	if !req.Automatic && writesDslDomains(rep, req.Placements, bundles) {
 		if derr := d.Store.recordPackageDslDomains(ctx, req.PackageId, dslDomainsFrom(rep)); derr != nil {
 			d.log().Warn("packages: could not record which DSL domains this package ships; its access gates stay as the previous list left them",
 				"component", "packages.pipeline", logger.Subject(packageDeploymentConcept, out.DeploymentId),

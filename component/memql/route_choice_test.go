@@ -15,7 +15,7 @@ import (
 
 func TestParseRouteChoiceAcceptsExactlyThePickersVocabulary(t *testing.T) {
 	for _, source := range []string{
-		"", "app:claude-code", "app:codex", "app:*",
+		"", "app:claude-code", "app:codex", "app:kimi-code", "app:*",
 		"fleet:strongest", "fleet:fastest", "fleet:qwen3.5:4b",
 		"federation:cheapest", "federation:strongest",
 		"policy:localFirst",

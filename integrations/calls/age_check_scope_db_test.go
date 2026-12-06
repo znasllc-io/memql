@@ -783,7 +783,7 @@ func TestSkillsNeedTheAgeCheckOnlyWhenTheyRequireIt(t *testing.T) {
 		"wildlife-watch:1": true, "wildlife-watch:2": true,
 		"design-critique:1": true, "design-critique:2": true,
 		"demonstration:2": true, "camera-check:1": true, "camera-patrol:1": true,
-		"watch-shift:1": true, "alarm-check:1": true,
+		"watch-shift:1": true, "alarm-check:1": true, "camera-patrol:2": true, "watch-shift:2": true, "alarm-check:2": true,
 	}
 	require.Equal(t, catalogNeeding, marked(catalog))
 

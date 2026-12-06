@@ -249,7 +249,7 @@ Full detail, the budget formula, the pre-deploy gate, and the monitor:
   It wants a dedicated node pool: Postgres is memory- and IO-sensitive, so a
   noisy neighbour costs latency on every query.
 - The engine mesh node-types (each a `Deployment`, 2 replicas for HA):
-  `identity`, `agent`, `planner`, `workbench`, `mcp`, `edge`. Manifests:
+  `identity`, `agent`, `planner`, `workbench`, `utcp`, `edge`. Manifests:
   `deploy/k8s/base`. A product stack adds a `bff` -- a plain,
   product-agnostic engine node that fronts the product's DSL bundle -- plus
   the product client (SPA), both layered in from the product's own overlay --
@@ -298,7 +298,7 @@ configured registries with workload identity, never
 hand-built locally (local Docker is dev-only):
 
 - `memql` (this repo) → **every** node-type image — `identity`, `bff`,
-  `agent`, `planner`, `workbench`, `mcp`, `edge` — as a
+  `agent`, `planner`, `workbench`, `utcp`, `edge` — as a
   **product-agnostic engine image**
   (`memql-package.yaml`, native release image stage). There are no per-product node
   images: a plain engine node runs a product's DSL at runtime, so it does

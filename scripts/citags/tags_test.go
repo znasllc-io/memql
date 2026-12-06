@@ -5,10 +5,10 @@ package citags
 // The untagged `go test ./...` never RUNS a //go:build-tagged test file, so a
 // tagged suite is CI-invisible unless some lane runs it with `-tags`. That fact
 // used to live in a hand-maintained audit comment in .github/workflows/ci.yml,
-// which had drifted on four tags at once: mcp was absent entirely (three files),
+// which had drifted on four tags at once: utcp was absent entirely (three files),
 // and three more were covered by a closing "no other build tag carries test
 // files today" that was false of each. It bit memql#2888 concretely: that
-// vulnerability's seam is in an //go:build mcp file, so a regression test
+// vulnerability's seam is in an //go:build utcp file, so a regression test
 // placed beside it would never have run.
 //
 // # Why go/build rather than a regex
@@ -42,8 +42,8 @@ package citags
 // # Why package lists, not just tags
 //
 // Matching tag -> workflow says nothing about whether the lane runs the PACKAGE
-// the tagged file lives in. A `//go:build mcp` test under component/grpc/ would
-// have been "covered" by a lane running `-tags mcp ./app/ ./component/mcp/`
+// the tagged file lives in. A `//go:build utcp` test under component/grpc/ would
+// have been "covered" by a lane running `-tags utcp ./app/ ./component/utcp/`
 // while never executing. Now that every node tag has a lane, that is the most
 // likely way this bug recurs, so the comparison is tag AND package.
 //
@@ -121,7 +121,7 @@ type lane struct {
 }
 
 // covers reports whether this lane's package arguments include dir, a
-// repo-relative directory such as "app" or "component/mcp".
+// repo-relative directory such as "app" or "component/utcp".
 func (l lane) covers(dir string) bool {
 	for _, p := range l.pkgs {
 		p = strings.TrimPrefix(strings.TrimSpace(p), "./")

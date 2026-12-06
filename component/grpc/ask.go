@@ -60,6 +60,10 @@ func (s *streamSession) handleAskStream(ctx context.Context, requestID, correlat
 	for chunk := range chunks {
 		if chunk.Error != nil {
 			code, message, metadata := askFailureStatus(chunk.Error)
+			if code == codes.Internal && metadata == nil {
+				_ = s.sendAiError(requestID, correlate, message, chunk.Error)
+				return
+			}
 			_ = s.sendQueryErrorWithMetadata(requestID, correlate, code, message, metadata)
 			return
 		}
@@ -101,7 +105,14 @@ func askFailureStatus(err error) (codes.Code, string, map[string]string) {
 	if errors.As(err, &attachment) {
 		return codes.InvalidArgument, attachment.Error(), map[string]string{"code": attachment.Code, "field": "attachments"}
 	}
-	return codes.Internal, err.Error(), nil
+	var failure *engine.AskFailure
+	if errors.As(err, &failure) {
+		return codes.Internal, failure.Error(), map[string]string{"errorId": failure.ErrorID}
+	}
+	if errors.Is(err, context.Canceled) {
+		return codes.Canceled, "Connection interrupted.", nil
+	}
+	return codes.Internal, "The request could not be completed.", nil
 }
 
 // Register before launching work: CancelRequest may be the very next envelope.

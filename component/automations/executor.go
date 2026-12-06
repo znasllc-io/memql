@@ -510,7 +510,7 @@ func (e *Executor) ExecuteWithEvent(ctx context.Context, automation *Automation,
 //	a client can certainly cause an automation to fire, but it cannot choose
 //	which constructs the authored body invokes.
 //
-// On the MCP run_automation path the client still cannot choose the CONSTRUCT,
+// On the UTCP run_automation path the client still cannot choose the CONSTRUCT,
 // but it chooses the ARGUMENT -- and for a @serverOnly construct the argument
 // IS the authorization decision, because test/dslconformance/conformance_test.go treats
 // @serverOnly as the bucket that EXEMPTS a construct from carrying any
@@ -973,7 +973,7 @@ func (e *Executor) executeWithEvent(ctx context.Context, automation *Automation,
 // The untrusted branch stamps CLIENT explicitly rather than passing ctx
 // through. Passing through looks equivalent -- OriginClient is the zero value
 // -- but it is not: it INHERITS whatever the parent context carried. An
-// untrusted body executed on a context descended from server-side Go (the MCP
+// untrusted body executed on a context descended from server-side Go (the UTCP
 // run_automation runner, a nested automation dispatched from an already-
 // internal step) would then reach a @serverOnly construct on trust it was
 // explicitly denied. That is the same laundering ContextWithClientOrigin
@@ -1024,7 +1024,7 @@ func (e *Executor) executeStep(ctx context.Context, step *Step, stepCtx *StepCon
 	//      TRUE and is NOT a security argument: automation execution includes
 	//      automations whose body the caller supplied. RunBundleDryRun
 	//      compiles submitted source and drives this exact frame, and its
-	//      reads are not sandboxed -- so MCP run_inline_automation and the
+	//      reads are not sandboxed -- so UTCP run_inline_automation and the
 	//      planner's LLM-emitted bundle could each wrap a @serverOnly read in
 	//      a step and have it execute with internal origin.
 	//

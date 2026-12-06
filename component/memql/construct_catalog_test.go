@@ -384,7 +384,7 @@ func TestConstructCatalogPromotedAppearsAndDisappears(t *testing.T) {
 	reg := NewAuthoredRuntimeRegistry()
 	c := authorOneSpec(t, reg, "owner-1")
 
-	if _, ok := findEntry(e.ConstructCatalog(), ConstructKindSpec, "mcpSessSpec"); ok {
+	if _, ok := findEntry(e.ConstructCatalog(), ConstructKindSpec, "utcpSessSpec"); ok {
 		t.Fatal("the spec is in the catalog before it was promoted")
 	}
 
@@ -392,7 +392,7 @@ func TestConstructCatalogPromotedAppearsAndDisappears(t *testing.T) {
 		t.Fatalf("promote: %v", err)
 	}
 
-	entry, ok := findEntry(e.ConstructCatalog(), ConstructKindSpec, "mcpSessSpec")
+	entry, ok := findEntry(e.ConstructCatalog(), ConstructKindSpec, "utcpSessSpec")
 	if !ok {
 		t.Fatal("promoted spec absent from the catalog immediately after promote")
 	}
@@ -411,10 +411,10 @@ func TestConstructCatalogPromotedAppearsAndDisappears(t *testing.T) {
 		t.Errorf("promoted spec source: got %q, want the promoted source", entry.Source)
 	}
 
-	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "mcpSessSpec"); err != nil {
+	if err := e.DemoteAuthoredConstruct(context.Background(), "spec", "utcpSessSpec"); err != nil {
 		t.Fatalf("demote: %v", err)
 	}
-	if _, ok := findEntry(e.ConstructCatalog(), ConstructKindSpec, "mcpSessSpec"); ok {
+	if _, ok := findEntry(e.ConstructCatalog(), ConstructKindSpec, "utcpSessSpec"); ok {
 		t.Error("demoted spec still in the catalog")
 	}
 }
@@ -443,7 +443,7 @@ func TestConstructCatalogPromotedRunnableCarriesItsArgs(t *testing.T) {
 	if _, err := AuthorSessionBundle(reg, "owner-1", sessionConceptSrc+"\n\n"+sessionMutationSrc, "authoring/concepts.memql"); err != nil {
 		t.Fatalf("author session bundle: %v", err)
 	}
-	c, ok := reg.Lookup("owner-1", "mutation", "mutationCreateMcpWidget")
+	c, ok := reg.Lookup("owner-1", "mutation", "mutationCreateUtcpWidget")
 	if !ok {
 		t.Fatal("session mutation not registered")
 	}
@@ -451,7 +451,7 @@ func TestConstructCatalogPromotedRunnableCarriesItsArgs(t *testing.T) {
 		t.Fatalf("promote: %v", err)
 	}
 
-	entry, found := findEntry(e.ConstructCatalog(), ConstructKindMutation, "mutationCreateMcpWidget")
+	entry, found := findEntry(e.ConstructCatalog(), ConstructKindMutation, "mutationCreateUtcpWidget")
 	if !found {
 		t.Fatal("promoted mutation absent from the catalog")
 	}

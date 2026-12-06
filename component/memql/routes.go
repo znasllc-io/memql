@@ -187,7 +187,7 @@ const apiRouteDescriptionKeyOnly = "Vendor models, paid by an API key"
 var builtinRouteDescriptions = map[string]string{
 	RouteIdAuto:  "The best balance of speed, reliability and cost for each job",
 	RouteIdLocal: "Local models for everything",
-	RouteIdApps:  "Claude Code or Codex, with your embedding model",
+	RouteIdApps:  "Your signed-in Fleet apps, with your embedding model",
 	RouteIdApi:   "Vendor models, paid by an API key or the cluster's account",
 }
 

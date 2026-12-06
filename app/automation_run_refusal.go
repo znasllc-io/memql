@@ -4,8 +4,8 @@ package app
 // automation be run?".
 //
 // UNTAGGED on purpose. Two node types ask the question and they must not
-// answer it differently: the mcp node's manual `run_automation`
-// (mcp_automation_runner.go, //go:build mcp) and the agent node's work-run
+// answer it differently: the utcp node's manual `run_automation`
+// (utcp_automation_runner.go, //go:build utcp) and the agent node's work-run
 // dispatcher (integrations_work_dispatch.go, //go:build agent). It lived in
 // the first of those, so the second could not see it -- and the failure mode
 // of a second copy is that a @disabled automation stays runnable on exactly
@@ -18,7 +18,7 @@ import (
 )
 
 // automationRunRefusal is the #2605 analogue for automations
-// (memql#2681): a @disabled automation is not runnable, on the manual MCP
+// (memql#2681): a @disabled automation is not runnable, on the manual UTCP
 // path as anywhere else. Dropping it from the advertised surface alone
 // would leave it RUNNABLE by name -- worse than the function case, which
 // at least refused at call time. Returns nil when the automation may run.

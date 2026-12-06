@@ -53,13 +53,19 @@ func canonicalUser(id string) string { return "v1:identity:user:" + id }
 
 func openWorkTestEngine(t *testing.T) *memqlengine.MemQLEngine {
 	t.Helper()
+	eng, _ := openWorkTestEngineAndDB(t)
+	return eng
+}
+
+func openWorkTestEngineAndDB(t *testing.T) (*memqlengine.MemQLEngine, *bun.DB) {
+	t.Helper()
 	dsn := dbtest.DSN()
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		dbtest.Unreachable(t, "work integration goal acceptance", dsn, err)
-		return nil
+		return nil, nil
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -75,7 +81,7 @@ func openWorkTestEngine(t *testing.T) *memqlengine.MemQLEngine {
 	if err := eng.Init(memorynodes.DefaultRegistry()); err != nil {
 		t.Fatalf("engine Init: %v", err)
 	}
-	return eng
+	return eng, db
 }
 
 // actorCtx is a signed-in person, the shape every client-reachable path here
@@ -85,8 +91,9 @@ func actorCtx(userId string) context.Context {
 }
 
 func TestCreateGoal_DB_WritesARowTheOwnerCanReadAndAStrangerCannot(t *testing.T) {
-	eng := openWorkTestEngine(t)
-	i := New(eng, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	eng, db := openWorkTestEngineAndDB(t)
+	i := New(eng, slog.New(slog.NewTextHandler(io.Discard, nil)), func() *bun.DB { return db })
+	i.SetGateDB(testGates(t))
 	// createGoal refuses without a compile surface (memql#5268 fold). These
 	// tests prove row landing / owned-tier authz, not compile itself.
 	i.SetCompiler(&recordingCompiler{done: make(chan CompileRequest, 8)})
@@ -157,8 +164,9 @@ func queryGoals(t *testing.T, eng *memqlengine.MemQLEngine, userId string) []map
 // owner: a run nobody can read is a run nobody can watch, and the OS Work
 // app reads runs by owner.
 func TestCreateGoal_DB_OpensARunTheOwnerCanRead(t *testing.T) {
-	eng := openWorkTestEngine(t)
-	i := New(eng, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	eng, db := openWorkTestEngineAndDB(t)
+	i := New(eng, slog.New(slog.NewTextHandler(io.Discard, nil)), func() *bun.DB { return db })
+	i.SetGateDB(testGates(t))
 	// createGoal refuses without a compile surface (memql#5268 fold). These
 	// tests prove row landing / owned-tier authz, not compile itself.
 	i.SetCompiler(&recordingCompiler{done: make(chan CompileRequest, 8)})

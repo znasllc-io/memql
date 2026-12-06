@@ -38,7 +38,7 @@ import (
 // groupDescription, agentCardSummary, spaceCardSummary, groupCardSummary,
 // guide) register from the pack (the carrier repo) under the pack's
 // build tag; only `knowledge` stays core-registered (knowledge is core per epic
-// 3.1, see suggest_knowledge.go). Engine-only core builds (mcp/identity/voice)
+// 3.1, see suggest_knowledge.go). Engine-only core builds (utcp/identity/voice)
 // drop the pack and therefore carry only the knowledge domain -- exactly the G3
 // surface.
 //

@@ -1,0 +1,2 @@
+DROP TABLE memql_meli_suggestion_decisions;
+DROP TABLE memql_meli_suggestion_state;

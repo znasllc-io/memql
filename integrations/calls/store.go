@@ -203,6 +203,11 @@ func asOwner(ctx context.Context, owner, siteAccount string) (context.Context, b
 //     transcript actions, and, for the per-minute pass and the purge's mark, which start from
 //     no request, the account the transcript state records, read off the row by the
 //     cluster's own listing (transcriptsDue, transcriptStateAsCluster);
+//   - a Callkey's saved private rooms (private_rooms.go: one read through readAs,
+//     privateRoomRowByID, and one write through writeAs, writePrivateRoomRow): the site
+//     the surface held to the stamp for a list, a save, a removal, a quote and a start,
+//     and the visit's room's recorded account for what a call reads of its saved room (a
+//     camera's start, a seat's poll);
 //   - the first save of a room's media journal, when the room records no account: the
 //     engine's own read of the site's (saveMediaSignals, one row per room);
 //   - a platform calendar link that holds only the link: "", which marks nothing

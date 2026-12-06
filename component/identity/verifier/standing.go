@@ -50,7 +50,7 @@ import (
 // So the decision is here once, and it is installed once, on the Verifier
 // (SetStanding). Every seam that admits a person already holds the verifier
 // and asks it (Verifier.CheckStanding): the stream interceptor at stream
-// open, the HTTP middleware for the bff's HTTP routes and the MCP endpoint,
+// open, the HTTP middleware for the bff's HTTP routes and the UTCP endpoint,
 // in-stream rotation, and the periodic re-check of an open stream
 // (component/grpc/stream_standing.go). A verifier with no checker REFUSES
 // every person rather than skipping the check. Identity's own cookie pages

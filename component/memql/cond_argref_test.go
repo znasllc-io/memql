@@ -173,7 +173,7 @@ func TestCond_TruthinessIsPinnedIndependently(t *testing.T) {
 		// implementation of it (memql.IsTruthy). The reason is that the
 		// divergence only ever mattered on a gate, and the permissive side is
 		// the one that fails OPEN: `return cond(args.allowed, true, false)`
-		// handed the string "false" -- exactly what a JSON, HTTP or MCP caller
+		// handed the string "false" -- exactly what a JSON, HTTP or UTCP caller
 		// sends for a stringified boolean -- used to open it.
 		//
 		// This test pins the single-statement half. The multi-statement half

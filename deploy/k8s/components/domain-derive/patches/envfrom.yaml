@@ -4,7 +4,7 @@
 # WHAT SEEDS IT: the install's `memql-domain` ConfigMap, carrying exactly ONE
 # key, MEMQL_DOMAIN, from which component/envregistry/domain.go derives
 # identity's base URL, the issuer every node verifies against, the discovery
-# endpoint, the CORS origins, the OAuth redirect URIs and the MCP public URL.
+# endpoint, the CORS origins, the OAuth redirect URIs and the UTCP public URL.
 # Locally that is scripts/k3d/seed-secrets.sh, from the --domain the bring-up
 # was given; in a cloud install it is written by the ArgoCD Application.
 # Missing one of those six is not a visible failure: memql#3315 was a single

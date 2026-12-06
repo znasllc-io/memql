@@ -287,8 +287,8 @@ func (s *Service) applyCommercePayment(ctx context.Context, site callrules.SiteR
 // provides only an object reference; matching the durable provider id and fetching
 // the decision prevents event replay/order from crediting or approving a stranger.
 func (s *Service) ReconcileCommerceProvider(ctx context.Context, site callrules.SiteRef, provider, objectID string) error {
-	c := s.commerceConfig()
-	if c.Mode != providers.Sandbox {
+	c := s.commerceConfig(site.SiteID)
+	if !c.Mode.Hosted() {
 		return accountRefusal("provider_webhook_disabled")
 	}
 	all, err := s.store.commerceAll(ctx)
@@ -313,8 +313,8 @@ func (s *Service) ReconcileCommerceProvider(ctx context.Context, site callrules.
 // the fetched provider object must independently match every binding. It cannot
 // create an account, a receipt, an allowance or a payment authority.
 func (s *Service) ReconcileCommerceProviderEvent(ctx context.Context, site callrules.SiteRef, provider string, event providers.Webhook) error {
-	c := s.commerceConfig()
-	if c.Mode != providers.Sandbox {
+	c := s.commerceConfig(site.SiteID)
+	if !c.Mode.Hosted() {
 		return accountRefusal("provider_webhook_disabled")
 	}
 	all, err := s.store.commerceAll(ctx)

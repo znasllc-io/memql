@@ -9,19 +9,11 @@ import (
 	"github.com/znasllc-io/memql/cockpit/internal/worker/tools"
 )
 
-// appdescriptors_test.go pins Register.app_descriptors (memql-cockpit#444):
-// HOW this machine drives each app it reported. The field has been on the
-// pinned proto since 2026-09-08 and this cockpit never set it, and the
-// engine reads an absent descriptor as "assume capable" -- right for a
-// cockpit that predates the field, wrong for one that simply forgot it. The
-// cost was concrete: a machine whose Codex only has the mcp-server tools
-// cannot constrain an answer, and without a descriptor saying so the engine
-// sent it structured calls anyway.
 
 func TestAppDescriptorsToProto(t *testing.T) {
 	got := appDescriptorsToProto([]apps.Info{
 		{Id: apps.IDClaudeCode, Harness: apps.HarnessClaudeHeadless, StructuredResult: true, FollowUps: true},
-		{Id: apps.IDCodex, Harness: apps.HarnessCodexMCP, StructuredResult: false, FollowUps: true},
+		{Id: apps.IDCodex, Harness: apps.HarnessCodexAppServer, StructuredResult: false, FollowUps: true},
 	})
 	if len(got) != 2 {
 		t.Fatalf("descriptors = %d, want one per app: %+v", len(got), got)
@@ -31,14 +23,11 @@ func TestAppDescriptorsToProto(t *testing.T) {
 		!claude.GetStructuredResult() || !claude.GetFollowUps() {
 		t.Errorf("claude-code descriptor = %+v", claude)
 	}
-	if codex.GetId() != apps.IDCodex || codex.GetHarness() != apps.HarnessCodexMCP {
+	if codex.GetId() != apps.IDCodex || codex.GetHarness() != apps.HarnessCodexAppServer {
 		t.Errorf("codex descriptor = %+v", codex)
 	}
-	// The one flag that matters most: the mcp-server fallback cannot
-	// constrain an answer, and saying so is what keeps structured calls
-	// away from it.
 	if codex.GetStructuredResult() {
-		t.Error("the codex-mcp descriptor claims structured answers it cannot give")
+		t.Error("the codex-app-server descriptor claims structured answers it cannot give")
 	}
 }
 
@@ -47,7 +36,7 @@ func TestAppDescriptorsToProto(t *testing.T) {
 func TestDescriptorsCarryInferenceOnly(t *testing.T) {
 	got := appDescriptorsToProto([]apps.Info{
 		{Id: apps.IDClaudeCode, Harness: apps.HarnessClaudeHeadless, StructuredResult: true, FollowUps: true, InferenceOnly: true},
-		{Id: apps.IDCodex, Harness: apps.HarnessCodexMCP, FollowUps: true},
+		{Id: apps.IDCodex, Harness: apps.HarnessCodexAppServer, FollowUps: true},
 	})
 	if len(got) != 2 || !got[0].GetInferenceOnly() || got[1].GetInferenceOnly() {
 		t.Fatalf("descriptors = %+v, want inference-only on claude-code only", got)

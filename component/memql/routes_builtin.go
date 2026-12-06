@@ -651,10 +651,12 @@ func (r routeReadiness) unreadyReason(sources []string, job string) string {
 
 func appDisplayName(appId string) string {
 	switch appId {
-	case "claude-code":
+	case airoute.AppClaudeCode:
 		return "Claude Code"
-	case "codex":
+	case airoute.AppCodex:
 		return "Codex"
+	case airoute.AppKimiCode:
+		return "Kimi Code"
 	}
 	return appId
 }

@@ -19,7 +19,7 @@ import (
 // THE DIVERGENCE IS THE BUG. `TestEngineInitLoadsFullDSL` passes over the whole
 // tree, so every construct in dsl/ compiles at boot. The same source sent
 // through the AUTHORING path -- which is what the VS Code plugin, the cockpit
-// and the MCP `define` tool all use -- refused 45 constructs across 10+ files
+// and the UTCP `define` tool all use -- refused 45 constructs across 10+ files
 // with:
 //
 //	concept resolution: signature concept "invocation":
@@ -216,7 +216,7 @@ func TestAuthoringPathValidatesEveryDslFile(t *testing.T) {
 		}
 		t.Errorf("%d construct(s) compile at BOOT but are refused by the AUTHORING path.\n"+
 			"That divergence is memql#3800: the two paths must agree about the same bytes, "+
-			"because every authoring surface (the VS Code plugin, the cockpit, the MCP define "+
+			"because every authoring surface (the VS Code plugin, the cockpit, the UTCP define "+
 			"tool) runs the second one.%s", len(failures), b.String())
 	}
 }

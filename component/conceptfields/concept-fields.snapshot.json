@@ -141,7 +141,7 @@
         "kind": [
           "cockpit-runner",
           "computer-use",
-          "mcp",
+          "utcp",
           "workbench"
         ],
         "status": [
@@ -731,7 +731,8 @@
         "recurrence",
         "source",
         "startsAt",
-        "title"
+        "title",
+        "workId"
       ],
       "required": [
         "ownerUserId",
@@ -823,6 +824,40 @@
         "ownerUserId",
         "settingsData",
         "siteId"
+      ]
+    },
+    {
+      "concept": "v1:calls:cameraReportAddress",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "required": [
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ]
+    },
+    {
+      "concept": "v1:calls:cameraViewing",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "required": [
+        "keyId",
+        "ownerUserId",
+        "siteId",
+        "stateData"
       ]
     },
     {
@@ -1215,6 +1250,7 @@
       "fields": [
         "accountId",
         "callConfiguration",
+        "cameraWatch",
         "capacityNearTermDays",
         "guestInactiveDays",
         "hostLeftGrace",
@@ -1224,6 +1260,7 @@
         "maxUpcomingScheduled",
         "ownerUserId",
         "passTtl",
+        "privateRooms",
         "processingEnabled",
         "queueEntryTtl",
         "queuePoll",
@@ -1240,6 +1277,37 @@
         "ownerUserId",
         "siteId"
       ]
+    },
+    {
+      "concept": "v1:calls:privateRoom",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "codeDigest",
+        "keyId",
+        "kind",
+        "ownerUserId",
+        "siteId",
+        "stateData",
+        "status"
+      ],
+      "required": [
+        "keyId",
+        "kind",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "enums": {
+        "kind": [
+          "index",
+          "room"
+        ],
+        "status": [
+          "active",
+          "removed"
+        ]
+      }
     },
     {
       "concept": "v1:calls:processingRate",
@@ -1439,6 +1507,7 @@
         "openedAt",
         "originalHostKind",
         "ownerUserId",
+        "privateRoomId",
         "scheduledCallId",
         "shareSeatId",
         "shareStartedAt",
@@ -1543,10 +1612,13 @@
         "messageIdentity",
         "ownerUserId",
         "participation",
+        "privateCodeGeneration",
         "roomId",
         "siteId",
         "status",
+        "stillsOnly",
         "termsVersion",
+        "toolCallAt",
         "transcriptNotice",
         "waitingSince"
       ],
@@ -5153,9 +5225,9 @@
           "bff",
           "edge",
           "identity",
-          "mcp",
           "os",
           "planner",
+          "utcp",
           "workbench"
         ]
       }
@@ -5560,6 +5632,7 @@
       "file": "platform/concepts.memql",
       "fields": [
         "accountId",
+        "destination",
         "failureDetail",
         "failureReason",
         "frontedBy",
@@ -5579,6 +5652,10 @@
         "token"
       ],
       "enums": {
+        "destination": [
+          "production",
+          "sandbox"
+        ],
         "status": [
           "issuing",
           "live",
@@ -6336,6 +6413,7 @@
         "binding",
         "bundleRef",
         "calls",
+        "candidateArtifactId",
         "candidateRef",
         "deleted",
         "extensionRuntimePath",
@@ -6347,6 +6425,7 @@
         "packageId",
         "previewBinding",
         "resolutionTail",
+        "sandboxSettings",
         "settings",
         "shopperForms",
         "status",
@@ -6471,6 +6550,8 @@
         "accountId",
         "candidateRef",
         "expiresAt",
+        "identityEpoch",
+        "identitySessionId",
         "issuedAt",
         "lastSeenAt",
         "ownerUserId",
@@ -10641,6 +10722,7 @@
         "input",
         "origin",
         "ownerUserId",
+        "parentRunId",
         "requestFingerprint",
         "requestedVia",
         "responsibilityId",
@@ -11033,7 +11115,6 @@
         "heartbeatAt",
         "inputArtifactIds",
         "kind",
-        "mcpEndpoint",
         "ownerUserId",
         "producedArtifactIds",
         "prompt",
@@ -11051,6 +11132,7 @@
         "transcriptFileId",
         "transcriptTruncated",
         "usage",
+        "utcpEndpoint",
         "workerId",
         "workspace"
       ],
@@ -11066,7 +11148,8 @@
       "enums": {
         "app": [
           "claude-code",
-          "codex"
+          "codex",
+          "kimi-code"
         ],
         "billing": [
           "metered",
@@ -11116,7 +11199,8 @@
       "enums": {
         "app": [
           "claude-code",
-          "codex"
+          "codex",
+          "kimi-code"
         ],
         "status": [
           "cancelled",

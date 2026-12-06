@@ -171,6 +171,7 @@ const (
 	callsOpWorkflows     = "workflows"
 	callsOpAgent         = "agent"
 	callsOpUTCP          = "utcp"
+	callsOpAgentPolicy   = "agentPolicy"
 	callsOpStripeWebhook = "stripe-webhook"
 	callsOpDiditWebhook  = "didit-webhook"
 	callsOpFamily        = "family"
@@ -208,6 +209,7 @@ var callsRoutes = []callsRoute{
 	{http.MethodPost, memql.CallsDelegationPath, callsOpDelegation, memql.CallsDelegationBodyBytes},
 	{http.MethodPost, memql.CallsAgentPath, callsOpAgent, memql.CallsWorkflowBodyBytes},
 	{http.MethodGet, memql.CallsUTCPPath, callsOpUTCP, memql.CallsSmallBodyBytes},
+	{http.MethodGet, memql.CallsAgentPolicyPath, callsOpAgentPolicy, memql.CallsSmallBodyBytes},
 	{http.MethodPost, memql.CallsStripeWebhookPath, callsOpStripeWebhook, memql.CallsProviderBodyBytes},
 	{http.MethodPost, memql.CallsDiditWebhookPath, callsOpDiditWebhook, memql.CallsProviderBodyBytes},
 	{http.MethodGet, memql.CallsHistoryPath, callsOpHistory, memql.CallsSmallBodyBytes},
@@ -315,7 +317,7 @@ func (h *callsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveBookingPage(w, r, c)
 	case callsOpWorkflows:
 		h.serveWorkflow(w, r, c)
-	case callsOpDelegation, callsOpAgent, callsOpUTCP:
+	case callsOpDelegation, callsOpAgent, callsOpUTCP, callsOpAgentPolicy:
 		h.serveDelegated(w, r, c)
 	case callsOpStripeWebhook, callsOpDiditWebhook:
 		h.serveCommerceWebhook(w, r, c)
@@ -487,6 +489,19 @@ func (h *callsHandler) resolveSite(w http.ResponseWriter, r *http.Request, c *ca
 		h.refuse(w, *c, errCallsNotHere, calls.JoinResult{})
 		return false
 	}
+	destinations, scopeErr := calls.InstalledDestinations()
+	if scopeErr != nil {
+		h.refuse(w, *c, errCallsNotHere, calls.JoinResult{})
+		return false
+	}
+	if destinations.Website != "" && !sameBareID(site.ID, destinations.Website) &&
+		(sameBareID(site.ID, destinations.Production) || sameBareID(site.ID, destinations.Sandbox)) {
+		parent, readErr := h.svc.SiteAsOwner(r.Context(), destinations.Website, c.stamp.owner)
+		if readErr != nil || parent == nil || !parent.Calls || !sameBareID(parent.ID, destinations.Website) || !sameBareID(parent.OwnerUserID, site.OwnerUserID) || memql.BareShortId(parent.AccountID) != memql.BareShortId(site.AccountID) {
+			h.refuse(w, *c, errCallsNotHere, calls.JoinResult{})
+			return false
+		}
+	}
 	c.site = calls.SiteRef{
 		SiteID:      memql.BareShortId(site.ID),
 		OwnerUserID: memql.BareShortId(site.OwnerUserID),
@@ -608,17 +623,30 @@ func (h *callsHandler) serveStart(w http.ResponseWriter, r *http.Request, c call
 		Title          string           `json:"title"`
 		Name           string           `json:"name"`
 		Confirm        callsConfirmBody `json:"confirm"`
+		// PrivateRoomID names the saved private room a visit is opened from, with the
+		// quote made for it. Whether the session may open it is the service's to decide.
+		PrivateRoomID string `json:"privateRoomId"`
 	}
 	if !h.decode(w, r, c, &body) || !h.requireSession(w, c) || !h.resolveSite(w, r, &c) {
 		return
 	}
 	// THE HOST'S SEAT IS THE SESSION THEY BROUGHT, so a start hands the browser nothing new.
-	result, err := h.svc.Start(r.Context(), c.session(), calls.StartBody{QuoteID: body.QuoteID, IdempotencyKey: body.IdempotencyKey, Title: body.Title, Name: body.Name, Confirm: body.Confirm.confirmation()})
+	result, err := h.svc.Start(r.Context(), c.session(), calls.StartBody{QuoteID: body.QuoteID, IdempotencyKey: body.IdempotencyKey, Title: body.Title, Name: body.Name, Confirm: body.Confirm.confirmation(), PrivateRoomID: body.PrivateRoomID})
 	if err != nil || result.Join.Outcome == calls.OutcomeRefuse {
 		h.refuse(w, c, err, result.Join)
 		return
 	}
 	setCallsRetryAfter(w, result.Join.RetryAfter)
+	if body.PrivateRoomID != "" {
+		// A PRIVATE ROOM'S VISIT HAS NO LINKS, so its start answers the call's id and no
+		// token. The reply has no field for one: nothing the service answered could put a
+		// link's secret in it, whatever it returned.
+		h.write(w, http.StatusOK, callsPrivateStartReply{
+			Call: callsPrivateCallReply{ID: memql.BareShortId(result.Call.ID)},
+			Join: joinReply(result.Join),
+		})
+		return
+	}
 	h.write(w, http.StatusOK, callsStartReply{
 		Call: callsLinksReply{
 			ID: memql.BareShortId(result.Call.ID), GuestToken: result.Call.GuestToken, HostToken: result.Call.HostToken,
@@ -713,11 +741,15 @@ func (h *callsHandler) serveJoin(w http.ResponseWriter, r *http.Request, c calls
 		HistoryID          string           `json:"historyId"`
 		Name               string           `json:"name"`
 		Confirm            callsConfirmBody `json:"confirm"`
+		// PrivateRoomID names a saved private room in place of a link or a history entry:
+		// its owner's other device joining the visit that is open. A lookup, never a
+		// credential: the credential is the cookie, and the service decides whose it is.
+		PrivateRoomID string `json:"privateRoomId"`
 	}
 	if !h.decode(w, r, c, &body) {
 		return
 	}
-	if body.HistoryID != "" && !h.requireSession(w, c) {
+	if (body.HistoryID != "" || body.PrivateRoomID != "") && !h.requireSession(w, c) {
 		return
 	}
 	guest, host := strings.TrimSpace(body.Token), strings.TrimSpace(body.HostToken)
@@ -744,6 +776,7 @@ func (h *callsHandler) serveJoin(w http.ResponseWriter, r *http.Request, c calls
 	}
 	result, out, err := h.svc.Join(r.Context(), c.site, held, calls.JoinBody{
 		FamilyInvitationID: body.FamilyInvitationID, Family: body.Family, FamilyToken: body.FamilyToken, Token: body.Token, HostToken: body.HostToken, HistoryID: body.HistoryID, Name: body.Name, Confirm: body.Confirm.confirmation(),
+		PrivateRoomID: body.PrivateRoomID,
 	})
 	// THE SESSION THE JOINER NOW HOLDS is handed over whenever it is not the one they
 	// brought, whatever else the answer says: the service has written it, and the person's
@@ -1172,6 +1205,11 @@ type callsSessionReply struct {
 	// design 2026-11-29-transcripts sections 1 and 2). The Callkey client shows the
 	// indicator and the host's stop from it, and keeps historyId for the end screens.
 	Transcript *calls.TranscriptCallStatus `json:"transcript,omitempty"`
+	// PrivateRoom is there for a seat in a private call and absent in every other call:
+	// `{id, name, access, cameras?, liveCameraId?, liveCameraLabel?}` (calls.PrivateRoomCall).
+	// The camera list is an owner seat's alone. It names sources by id, label and lease
+	// state, never a stream key: a key is answered only by the start or switch that made it.
+	PrivateRoom *calls.PrivateRoomCall `json:"privateRoom,omitempty"`
 }
 
 // callsRosterReply is a host's roster on the wire: whether the call is locked, the seat ids
@@ -1225,6 +1263,7 @@ func (h *callsHandler) sessionReply(sess calls.Session, call calls.SeatCall) cal
 		Processing:                        call.Processing,
 		MediaCleanup:                      call.MediaCleanup,
 		Transcript:                        call.Transcript,
+		PrivateRoom:                       call.PrivateRoom,
 	}
 	if !call.CountdownEndsAt.IsZero() {
 		reply.CountdownEndsAt = call.CountdownEndsAt.UTC().Format(time.RFC3339Nano)
@@ -1303,6 +1342,18 @@ type callsLinksReply struct {
 	ID         string `json:"id"`
 	GuestToken string `json:"guestToken"`
 	HostToken  string `json:"hostToken"`
+}
+
+// callsPrivateStartReply is a started visit of a private room: the call's id and what
+// became of its owner's seat. It has no field for a link's secret, because a private
+// call has no link (serveStart).
+type callsPrivateStartReply struct {
+	Call callsPrivateCallReply `json:"call"`
+	Join callsJoinReply        `json:"join"`
+}
+
+type callsPrivateCallReply struct {
+	ID string `json:"id"`
 }
 
 // callsScheduledReply is a booked call as its scheduler is handed it, once: the secrets of

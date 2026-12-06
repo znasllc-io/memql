@@ -1,0 +1,250 @@
+# Native UTCP HTTP manual and direct tool calls on port 8090. Each request
+# carries a bearer token and is authorized independently on either replica.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: utcp
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: utcp
+    app.kubernetes.io/part-of: memql
+    memql/node-type: utcp
+spec:
+  replicas: 2
+  revisionHistoryLimit: 1   # keep active + 1 previous (rollback); auto-GC older RS (#1858 cleanup)
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Drain old before starting new so a roll doesn't transiently double this
+      # node's Postgres pools and overshoot max_connections (memql#1858).
+      maxUnavailable: 1
+      maxSurge: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: utcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: utcp
+        app.kubernetes.io/part-of: memql
+        memql/node-type: utcp
+    spec:
+      serviceAccountName: memql-engine
+      volumes:
+        - name: azure-email-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: api://AzureADTokenExchange
+                  expirationSeconds: 3600
+                  path: token
+        - name: package-config
+          configMap:
+            name: memql-package
+            optional: true
+        - name: memql-ca
+          secret:
+            secretName: memql-ca
+        # ONLY ca.crt. cert-manager issues memql-ca as a kubernetes.io/tls
+        # Secret carrying tls.crt, tls.key AND ca.crt, and a volume with no
+        # `items:` projects EVERY key -- which would put the internal CA's
+        # PRIVATE KEY inside this pod, with SSL_CERT_DIR scanning it. The
+        # openssl path (make secrets) produces ca.crt alone, so the selector is
+        # correct for both and the two remain interchangeable (memql#4484).
+            items:
+              - { key: ca.crt, path: ca.crt }
+        # The pod's OWN identity, minted for Anthropic and nobody else
+        # (memql#4336). audience is what makes this token non-interchangeable
+        # with the default kube-api-access one: Anthropic verifies it against
+        # the cluster's public OIDC JWKS and refuses a token minted for
+        # anything but itself. expirationSeconds is 600, the lowest Kubernetes
+        # accepts, and kubelet replaces the file in place at 80 percent of it,
+        # about every 8 minutes. That period is how long a container restarted
+        # inside a living pod goes without Anthropic: Anthropic accepts an
+        # identity token once, and the new process reads the token the old one
+        # used (design record 2026-11-21-vendor-accounts-and-api-keys, A3 and
+        # A4). The engine re-reads the file on every sign-in, so rotation needs
+        # no restart. It costs nothing on a cluster that is not federating.
+        - name: anthropic-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: https://api.anthropic.com
+                  expirationSeconds: 600
+                  path: token
+        # The same identity again, minted for OpenAI (epic memql#5088). A
+        # projected token carries ONE audience, so the Anthropic volume above
+        # cannot be reused here -- OpenAI verifies the token against the
+        # cluster's public OIDC JWKS and refuses one minted for anybody else.
+        # Same ServiceAccount, same subject, second audience.
+        - name: openai-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: https://api.openai.com/v1
+                  expirationSeconds: 3600
+                  path: token
+      # Graceful shutdown (#552): must exceed MEMQL_SHUTDOWN_DRAIN_DELAY (5s
+      # default) + the app Stop budget (30s) so drain + GracefulStop finish.
+      terminationGracePeriodSeconds: 45
+
+      containers:
+        - name: utcp
+          image: acrmemql.azurecr.io/memql-utcp:0.9.60
+          # preStop drain (memql#1817): pause before SIGTERM so the node
+          # deregisters and its DB pool closes gracefully instead of being
+          # SIGKILLed at the grace deadline and orphaning Postgres backends.
+          lifecycle:
+            preStop:
+              # The NATIVE sleep action, not `exec: /bin/sh -c sleep 5`. The
+              # runtime image is distroless and has no shell, so the exec form
+              # fails on every drain -- silently, because a failed preStop is
+              # logged as an event and the pod is terminated anyway. Requires
+              # k8s >= 1.30 (GA 1.32); the local cluster pins v1.32.
+              sleep:
+                seconds: 5
+          ports:
+            - { name: http, containerPort: 8085 }
+            - { name: grpc, containerPort: 50051 }
+            - { name: node, containerPort: 50060 }
+            - { name: utcp, containerPort: 8090 }
+          envFrom:
+            # Workbench exports publish exact bytes into the same Library
+            # container used by the authenticated download route.
+            - configMapRef:
+                name: memql-storage
+                optional: true
+            - configMapRef:
+                name: memql-email-installation
+                optional: true
+            - secretRef:
+                name: memql-secrets
+            # The four Anthropic federation ids. optional: true because the
+            # base ships them EMPTY and the local overlay leaves them that
+            # way; a cluster that never applied the ConfigMap still boots.
+            - configMapRef:
+                name: memql-anthropic-federation
+                optional: true
+            # The two OpenAI federation ids, on the same terms.
+            - configMapRef:
+                name: memql-openai-federation
+                optional: true
+            # Bounded Postgres pool (MAX_OPEN_CONNS/MAX_IDLE_CONNS) so the
+            # mesh stays under max_connections during a rollout (memql#1858).
+            - configMapRef:
+                name: memql-db-pool
+          env:
+            - { name: MEMQL_SERVICE_NAME, value: "MemQL" }
+            - { name: MEMQL_AI_ANTHROPIC_IDENTITY_TOKEN_FILE, value: "/var/run/secrets/anthropic.com/token" }
+            - { name: MEMQL_AI_OPENAI_IDENTITY_TOKEN_FILE, value: "/var/run/secrets/openai.com/token" }
+            - { name: MEMQL_NODE_TYPE, value: "utcp" }
+            # Advertise this replica, so forwards reach its worker streams.
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - { name: MEMQL_NODE_ADDRESS, value: "$(POD_IP):50060" }
+            # Unique per-pod mesh identity (#1042). Overrides the shared genesis
+            # MEMQL_NODE_ID=bff-local (set-if-absent) so PeerManager keys each
+            # node distinctly.
+            - { name: MEMQL_NODE_ID, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+            # Deployment id (#1873): ties this node's v1:cluster:node row to the
+            # deploy that created it. pod-template-hash is unique per rollout
+            # revision, so every pod of one deploy shares it and a pod left over
+            # from a previous deploy carries a different value -- the orphan
+            # signal nodesNotInDeployment surfaces. Stamped at registration
+            # by logicRegisterNode via EmitSystemStartup (MEMQL_DEPLOYMENT_ID).
+            - { name: MEMQL_DEPLOYMENT_ID, valueFrom: { fieldRef: { fieldPath: "metadata.labels['pod-template-hash']" } } }
+            - { name: MEMQL_NODE_SERVICE_ADDRESS, value: ":50060" }
+            - { name: MEMQL_GRPC_ADDRESS, value: ":50051" }
+            - { name: MEMQL_SERVER_ADDRESS, value: "0.0.0.0:8085" }
+            # --- UTCP remote transport (child B env surface) ---
+            - { name: MEMQL_UTCP_HTTP_ADDR, value: ":8090" }
+            # OAuth discovery (RFC 9728): this resource's public base URL,
+            # advertised in /.well-known/oauth-protected-resource + the 401
+            # WWW-Authenticate resource_metadata hint. AuthServerURL falls back
+            # to MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER set below.
+            #
+            # Not pinned here (memql#3704): component/envregistry/domain.go derives
+            # it set-if-absent as "https://utcp." + MEMQL_DOMAIN, the same
+            # mechanism the identity URLs below rely on. A deployment that sets
+            # MEMQL_DOMAIN gets this for free; one that sets neither MEMQL_DOMAIN
+            # nor its own MEMQL_UTCP_PUBLIC_URL runs with it unset -- registered
+            # optional: true, so empty is the honest failure rather than a
+            # placeholder host nothing resolves.
+            # Capability tier (Gate A). authoring = named tools + session-scoped
+            # define; role gate (Gate B) still applies on top. Owner-confirmed.
+            - { name: MEMQL_UTCP_MODE, value: "authoring" }
+            # The acting
+            # identity is taken from the caller's verified token claims, so every
+            # caller acts as themselves rather than a shared pinned identity.
+            # --- identity verifier (bearer-JWT auth for /utcp) ---
+            - { name: MEMQL_IDENTITY_VERIFIER_BASE_URL, value: "https://identity:8085" }
+            - { name: MEMQL_IDENTITY_VERIFIER_AUDIENCE, value: "memql" }
+            # Deployment-specific placeholder; a product stack's overlay patches the real host.
+            - { name: MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER, value: "https://identity.example.com" }
+            - { name: MEMQL_IDENTITY_ENABLED, value: "true" }
+            # Internal TLS: trust the cluster CA when calling https://identity:8085.
+            - { name: MEMQL_HTTP_TLS_CA_FILE, value: "/etc/memql/cacerts/ca.crt" }
+            - { name: SSL_CERT_DIR, value: "/etc/ssl/certs:/etc/memql/cacerts" }
+            - { name: MEMQL_SERVER_ALLOWED_ORIGINS, value: "*" }
+            - { name: MEMORY_NODES_DATABASE_MIGRATE_ON_START, value: "false" }
+          volumeMounts:
+            - name: azure-email-identity
+              mountPath: /var/run/secrets/azure-email
+              readOnly: true
+            - { name: package-config, mountPath: /etc/memql/package, readOnly: true }
+            - { name: memql-ca, mountPath: /etc/memql/cacerts, readOnly: true }
+            - { name: anthropic-identity, mountPath: /var/run/secrets/anthropic.com, readOnly: true }
+            - { name: openai-identity, mountPath: /var/run/secrets/openai.com, readOnly: true }
+          # Slow boot (DSL load + engine init) must not trip liveness/readiness (#1117).
+          # Probes target the standard :8085 server (createHTTPServer), same as
+          # every other node -- /healthz is dependency- + drain-aware, /livez is
+          # pure process-liveness.
+          startupProbe:
+            httpGet: { path: /healthz, port: 8085 }
+            failureThreshold: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8085 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /livez, port: 8085 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: 200m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: utcp
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: utcp
+    app.kubernetes.io/part-of: memql
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: utcp
+  ports:
+    - { name: node, port: 50060, targetPort: 50060 }
+    - { name: http, port: 8085, targetPort: 8085 }
+    - { name: grpc, port: 50051, targetPort: 50051 }
+    # The public ingress (the product UTCP host) targets this port.
+    - { name: utcp, port: 8090, targetPort: 8090 }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: utcp
+  namespace: memql
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: utcp}

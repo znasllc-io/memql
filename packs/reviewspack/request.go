@@ -22,7 +22,10 @@ import (
 //
 // One v1:reviews:reviewRequest per product line of a paid order, at an id
 // derived from (store, order, product) so a line is one link however often it
-// is considered. The link is /reviews/write?product=<handle>&t=<token> on the
+// is considered. A line bought on a subscription plan is keyed on the buyer's
+// Shopify customer instead of the order (due.go's askOrder,
+// subscriberRequestID), so a subscriber is asked once rather than after every
+// delivery. The link is /reviews/write?product=<handle>&t=<token> on the
 // store's own site. The token is 32 random bytes; only its SHA-256 is stored,
 // so a database read never yields a working link.
 //
@@ -71,10 +74,99 @@ func tokenHash(token string) string {
 }
 
 // requestIDFor derives one order line's request id: stable, so a line is one
-// link, and a bare slug, because the engine refuses a colon in a row id.
-func requestIDFor(storeID, orderGid, handle string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(storeID) + "\n" + strings.TrimSpace(orderGid) + "\n" + strings.TrimSpace(handle)))
+// link, and a bare slug, because the engine refuses a colon in a row id. key
+// is the order's gid, or for a subscription line the buyer's
+// (subscriberRequestID).
+//
+// THE KEY MUST NOT BE PUBLIC. The review a link writes takes its id from this
+// one (reviewIDForRequest), and reviewPublic serves that id to anyone, while
+// the store's id comes from its domain and the handle is the product's. So
+// whoever can name the key can confirm which review it wrote.
+func requestIDFor(storeID, key, handle string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(storeID) + "\n" + strings.TrimSpace(key) + "\n" + strings.TrimSpace(handle)))
 	return requestIDPrefix + hex.EncodeToString(sum[:])[:24]
+}
+
+// subscriberRequestID is a subscription line's request id for one attempt,
+// keyed on the buyer's Shopify customer (the order's customerGid) so every
+// delivery of the subscription finds the same requests. Never on the buyer's
+// email, which anyone may guess (requestIDFor); a customer's id is no more
+// public than an order's. Its gid names its type, so it never equals an
+// order's. Attempt 0 is the first; a later one exists only once the attempt
+// before it lapsed (subscriberRequest).
+func subscriberRequestID(storeID, customerGid, handle string, attempt int) string {
+	if attempt > 0 {
+		customerGid = fmt.Sprintf("%s#%d", customerGid, attempt)
+	}
+	return requestIDFor(storeID, customerGid, handle)
+}
+
+// subscriberRequest is the request one delivery of a subscription uses for a
+// product, and whether the daily ask may mail it: the subscriber's newest
+// attempt.
+//
+// A SUBSCRIBER IS ASKED AGAIN ONLY WHEN THE ASK BEFORE NEVER REACHED THEM. A
+// delivery's own attempt is asked as any line is. An earlier delivery's
+// attempt stops the ask while it was sent or suppressed, while its link still
+// runs (its own delivery's catch-up may still mail it), and once it holds a
+// review or was erased. Otherwise it lapsed: it failed or stayed pending past
+// its expiry, and nothing mails it again (RETRY.md). The next attempt is a new
+// request, with a new link and id, because Campaigns replays a receipt by its
+// request id. A pending send Campaigns did hand over may have reached the
+// buyer, who is then asked twice; the alternative was never asking.
+//
+// The walk is bounded by the subscriber's deliveries: each attempt names the
+// one delivery that made it, and a delivery finds its own.
+func (p *Provider) subscriberRequest(sys context.Context, storeID, customerGid, handle, orderGid string) (string, bool, error) {
+	for attempt := 0; ; attempt++ {
+		id := subscriberRequestID(storeID, customerGid, handle, attempt)
+		row, _, err := p.currentRequest(sys, id)
+		if err != nil {
+			return "", false, err
+		}
+		if row == nil || asString(row["orderGid"]) == orderGid {
+			return id, true, nil
+		}
+		switch asString(row["sendState"]) {
+		case "sent", "skipped":
+			return id, false, nil
+		}
+		expires := asTime(row["expiresAt"])
+		if asString(row["erasedAt"]) != "" || expires.IsZero() || p.clock().Before(expires) {
+			return id, false, nil
+		}
+		reviews, err := p.rowsFor(memql.ContextWithFreshRead(sys), "reviewById",
+			map[string]string{"reviewId": canonicalReviewID(reviewIDForRequest(bareID(id, requestConcept+":")))})
+		if err != nil || len(reviews) > 0 {
+			return id, false, err
+		}
+	}
+}
+
+// subscriberNewestRequest is the subscriber's newest attempt for a product, or
+// the first when there is none: the one request whose link may still run. The
+// daily ask makes an attempt only once the one before it lapsed (its link ran
+// out with no review), so every older attempt's link is dead, and a link put
+// on one would be a second live link beside the newest. A hand-made link for
+// any of the subscriber's deliveries replaces this one's.
+//
+// KNOWN LIMIT: the walk and the write hold no lock shared with the daily ask, so
+// an operator issuing a link in the moment the daily ask makes the next
+// attempt for the same subscriber and product can still leave two live links.
+// Closing that needs one gate per subscriber and product around both.
+func (p *Provider) subscriberNewestRequest(sys context.Context, storeID, customerGid, handle string) (string, error) {
+	newest := subscriberRequestID(storeID, customerGid, handle, 0)
+	for attempt := 1; ; attempt++ {
+		id := subscriberRequestID(storeID, customerGid, handle, attempt)
+		row, _, err := p.currentRequest(sys, id)
+		if err != nil {
+			return "", err
+		}
+		if row == nil {
+			return newest, nil
+		}
+		newest = id
+	}
 }
 
 // reviewIDForRequest is the one review row a request's link writes, every
@@ -95,6 +187,15 @@ type EligibleLine struct {
 	ProductHandle string
 	ProductTitle  string
 	ProductGid    string
+	// Subscription is a line bought on a selling plan (its sellingPlan): every
+	// delivery of a subscription is a new order, so the daily ask keys it on
+	// the buyer's customer. Any plan counts, pre-order and try-before-you-buy
+	// included: the line holds only the plan's name and id, and the category
+	// is on the plan's own row. Counting one of those asks a repeat buyer of
+	// the product once rather than once per order, and never skips a first
+	// ask. When an order carries the product on several lines, the first
+	// eligible one decides.
+	Subscription bool
 }
 
 // paidStatuses are the financial statuses of an order whose payment was
@@ -148,7 +249,8 @@ func EligibleLines(order map[string]any, lines []map[string]any, handleOf func(p
 			continue
 		}
 		seen[handle] = true
-		out = append(out, EligibleLine{ProductHandle: handle, ProductTitle: asString(l["title"]), ProductGid: gid})
+		plan, _ := l["sellingPlan"].(map[string]any)
+		out = append(out, EligibleLine{ProductHandle: handle, ProductTitle: asString(l["title"]), ProductGid: gid, Subscription: len(plan) > 0})
 	}
 	return out
 }
@@ -459,6 +561,16 @@ func (p *Provider) issueRequest(ctx context.Context, args map[string]any, _ int)
 		return nil, err
 	}
 	requestID := requestIDFor(storeID, orderGid, handle)
+	if customer := strings.TrimSpace(asString(order["customerGid"])); chosen.Subscription && customer != "" {
+		// A SUBSCRIBER'S LINK IS THEIR ONE REQUEST: the daily ask keys a
+		// subscription line on the buyer, so a link keyed on this delivery's
+		// order would be a second request, and a second verified review. It
+		// replaces the link of the subscriber's newest attempt, whichever
+		// delivery it is issued for: an older delivery's own attempt has lapsed.
+		if requestID, err = p.subscriberNewestRequest(auth.ContextWithSystemActor(ctx, dueActor), storeID, customer, handle); err != nil {
+			return nil, err
+		}
+	}
 	held, hold, release, err := p.lockRequest(ctx, requestID)
 	if err != nil {
 		return nil, err

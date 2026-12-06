@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
 // lookupIndexShape matches the definition of an index a concept read may look
@@ -16,18 +17,12 @@ import (
 // catalog read below is the one every node boots against.
 var lookupIndexShape = regexp.MustCompile(`USING btree \(\(\(payload ->> '[^']+'::text\)\), concept, id, "createdAt" DESC\)`)
 
-// THE LOOKUP REGISTRY IS THE CATALOG'S LOOKUP INDEXES, IN BOTH DIRECTIONS.
+// THE LOOKUP REGISTRY MATCHES THE CATALOG, WITH TABLE-ONLY KEYS ALLOWED.
 //
 // latestScanKeys trusts payloadLookups to say which indexes exist; it never
-// reads the catalog at runtime. This holds that trust to the catalog the
-// migrations leave behind:
-//
-//   - every registered lookup is an index of EXACTLY the definition its entry
-//     renders, usable, partial on exactly the entry's concepts, each of them
-//     a concept this engine knows -- an entry the migrations do not build, or
-//     build differently, would send reads to an enumeration no index serves;
-//   - every index of the lookup shape is registered, so a lookup index cannot
-//     land without the planner learning of it.
+// reads the catalog at runtime. Every index that exists must match its registered
+// definition and be usable, and every lookup-shaped index must be registered.
+// A lookup served entirely by a shared-table key deliberately has no index.
 func TestPayloadLookupsAreTheMigratedLookupIndexes(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
 	rows, err := db.QueryContext(context.Background(), `
@@ -56,10 +51,20 @@ SELECT ic.relname, pg_get_indexdef(i.indexrelid), i.indisvalid AND i.indisready 
 		require.False(t, registered[lookup.index], "index %s is registered twice", lookup.index)
 		registered[lookup.index] = true
 		quoted := make([]string, len(lookup.concepts))
+		keyed := true
 		for i, concept := range lookup.concepts {
 			_, err := eng.concepts.Get(concept)
 			require.NoError(t, err, "lookup %s names concept %q, which this engine does not declare", lookup.index, concept)
 			quoted[i] = "'" + concept + "'::text"
+			_, hasKey := memorynodes.LookupKeyFor(concept, lookup.field, lookupEqualities(lookup.partial))
+			keyed = keyed && hasKey
+		}
+		if keyed {
+			if _, built := catalog[lookup.index]; !built {
+				// New lookups use only the shared table. An index that exists must still
+				// match below, but adding another MemoryNodes index is forbidden.
+				continue
+			}
 		}
 		want := fmt.Sprintf(`CREATE INDEX %s ON public."MemoryNodes" USING btree (((payload ->> '%s'::text)), concept, id, "createdAt" DESC) WHERE %s`,
 			lookup.index, lookup.field, lookupPredicate(quoted, lookup.partial))

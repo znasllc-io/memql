@@ -65,7 +65,7 @@ func TestDurableDemoteBundle_MapsResult(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		res, err := c.DurableDemoteBundle(ctx, "spec actorEnvelope mcpSessSpec = actor => actor.role == \"admin\"")
+		res, err := c.DurableDemoteBundle(ctx, "spec actorEnvelope utcpSessSpec = actor => actor.role == \"admin\"")
 		resCh <- res
 		errCh <- err
 	}()
@@ -87,7 +87,7 @@ func TestDurableDemoteBundle_MapsResult(t *testing.T) {
 		Payload: &memqlv1.MemqlServerMessage_DurableDemoteBundleResult{
 			DurableDemoteBundleResult: &memqlv1.DurableDemoteBundleResult{
 				Ok:      true,
-				Demoted: []*memqlv1.AuthoringConstruct{{Kind: "spec", Name: "mcpSessSpec"}},
+				Demoted: []*memqlv1.AuthoringConstruct{{Kind: "spec", Name: "utcpSessSpec"}},
 			},
 		},
 	}
@@ -99,7 +99,7 @@ func TestDurableDemoteBundle_MapsResult(t *testing.T) {
 	if res == nil || !res.OK {
 		t.Fatalf("expected OK result, got %+v", res)
 	}
-	if len(res.Demoted) != 1 || res.Demoted[0].Name != "mcpSessSpec" || res.Demoted[0].Kind != "spec" {
+	if len(res.Demoted) != 1 || res.Demoted[0].Name != "utcpSessSpec" || res.Demoted[0].Kind != "spec" {
 		t.Errorf("demoted construct not mapped: %+v", res.Demoted)
 	}
 }
@@ -184,7 +184,7 @@ func TestDurableDemoteBundle_SurfacesError(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		res, err := c.DurableDemoteBundle(ctx, "spec mcpSessSpec { }")
+		res, err := c.DurableDemoteBundle(ctx, "spec utcpSessSpec { }")
 		resCh <- res
 		errCh <- err
 	}()

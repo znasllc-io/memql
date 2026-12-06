@@ -861,7 +861,7 @@ func TestTheActiveBundleReadWalksEveryPage(t *testing.T) {
 		return res
 	}
 	pages := map[string]*ExecuteResult{
-		"":   page("c1", true, "b1", "mcp-promote-x", "b2"),
+		"":   page("c1", true, "b1", "utcp-promote-x", "b2"),
 		"c1": page("", false, "b3"),
 	}
 	var asked []string

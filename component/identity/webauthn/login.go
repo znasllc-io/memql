@@ -30,6 +30,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,10 +167,10 @@ type CredentialResolver func(credentialId string) (*Row, error)
 // gesture proves possession of a device and nothing about who is
 // holding it.
 func (c *Ceremony) BeginLogin(oauth OAuthContext) (*LoginChallenge, error) {
-	return c.beginAssertion(CeremonyLogin, "", oauth, nil)
+	return c.beginAssertion(ChallengeEntry{Ceremony: CeremonyLogin, OAuth: oauth})
 }
 
-func (c *Ceremony) beginAssertion(tag, userID string, oauth OAuthContext, handoff *CallkeyHandoff) (*LoginChallenge, error) {
+func (c *Ceremony) beginAssertion(entry ChallengeEntry) (*LoginChallenge, error) {
 	if c == nil || c.rp == nil {
 		return nil, errors.New("webauthn: ceremony not configured")
 	}
@@ -186,7 +187,8 @@ func (c *Ceremony) beginAssertion(tag, userID string, oauth OAuthContext, handof
 	if len(session.AllowedCredentialIDs) != 0 || len(assertion.Response.AllowedCredentials) != 0 {
 		return nil, errors.New("webauthn: discoverable login produced a non-empty allowCredentials list")
 	}
-	challengeId, expiresAt, err := c.challenges.put(userID, tag, session, oauth, handoff)
+	entry.Session = session
+	challengeId, expiresAt, err := c.challenges.put(entry)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +264,20 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 	if bareHandle != "" && !strings.Contains(bareHandle, ":") && bareHandle == strings.TrimPrefix(row.UserId, userPrefix) {
 		user.Id = handle
 	}
-	verified, err := c.rp.ValidateDiscoverableLogin(
+	verifier := c.rp
+	if entry.Ceremony == goalPlanCeremony && entry.GoalPlan != nil {
+		client := parsed.Response.CollectedClientData
+		requestOrigin := entry.GoalPlan.RequestOrigin
+		if client.CrossOrigin {
+			if c.planFrameRP == nil || client.Origin != c.origin || client.TopOrigin != requestOrigin || !slices.Contains(c.planFrameRP.Config.RPTopOrigins, requestOrigin) {
+				return nil, fmt.Errorf("webauthn: goal-plan assertion came from an unexpected frame")
+			}
+			verifier = c.planFrameRP
+		} else if client.TopOrigin != "" || !slices.Contains(c.rp.Config.RPOrigins, requestOrigin) || (client.Origin != requestOrigin && client.Origin != c.origin) {
+			return nil, fmt.Errorf("webauthn: goal-plan assertion came from an unexpected browser")
+		}
+	}
+	verified, err := verifier.ValidateDiscoverableLogin(
 		func(rawID, userHandle []byte) (gowebauthn.User, error) { return user, nil },
 		*entry.Session,
 		parsed,

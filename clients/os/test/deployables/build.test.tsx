@@ -322,9 +322,9 @@ describe("the seams the surface calls", () => {
     const source = await screen.findByRole("region", { name: /^Source / });
     expect(within(source).getByRole("navigation", { name: "Repository views" })).toBeTruthy();
     expect(within(source).getByRole("button", { name: "Settings" }).getAttribute("aria-current")).toBe("page");
-    expect(within(source).getByRole("radio", { name: /Manual Check automatically/ }).getAttribute("aria-checked")).toBe("true");
+    expect(within(source).getByRole("radio", { name: /Manual Deploy to sandbox/ }).getAttribute("aria-checked")).toBe("true");
     expect(connection.callsNamed("packageSetAutoDeploy")).toHaveLength(0);
-    await click(within(source).getByRole("radio", { name: /Automatic Check and deploy/ }));
+    await click(within(source).getByRole("radio", { name: /Automatic Deploy pushes to sandbox/ }));
     expect(connection.callsNamed("packageSetAutoDeploy")).toHaveLength(1);
   });
 
@@ -391,7 +391,7 @@ describe("the seams the surface calls", () => {
 
     const source = await openSourceView(page);
     await click(within(source).getByRole("button", { name: "Settings" }));
-    await click(within(source).getByRole("radio", { name: /Automatic Check and deploy/ }));
+    await click(within(source).getByRole("radio", { name: /Automatic Deploy pushes to sandbox/ }));
 
     const calls = connection.callsNamed("packageSetAutoDeploy");
     expect(calls.length, `no switch call reached the wire: ${connection.calls.join(" | ")}`).toBe(1);
@@ -405,7 +405,7 @@ describe("the seams the surface calls", () => {
     // The promise is the whole value of the control: without it somebody
     // either will not arm it or will arm it believing something untrue.
     const source = await openSourceView(page);
-    expect(within(source).getByText(/Check automatically; deploy when you choose/)).toBeTruthy();
+    expect(within(source).getByText(/Deploy to sandbox when you choose/)).toBeTruthy();
   });
 
   it("marks a run nobody clicked", async () => {

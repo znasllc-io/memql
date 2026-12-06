@@ -16,6 +16,27 @@ import (
 	"github.com/znasllc-io/memql/core/common"
 )
 
+// Completed receipts and unexecuted IDs must both be visible before a native
+// call can publish an approval on another replica.
+func (e *MemQLEngine) saveGoalToolCheckpoint(ctx context.Context, prefix, results []common.ChatMessage) error {
+	run, ok := common.RunFromContext(ctx)
+	if !ok || run.GoalId == "" || run.OwnerUserId == "" || run.StepKey == "" || run.Mode == common.RunModeReplay || e.goalEffectReviewer == nil {
+		return nil
+	}
+	batch := append([]common.ChatMessage(nil), prefix...)
+	for _, result := range results {
+		if result.Role == "tool" {
+			batch = append(batch, result)
+		}
+	}
+	// Journal maintenance is a consequence of running the harness.
+	ctx = context.WithValue(ctx, dynamicGoalActionKey{}, false)
+	if err := e.SaveWorkContinuation(ctx, common.ClosePendingWorkCalls(batch)); err != nil {
+		return fmt.Errorf("%w: saving goal tool receipts: %w", ErrWorkCheckpointRequired, err)
+	}
+	return nil
+}
+
 // SaveWorkContinuation is a barrier before asking a person. It keeps the exact
 // completed tool exchanges; resumption does not reconstruct effects from prose.
 func (e *MemQLEngine) SaveWorkContinuation(ctx context.Context, messages []common.ChatMessage) error {
@@ -281,8 +302,24 @@ func (e *MemQLEngine) PrepareWorkContinuation(ctx context.Context, request Check
 	permissionGuidance := decision == "answered" &&
 		BareShortId(stringField(a, "decidedBy")) == BareShortId(run.OwnerUserId) &&
 		WorkPermissionGuidance(kind, subject, answer, stringField(a, "artifactHash"))
+	approvedPlan := false
+	if kind == work.ApprovalKindPlanReview && decision == "approved" && subject["reviewType"] == work.GoalExecutionReview &&
+		stringField(subject, "stepKey") == request.StepKey && stringField(subject, "rerunRequestId") == request.RerunRequestID &&
+		BareShortId(stringField(a, "decidedBy")) == BareShortId(run.OwnerUserId) {
+		verifier, ok := e.goalEffectReviewer.(interface {
+			VerifyGoalPlanCheckpoint(context.Context, string, string, string, string, string, string) error
+		})
+		hash := stringField(a, "artifactHash")
+		if !ok || hash == "" || work.ArtifactHash(subject) != hash {
+			return nil, fmt.Errorf("the signed plan checkpoint is unavailable")
+		}
+		if err := verifier.VerifyGoalPlanCheckpoint(ctx, run.OwnerUserId, run.RunId, request.ApprovalID, hash, request.StepKey, request.RerunRequestID); err != nil {
+			return nil, err
+		}
+		approvedPlan = true
+	}
 	if BareShortId(stringField(a, "runId")) != BareShortId(run.RunId) || stringField(a, "stepKey") != request.StepKey ||
-		!((kind == "feedback" && (decision == "answered" || (decision == "" && work.OptionalFeedbackContinued(a, time.Now())))) || (kind == "scopeElevation" && decision == "approved") || permissionGuidance) {
+		!((kind == "feedback" && (decision == "answered" || (decision == "" && work.OptionalFeedbackContinued(a, time.Now())))) || (kind == "scopeElevation" && decision == "approved") || permissionGuidance || approvedPlan) {
 		return nil, fmt.Errorf("the human decision does not authorize this continuation")
 	}
 	checkpoints, err := read("workContinuationForOwnerRun", map[string]any{"runId": run.RunId, "stepKey": request.StepKey})

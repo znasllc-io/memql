@@ -188,6 +188,13 @@ type unattendedMark struct {
 	actor string
 }
 
+// ContextWithoutUnattendedAccount drops inherited row-processing authority when a
+// worker starts acting on a person's instruction. Cancellation and deadlines
+// remain attached to the outer work.
+func ContextWithoutUnattendedAccount(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unattendedAccountKey, unattendedMark{})
+}
+
 // UnattendedAccountFromContext returns the bare account id the work on ctx was
 // marked for, and whether the context carries a mark that holds for its actor.
 // False means somebody may be reading, and the boundary judges the actor as it

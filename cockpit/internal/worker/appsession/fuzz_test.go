@@ -60,11 +60,6 @@ func FuzzSanitizeFileName(f *testing.F) {
 	})
 }
 
-// FuzzSanitizeLedgerName. The id is MINTED BY THE SERVER and becomes a
-// filename in the MCP-config ledger -- the directory whose entries are
-// how a SIGKILLed session's config files are found and deleted. An id
-// that escaped it would write outside the state directory, and the
-// sweeper would miss the file it was meant to clean up.
 func FuzzSanitizeLedgerName(f *testing.F) {
 	for _, seed := range []string{
 		"sess-123", "", "..", "../../../etc/cron.d/x", "a/b",
@@ -96,18 +91,6 @@ func FuzzSanitizeLedgerName(f *testing.F) {
 	})
 }
 
-// FuzzRedactor. THE PROPERTY IS THAT THE SECRET NEVER SURVIVES.
-//
-// Everything an app writes to stdout or stderr passes through here on
-// its way to the cluster, and what it is protecting is the per-run
-// bearer: an app that echoes its own MCP configuration, or curl printing
-// a request it made, puts the credential in the stream. A single escape
-// publishes it into a transcript that is stored and read later.
-//
-// The fuzzer supplies both the secret and the surrounding text, so it
-// gets to try the overlapping and repeated arrangements a hand-written
-// case would not think of ("aaa" inside "aaaa", a secret that is a
-// prefix of itself, a secret spanning a rune boundary).
 func FuzzRedactor(f *testing.F) {
 	f.Add("0000000[", "00000000000000[")
 	f.Add("session credential", "a session credential here")

@@ -16,7 +16,9 @@ const resourceConcept = "v1:calls:resourceState"
 
 type resourceLease struct {
 	ID, ResourceID, RoomID, SeatID, Identity, IngressID, RequestID, Digest, GrantID string
+	ConnectorGrantID                                                                string `json:",omitempty"`
 	CreatedAt, ExpiresAt                                                            time.Time
+	RenewedAt                                                                       time.Time `json:",omitempty"`
 	Status                                                                          string
 	StoppedReason                                                                   string
 	// An authorized room end outlives the initiating HTTP session. It only
@@ -73,7 +75,11 @@ func resourceFromRow(r map[string]any) (*resourceRow, error) {
 		}
 	}
 	for _, l := range d.State.Leases {
-		if l.ID == "" || l.RoomID == "" || l.SeatID == "" || l.Identity == "" || l.ResourceID == "" || !l.ExpiresAt.After(l.CreatedAt) || l.ExpiresAt.Sub(l.CreatedAt) > callrules.ResourceLeaseLifetime {
+		renewedFrom := l.CreatedAt
+		if !l.RenewedAt.IsZero() {
+			renewedFrom = l.RenewedAt
+		}
+		if l.ID == "" || l.RoomID == "" || l.SeatID == "" || l.Identity == "" || l.ResourceID == "" || renewedFrom.Before(l.CreatedAt) || !l.ExpiresAt.After(renewedFrom) || l.ExpiresAt.Sub(renewedFrom) > callrules.ResourceLeaseLifetime {
 			return nil, resourceRefusal("resource_state_unavailable")
 		}
 		switch l.Status {

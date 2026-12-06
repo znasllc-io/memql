@@ -13,7 +13,6 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
-	"github.com/znasllc-io/memql/component/memql"
 )
 
 func TestStorefrontTestingOpensSharedBuildWithoutCandidateOrStore(t *testing.T) {
@@ -63,7 +62,7 @@ func TestStorefrontTestingOpensSharedBuildWithoutCandidateOrStore(t *testing.T) 
 			t.Fatal(err)
 		}
 		u, err := url.Parse(result["url"].(string))
-		if err != nil || u.Scheme != "https" || u.Host != "test--"+host || !memql.WellFormedPreviewToken(u.Query().Get(memql.PreviewGrantParam)) {
+		if err != nil || u.Scheme != "https" || u.Host != "test--"+host || u.Path != "/" || u.RawQuery != "" {
 			t.Fatal("testing entry URL is not scoped to testing origin")
 		}
 		if result["candidateRef"] != "blob://sites/"+siteID+"/v1/" {

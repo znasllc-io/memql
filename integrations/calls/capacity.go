@@ -102,10 +102,17 @@ func capacityFrom(seats, talkLoad int, commerce CommerceConfig) callrules.Capaci
 	return c
 }
 
-// capacityOn is what this installation carries now. A store failure is returned, never
-// answered as zero capacity: a ledger decision that cannot read its limit must refuse
-// to decide, not refuse everything.
-func (s *Service) capacityOn(ctx context.Context) (callrules.Capacity, error) {
+// capacityOn is what this installation carries now, as a decision for siteID sees it.
+// A store failure is returned, never answered as zero capacity: a ledger decision that
+// cannot read its limit must refuse to decide, not refuse everything.
+//
+// WHY IT TAKES A SITE. The commerce envelope is configured per site
+// (commerceConfig: the sandbox destination runs mock, the production destination
+// live, any other site has commerce off), while the media seats and the ledger's holds
+// are one installation-wide pool. A decision for a site applies that site's envelope
+// to the whole pool, which is what commerceCapacity does with open rooms: it counts
+// every open room and applies the limits only when the deciding site's commerce is on.
+func (s *Service) capacityOn(ctx context.Context, siteID string) (callrules.Capacity, error) {
 	servers, err := s.store.MediaServersNotRemoved(ctx)
 	if err != nil {
 		return callrules.Capacity{}, err
@@ -114,7 +121,7 @@ func (s *Service) capacityOn(ctx context.Context) (callrules.Capacity, error) {
 	for _, server := range servers {
 		seats += server.Seats
 	}
-	return capacityFrom(seats, s.talkLoad, s.commerceConfig()), nil
+	return capacityFrom(seats, s.talkLoad, s.commerceConfig(siteID)), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +176,7 @@ func (s *Service) reserveBooking(ctx context.Context, b bookingRow, demand callr
 	}
 	if callrules.InNearTerm(now, b.Start, policy.CapacityNearTerm) {
 		fresh := memql.ContextWithFreshRead(ctx)
-		capacity, err := s.capacityOn(fresh)
+		capacity, err := s.capacityOn(fresh, b.SiteID)
 		if err != nil {
 			return holdRow{}, err
 		}

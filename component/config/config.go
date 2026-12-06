@@ -155,7 +155,7 @@ func envStr(key string) string {
 
 // IdentityAuthEnabled reports the master authentication toggle
 // (MEMQL_IDENTITY_ENABLED) for verifier-consuming nodes (bff / voice /
-// cognition / agent / planner / workbench / mcp). It defaults TRUE:
+// cognition / agent / planner / workbench / utcp). It defaults TRUE:
 // authentication is ENFORCED unless explicitly disabled. Setting it to a
 // falsy value turns auth OFF for troubleshooting — the node then runs the
 // local-dev no-auth identity (see component/grpc/local_dev_stream_interceptor.go).

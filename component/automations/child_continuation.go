@@ -97,11 +97,28 @@ func (e *Executor) prepareCheckpoint(ctx context.Context, journal *RunJournal, a
 		if step.Function == nil {
 			return ctx, nil, nil
 		}
+		if before, err := e.engine.GoalPreDispatchResume(ctx, "function:"+step.Function.Name, request); before || err != nil {
+			if err != nil {
+				return ctx, nil, err
+			}
+			return ctx, plan, nil
+		}
 		prepared, accepted, err := e.engine.PrepareCheckpointResume(ctx, step.Function.Name, request)
 		if err != nil || !accepted {
 			return ctx, nil, err
 		}
 		return prepared, plan, nil
+	case StepTypeAction:
+		if step.Action != nil {
+			before, err := e.engine.GoalPreDispatchResume(ctx, "action:"+step.Action.Ref, request)
+			if err != nil {
+				return ctx, nil, err
+			}
+			if before {
+				return ctx, plan, nil
+			}
+		}
+		return ctx, nil, nil
 	case StepTypeAutomation:
 		if step.Automation == nil || step.Automation.Async {
 			return ctx, nil, nil

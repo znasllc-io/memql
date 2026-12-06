@@ -181,8 +181,8 @@ func TestResolve_WildcardCapabilityMatch(t *testing.T) {
 		t.Fatalf("fs.* must not match the fsx namespace")
 	}
 	// An unlisted namespace is unserved.
-	if _, err := Resolve("mcp.invoke", "", "", surfaces); err == nil {
-		t.Fatalf("cockpit/runner must not serve mcp.*")
+	if _, err := Resolve("utcp.invoke", "", "", surfaces); err == nil {
+		t.Fatalf("cockpit/runner must not serve utcp.*")
 	}
 }
 

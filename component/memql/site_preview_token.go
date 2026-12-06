@@ -89,3 +89,15 @@ func WellFormedPreviewToken(token string) bool {
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(token, PreviewTokenPrefix))
 	return err == nil && len(raw) == previewTokenBytes
 }
+
+// SandboxGrantDigest binds the ticket issued after sign-in to the originating
+// browser, site, and exact verified hostname. Legacy bearer links cannot match.
+func SandboxGrantDigest(host, site, challenge, ticket string) string {
+	if len(challenge) != sha256.Size*2 || !WellFormedPreviewToken(ticket) {
+		return ""
+	}
+	if _, err := hex.DecodeString(challenge); err != nil {
+		return ""
+	}
+	return PreviewTokenDigest(strings.Join([]string{"sandbox-member-v1", host, site, challenge, ticket}, "\x00"))
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -90,7 +91,7 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 	}
 	if req.Action == "create" {
 		var customerID, paymentMethodID string
-		if !s.commerceConfig().enabled() {
+		if !s.commerceConfig(site.SiteID).enabled() {
 			release()
 			return out, accountRefusal("commerce_disabled")
 		}
@@ -101,6 +102,27 @@ func (s *Service) Delegation(ctx context.Context, site callrules.SiteRef, token 
 		if err = s.approvedPortrait(fresh, site, k.ID, *req); err != nil {
 			release()
 			return out, err
+		}
+		if slices.Contains(req.Scopes, "frames") {
+			library, e := s.store.resourceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, k.ID)
+			if e != nil {
+				release()
+				return out, e
+			}
+			for _, resourceID := range req.ResourceIDs {
+				source := resourceSource(library, resourceID)
+				if source == nil || source.Kind != "camera" {
+					release()
+					return out, accountRefusal("frames_camera_required")
+				}
+			}
+		}
+		for _, roomID := range req.PrivateRoomIDs {
+			room, e := s.store.privateRoom(fresh, site.OwnerUserID, site.AccountID, site.SiteID, roomID)
+			if e != nil || !room.active() || room.KeyID != k.ID {
+				release()
+				return out, callrules.ErrNotFound
+			}
 		}
 		if req.Topup.Enabled {
 			funds, e := s.store.commerceState(fresh, site.OwnerUserID, site.AccountID, site.SiteID, k.ID)
@@ -237,6 +259,8 @@ func agentScope(action string) string {
 		return "join"
 	case "balance", "quote", "session", "history", "proposal", "proposal_status":
 		return "read"
+	case "private_lease":
+		return "resources_publish"
 	case "start", "join":
 		return "host"
 	case "schedule", "reschedule", "cancel":
@@ -295,11 +319,14 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	} else if req.PortraitData != "" || req.PortraitID != "" {
 		return nil, callrules.ErrInvalid
 	}
+	if req.Action == "private_lease" && !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, PrivateRoomID: req.PrivateRoomID, ResourceID: req.ResourceID}) {
+		return nil, callrules.ErrInvalid
+	}
 	site, err := checkSite(site)
 	if err != nil {
 		return nil, err
 	}
-	if !s.commerceConfig().enabled() {
+	if !s.commerceConfig(site.SiteID).enabled() {
 		return nil, accountRefusal("commerce_disabled")
 	}
 	scope := agentRequestScope(req)
@@ -330,6 +357,9 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		ctx = context.WithValue(ctx, processingWithdrawalContext{}, true)
 	}
 	ctx = context.WithValue(ctx, agentPresentationContext{}, callrules.AgentParticipant{Purpose: d.State.Request.Purpose, ApprovalRevision: d.State.ApprovalRevision, ConductVersion: d.State.Request.ConductVersion, PortraitID: d.State.Request.PortraitID, PortraitDigest: d.State.Request.PortraitDigest})
+	if err = s.touchStillsSeat(ctx, sess); err != nil {
+		return nil, err
+	}
 	if req.Action == "authority" {
 		return callrules.AgentAuthority{Grant: delegationInfo(d, s.now()), Policy: callrules.CurrentAgentPolicy()}, nil
 	}
@@ -388,6 +418,23 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		return s.agentWorkflow(ctx, site, token, d, sess, *req.Workflow)
 	case "resource":
 		return s.agentResource(ctx, site, token, d, sess, *req.Resource)
+	case "view":
+		if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, Viewing: req.Viewing}) || req.Viewing == nil {
+			return nil, callrules.ErrInvalid
+		}
+		return s.cameraView(ctx, sess, *req.Viewing)
+	case "frame":
+		if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, Frame: req.Frame}) || req.Frame == nil {
+			return nil, callrules.ErrInvalid
+		}
+		return s.cameraFrame(ctx, sess, *req.Frame)
+	case "notify":
+		if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, Notify: req.Notify}) || req.Notify == nil {
+			return nil, callrules.ErrInvalid
+		}
+		return s.cameraNotify(ctx, sess, *req.Notify)
+	case "private_lease":
+		return s.privateConnectorLease(ctx, site, d, req.PrivateRoomID, req.ResourceID)
 	case "balance":
 		a, e := s.accountSnapshot(ctx, site, sess.Token)
 		if e != nil {
@@ -395,6 +442,12 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		}
 		return a.Account, nil
 	case "quote":
+		if req.PrivateRoomID != "" {
+			if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, PrivateRoomID: req.PrivateRoomID}) {
+				return nil, callrules.ErrInvalid
+			}
+			return s.privateAgentQuote(ctx, site, d, pepper, req.PrivateRoomID)
+		}
 		if req.ParticipantLimit > d.State.Request.MaxParticipants || req.DurationMinutes > d.State.Request.MaxDurationMinutes {
 			return nil, accountRefusal("delegation_call_limit")
 		}
@@ -460,7 +513,10 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	}
 	h, err := s.authenticatedKey(ctx, sess)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("calls: authenticate the delegated session: %w", err)
+	}
+	if req.Action == "start" && req.PrivateRoomID != "" {
+		return s.agentStartPrivate(ctx, site, d, sess, token, req, h)
 	}
 	config, err := s.readCallQuote(h, req.QuoteID, true)
 	if err != nil {
@@ -520,7 +576,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	// Funding is a separate fixed mandate; no amount is taken from the agent.
 	// Simulated payments never top up automatically: the start proceeds on the
 	// existing credit and meets the ordinary funding refusal when it is short.
-	if d.State.Request.Topup.Enabled && s.commerceConfig().Mode != providers.Mock {
+	if d.State.Request.Topup.Enabled && s.commerceConfig(site.SiteID).Mode != providers.Mock {
 		a, e := s.accountSnapshot(ctx, site, sess.Token)
 		if e != nil {
 			return nil, e
@@ -699,7 +755,7 @@ func (s *Service) agentTopup(ctx context.Context, site callrules.SiteRef, token 
 	}
 	// While payments are simulated an automatic top-up would be credit nobody
 	// typed a tester code for; refuse before reserving any mandate.
-	if s.commerceConfig().Mode == providers.Mock {
+	if s.commerceConfig(site.SiteID).Mode == providers.Mock {
 		return nil, accountRefusal(callrules.ReasonAutomaticTopupUnavailable)
 	}
 	op, err := s.reserveDelegated(ctx, site, token, req, "topup", d.State.Request.Topup.AmountCents)
@@ -809,6 +865,9 @@ func (s *Service) delegatedTopupAllowed(ctx context.Context, site callrules.Site
 }
 
 func (s *Service) agentJoin(ctx context.Context, site callrules.SiteRef, d *delegationRow, sess callrules.Session, req callrules.AgentRequest, pepper []byte) (any, error) {
+	if req.PrivateRoomID != "" {
+		return s.joinPrivateAgent(ctx, site, d, sess, req, pepper)
+	}
 	if req.CallID == "" || len(req.CallID) > 128 {
 		return nil, callrules.ErrInvalid
 	}

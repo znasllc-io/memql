@@ -38,7 +38,6 @@ One table per family of constructs, and one for the fields a construct declares.
 | [`@journalOnWrite`](#journalonwrite) |  |  |  | flag |
 | [`@journalRequired`](#journalrequired) |  |  |  | flag |
 | [`@loop`](#loop) |  |  |  | keywords |
-| [`@mcp`](#mcp) | flag | flag |  | flag |
 | [`@mergeFields`](#mergefields) |  | strings |  |  |
 | [`@mode`](#mode) |  |  |  | keywords |
 | [`@noUnset`](#nounset) |  | strings |  |  |
@@ -53,6 +52,7 @@ One table per family of constructs, and one for the fields a construct declares.
 | [`@trigger`](#trigger) |  |  |  | keywords |
 | [`@unbounded`](#unbounded) | string |  |  |  |
 | [`@usesDeployerFleet`](#usesdeployerfleet) |  |  |  | flag |
+| [`@utcp`](#utcp) | flag | flag |  | flag |
 
 ### Data
 
@@ -94,7 +94,6 @@ One table per family of constructs, and one for the fields a construct declares.
 | [`@handler`](#handler) |  |  |  |  | keywords |
 | [`@level`](#level) | string |  |  | string |  |
 | [`@locked`](#locked) |  |  |  | flag |  |
-| [`@mcp`](#mcp) |  |  |  |  | flag |
 | [`@modality`](#modality) |  | string |  |  |  |
 | [`@model`](#model) |  | string |  |  |  |
 | [`@onUnavailable`](#onunavailable) |  |  |  | string |  |
@@ -105,6 +104,7 @@ One table per family of constructs, and one for the fields a construct declares.
 | [`@requiresConfirmation`](#requiresconfirmation) |  |  |  |  | flag |
 | [`@requiresRank`](#requiresrank) |  |  |  |  | string |
 | [`@templateFile`](#templatefile) | string |  |  |  |  |
+| [`@utcp`](#utcp) |  |  |  |  | flag |
 | [`@vendor`](#vendor) |  | string |  |  |  |
 | [`@when`](#when) |  |  |  | empty or keywords |  |
 
@@ -157,12 +157,12 @@ Every construct and every kind of field, with each annotation it accepts, how th
 | [`@cache`](#cache) | one number or keyword arguments | `@cache(300)` |
 | [`@description`](#description) | one string | `@description("List the caller's open tickets, newest first.")` |
 | [`@disabled`](#disabled) | no arguments | `@disabled` |
-| [`@mcp`](#mcp) | no arguments | `@mcp` |
 | [`@public`](#public) | no arguments | `@public` |
 | [`@requiresCapability`](#requirescapability) | one or more strings | `@requiresCapability("read", "principal")` |
 | [`@requiresRank`](#requiresrank) | one string | `@requiresRank("developer")` |
 | [`@serverOnly`](#serveronly) | no arguments | `@serverOnly` |
 | [`@unbounded`](#unbounded) | one string | `@unbounded("a small catalog of fixed size")` |
+| [`@utcp`](#utcp) | no arguments | `@utcp` |
 
 The fields of its `args` block take the annotations under [args field](#args-field).
 
@@ -177,7 +177,6 @@ The fields of its `args` block take the annotations under [args field](#args-fie
 | [`@createOnly`](#createonly) | one or more strings | `@createOnly("status", "attempts")` |
 | [`@description`](#description) | one string | `@description("Rename one of the caller's tickets.")` |
 | [`@disabled`](#disabled) | no arguments | `@disabled` |
-| [`@mcp`](#mcp) | no arguments | `@mcp` |
 | [`@mergeFields`](#mergefields) | one or more strings | `@mergeFields("preferences")` |
 | [`@noUnset`](#nounset) | one or more strings | `@noUnset("bootstrappedAt")` |
 | [`@public`](#public) | no arguments | `@public` |
@@ -187,6 +186,7 @@ The fields of its `args` block take the annotations under [args field](#args-fie
 | [`@scrubPii`](#scrubpii) | no arguments | `@scrubPii` |
 | [`@serverOnly`](#serveronly) | no arguments | `@serverOnly` |
 | [`@shopperFormExtension`](#shopperformextension) | keyword arguments | `@shopperFormExtension(pack="wholesale", form="application")` |
+| [`@utcp`](#utcp) | no arguments | `@utcp` |
 
 The fields of its `args` block take the annotations under [args field](#args-field).
 
@@ -214,11 +214,11 @@ The fields of its `args` block take the annotations under [args field](#args-fie
 | [`@journalOnWrite`](#journalonwrite) | no arguments | `@journalOnWrite` |
 | [`@journalRequired`](#journalrequired) | no arguments | `@journalRequired` |
 | [`@loop`](#loop) | keyword arguments | `@loop(maxDepth=4, until=row => row.status == "done")` |
-| [`@mcp`](#mcp) | no arguments | `@mcp` |
 | [`@mode`](#mode) | keyword arguments | `@mode(queued, max=10)` |
 | [`@template`](#template) | no arguments | `@template` |
 | [`@trigger`](#trigger) | keyword arguments | `@trigger(event="node.created", concept="v1:cluster:node")` |
 | [`@usesDeployerFleet`](#usesdeployerfleet) | no arguments | `@usesDeployerFleet` |
+| [`@utcp`](#utcp) | no arguments | `@utcp` |
 
 The fields of its `args` block take the annotations under [args field](#args-field).
 
@@ -323,10 +323,10 @@ The fields in its body take the annotations under [prompt field](#prompt-field).
 | [`@disabled`](#disabled) | no arguments | `@disabled` |
 | [`@executionTime`](#executiontime) | one string | `@executionTime("fast")` |
 | [`@handler`](#handler) | keyword arguments | `@handler(type="function", name="createTodo")` |
-| [`@mcp`](#mcp) | no arguments | `@mcp` |
 | [`@requiresAgentRole`](#requiresagentrole) | one or more strings | `@requiresAgentRole("assistant")` |
 | [`@requiresConfirmation`](#requiresconfirmation) | no arguments | `@requiresConfirmation` |
 | [`@requiresRank`](#requiresrank) | one string | `@requiresRank("developer")` |
+| [`@utcp`](#utcp) | no arguments | `@utcp` |
 
 The fields in its body take the annotations under [tool field](#tool-field).
 
@@ -502,7 +502,7 @@ Additional name the builtin is registered under. Repeatable.
 |---|---|---|
 | [tool](#tool) | one or more strings | `@allowedRoles("assistant", "specialist")` |
 
-DEPRECATED (rule deprecated_allowed_roles, memql#5438): write @requiresAgentRole for an agent kind and @requiresRank for a person's role -- `memqlmigrate --rewrite=allowed-roles` rewrites it. It compares ONE role string whose meaning depends on who is calling: the acting agent's role (assistant / specialist) in an agent's tool loop, and the person's cluster role over MCP. Two axes in one list is why it is leaving: neither list can be read without knowing which path the call arrives by. Until its window closes it keeps that behaviour, on every path a tool is listed or called by -- read by component/memql/tool_gate.go through Tool.IsAllowedForRole (tool_types.go).
+DEPRECATED (rule deprecated_allowed_roles, memql#5438): write @requiresAgentRole for an agent kind and @requiresRank for a person's role -- `memqlmigrate --rewrite=allowed-roles` rewrites it. It compares ONE role string whose meaning depends on who is calling: the acting agent's role (assistant / specialist) in an agent's tool loop, and the person's cluster role over UTCP. Two axes in one list is why it is leaving: neither list can be read without knowing which path the call arrives by. Until its window closes it keeps that behaviour, on every path a tool is listed or called by -- read by component/memql/tool_gate.go through Tool.IsAllowedForRole (tool_types.go).
 
 ### @appendFields
 
@@ -687,8 +687,8 @@ Mark a tool as destructive (mutates/deletes); the tool loop gates it behind a co
 
 Takes the construct out of service without deleting it. Every construct is enabled by default and `@enabled` is an accepted no-op, so `@disabled` is the only off switch. A disabled construct stays in the tree, is still maintained, and must stay valid, because re-enabling it is only removing the annotation. What it does depends on the construct:
 
-- A disabled query, mutation, logic or builtin is hidden from `functions()` and from the MCP surface, its `@mcp` tool included, and a direct call is refused with `function "name" is disabled`; `help()` still describes it, reporting `"enabled": false`. A disabled builtin also skips the check that its Go executor exists, so a builtin whose executor is gone can be disabled without refusing boot.
-- A disabled automation is neither scheduled nor subscribed to its trigger, is dropped from the MCP surface, and is refused on every manual run path: the MCP dry run and live run, the run relay and the HTTP trigger.
+- A disabled query, mutation, logic or builtin is hidden from `functions()` and from the UTCP surface, its `@utcp` tool included, and a direct call is refused with `function "name" is disabled`; `help()` still describes it, reporting `"enabled": false`. A disabled builtin also skips the check that its Go executor exists, so a builtin whose executor is gone can be disabled without refusing boot.
+- A disabled automation is neither scheduled nor subscribed to its trigger, is dropped from the UTCP surface, and is refused on every manual run path: the UTCP dry run and live run, the run relay and the HTTP trigger.
 - A disabled tool, seed, prompt, provider, action, spec or trait is skipped at load. A tool is not registered, and its name stays reserved so no ungoverned tool is generated from the function behind it. A seed is never materialised and a prompt never registers. A provider is not registered and no auth is resolved for it, and on a `@base` provider it skips every provider that `@extends` it. An action is parsed but not registered. A spec or trait is still validated but never binds, and its name stays reserved, so a call to it says it is disabled rather than not found.
 - A disabled rule is loaded but never evaluated.
 - A disabled capability is still reconciled against its Go capability and checked for duplicates -- `@disabled` is not a validation bypass -- but it is left out of the catalog: `use capabilities....` imports stop resolving it, and an action that names it is refused at load with `capability "name" is @disabled`. To park DSL ahead of the Go it needs, put the file under a `_disabled/` directory instead, which the loaders skip.
@@ -872,14 +872,6 @@ On an automation that closes a deliberate cycle: permits the cycle the load woul
 
 - On a concept field: The most characters a string value may carry.
 - On an args field: The most characters a string argument may carry (a rune count, enforced on strings).
-
-### @mcp
-
-| On | Written as | Example |
-|---|---|---|
-| [query](#query), [mutation](#mutation), [automation](#automation), [tool](#tool) | no arguments | `@mcp` |
-
-Expose this construct on the MCP connector surface. On a query/mutation/automation it promotes the construct into its own first-class MCP tool (otherwise it stays reachable via the generic run_query / run_mutation / run_automation dispatchers). On a tool it opts the tool into the curated connector allowlist: once ANY tool carries @mcp, tools/list reflects only @mcp tools (otherwise -- zero tagged -- the full tool surface is reflected, so the annotation is inert until the curated set is tagged).
 
 ### @mergeFields
 
@@ -1083,7 +1075,7 @@ Both follow the same rules:
 |---|---|---|
 | [tool](#tool) | one or more strings | `@requiresAgentRole("assistant")` |
 
-The AGENT-KIND gate on a tool: only an agent whose role is one of the values may be offered the tool or call it -- @requiresAgentRole("assistant") (memql#5438). The values are the v1:agents:agent concept's own `role` enum (assistant, specialist), and the load VALIDATES them against that declaration, so a value no agent can hold refuses boot rather than admitting nobody. It is the axis @requiresRank and @requiresCapability cannot express: they judge the PERSON a call is for, this judges WHICH AGENT is calling. A person calling over MCP is not an agent, so a tool carrying it is neither listed nor callable for them. It replaces the agent half of the deprecated @allowedRoles; a tool with neither gate is callable by every agent and by an authenticated person over MCP.
+The AGENT-KIND gate on a tool: only an agent whose role is one of the values may be offered the tool or call it -- @requiresAgentRole("assistant") (memql#5438). The values are the v1:agents:agent concept's own `role` enum (assistant, specialist), and the load VALIDATES them against that declaration, so a value no agent can hold refuses boot rather than admitting nobody. It is the axis @requiresRank and @requiresCapability cannot express: they judge the PERSON a call is for, this judges WHICH AGENT is calling. A person calling over UTCP is not an agent, so a tool carrying it is neither listed nor callable for them. It replaces the agent half of the deprecated @allowedRoles; a tool with neither gate is callable by every agent and by an authenticated person over UTCP.
 
 ### @requiresCapability
 
@@ -1111,7 +1103,7 @@ Require explicit user confirmation before the tool executes.
 | [mutation](#mutation), [logic](#logic) | one string | `@requiresRank("admin")` |
 
 - On a query, a mutation or a logic: The actor-rank FLOOR: only a caller holding this role, or one ranked above it, may invoke the construct -- @requiresRank("developer") (epic memql#4832, D6). ENFORCED at execution and VALIDATED AT LOAD against the role ladder in dsl/rbac, so a typo refuses boot rather than gating on rank 0 and admitting everyone. This is the server-side counterpart to MemQL OS's per-surface role requirement: the shell keeps hiding what a caller cannot reach (hiding an action beats letting them click it and reading a refusal) and this makes the hidden surface a REFUSED one. Declared on the CONSTRUCT because a surface is a set of constructs and an app id from a browser is a claim, not a fact. It gates WHO MAY CALL; @rowAuthz still decides WHICH ROWS come back.
-- On a tool: The person-rank FLOOR on a tool: a call is admitted only when the person it is for -- the authenticated user over MCP, or the user an agent acts for in its tool loop -- holds this role or one ranked above it, and a tool above the caller's rank is not listed to them either. VALIDATED AT LOAD against the role ladder in dsl/rbac exactly as on a query, mutation or logic, and resolved at call time through the same ladder, so a custom role is admitted by its rank. It judges the PERSON and never the agent -- @requiresAgentRole is that gate -- and it replaces the person half of the deprecated @allowedRoles.
+- On a tool: The person-rank FLOOR on a tool: a call is admitted only when the person it is for -- the authenticated user over UTCP, or the user an agent acts for in its tool loop -- holds this role or one ranked above it, and a tool above the caller's rank is not listed to them either. VALIDATED AT LOAD against the role ladder in dsl/rbac exactly as on a query, mutation or logic, and resolved at call time through the same ladder, so a custom role is admitted by its rank. It judges the PERSON and never the agent -- @requiresAgentRole is that gate -- and it replaces the person half of the deprecated @allowedRoles.
 
 ### @retention
 
@@ -1339,6 +1331,14 @@ On a list-returning query: opt out of the pagination authoring rule and the impl
 
 Run each `builtin ai` call in this workflow on the fleet of the person who staged its package's DSL, on the Local route: their machines, then machines lent to them, and never an app session or a vendor. Only the model call borrows; the rest of the run stays the cluster. A refusal is an ordinary ai error. Cannot be used on a before-write hook.
 
+### @utcp
+
+| On | Written as | Example |
+|---|---|---|
+| [query](#query), [mutation](#mutation), [automation](#automation), [tool](#tool) | no arguments | `@utcp` |
+
+Expose this construct on the UTCP connector surface. On a query/mutation/automation it promotes the construct into its own first-class UTCP tool (otherwise it stays reachable via the generic run_query / run_mutation / run_automation dispatchers). On a tool it opts the tool into the curated connector allowlist: once ANY tool carries @utcp, the UTCP discovery manual lists only @utcp tools (otherwise -- zero tagged -- the full tool surface is reflected, so the annotation is inert until the curated set is tagged).
+
 ### @variant
 
 | On | Written as | Example |
@@ -1410,7 +1410,7 @@ A retired name is refused where the table says, with `annotation_retired` and a 
 | `@enabled` | everywhere | Memql#5375: constructs are enabled by default, so @enabled was an explicit no-op that read like a switch -- delete it, and use @disabled to deactivate; run `memqlmigrate --rewrite=attributes`. |
 | `@idempotent` | everywhere | Removed from the mutation allow-list in memql#989; nothing reads it -- delete the annotation; run `memqlmigrate --rewrite=attributes`. |
 | `@immutable` | everywhere | Memql#5375: declared metadata with no write guard behind it -- delete it; a field that must not change is enforced by the mutation that writes it; run `memqlmigrate --rewrite=attributes`. |
-| [`@internal`](#internal) | everywhere except [concept field](#concept-field) | Retired under the 2026.08 epoch (#2620 ruling / #2708); it only hid the construct from external discovery surfaces (tool listing, MCP promotion, the help()/listFunctions internal flag) while leaving it callable -- delete the annotation. |
+| [`@internal`](#internal) | everywhere except [concept field](#concept-field) | Retired under the 2026.08 epoch (#2620 ruling / #2708); it only hid the construct from external discovery surfaces (tool listing, UTCP promotion, the help()/listFunctions internal flag) while leaving it callable -- delete the annotation. |
 | `@kind` | [action](#action) | An action is always one primitive capability call now, and a composite of several is an automation, so there is nothing to mark; remove it. |
 | `@latestMode` | everywhere | Memql#5375: the engine derives time-dependence from `asOf latest` in the body, so the annotation restated it and could contradict it -- delete it; run `memqlmigrate --rewrite=attributes`. |
 | `@namespace` | everywhere | Memql#5375: a concept's namespace is its domain directory, or that directory's one-line namespace.pin -- the annotation could only restate one of those or silently disagree with it; delete it, and pin a deliberate divergence with a namespace.pin file (#2614); run `memqlmigrate --rewrite=attributes`. |

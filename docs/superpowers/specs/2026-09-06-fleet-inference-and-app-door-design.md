@@ -1,5 +1,7 @@
 # Fleet inference completion, and subscription apps as an inference door -- Design
 
+Historical design. The current protocol and worker behavior are documented in [UTCP connection](../../public/operate/utcp-connect.md) and [local Apps](../../public/operate/local-apps.md).
+
 - **Date:** 2026-09-06
 - **Status:** SHIPPED (engine half) on 2026-09-07 in one PR closing memql#5096-#5102.
   Approved in the 2026-09-06 brainstorm as epic 3 of the inference and setup program

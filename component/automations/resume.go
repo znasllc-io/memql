@@ -626,7 +626,7 @@ func (e *Executor) ResumeFrom(
 	// Reading automation.Trusted alone here made the origin downgrade
 	// BYPASSABLE, and the bypass was handed to the attacker by the fix itself:
 	//
-	//   1. MCP run_automation with a chosen payload -> client origin (correct)
+	//   1. UTCP run_automation with a chosen payload -> client origin (correct)
 	//   2. the body hits a @serverOnly construct -> refused -> the step errors
 	//   3. ErrorStrategyStop saves a CHECKPOINT, which persists
 	//      TriggerContext.Event -- the attacker's payload

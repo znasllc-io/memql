@@ -32,7 +32,7 @@ export function bridgePathFor(baseUrl: string): string {
   return mount + "_memql/ws";
 }
 
-export const osBridgePath = bridgePathFor(import.meta.env.BASE_URL);
+export const osBridgePath = bridgePathFor(import.meta.env.VITE_OS_API_BASE || import.meta.env.BASE_URL);
 
 interface OsConnectionValue {
   connection: Connection | null;

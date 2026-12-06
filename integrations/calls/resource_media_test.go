@@ -65,10 +65,12 @@ func TestResourceIngressNeverAcceptsPullOrCredentialURLs(t *testing.T) {
 	}
 }
 func TestResourceProjectionDoesNotDisclosePublisherCredential(t *testing.T) {
-	d := &resourceRow{State: resourceState{Sources: []callrules.ResourceInfo{{ID: "source", ResourceSpec: resourceTestSpec(), Revision: 1}}, Leases: []resourceLease{{ID: "lease", ResourceID: "source", Status: "publishing", IngressID: "private-ingress"}}}}
+	d := &resourceRow{State: resourceState{Sources: []callrules.ResourceInfo{{ID: "source", ResourceSpec: resourceTestSpec(), Revision: 1}}, Leases: []resourceLease{{ID: "lease", ResourceID: "source", Status: "publishing", IngressID: "private-ingress", Identity: "media-source"}}}}
 	out := resourceAnswer(d)
 	require.Nil(t, out.Publication)
 	require.Equal(t, "publishing", out.Resources[0].Status)
+	require.Equal(t, "media-source", out.Resources[0].Identity)
+	require.NotEqual(t, "private-ingress", out.Resources[0].Identity)
 }
 
 func TestResourceHumanHoldCannotBeClearedByAgent(t *testing.T) {

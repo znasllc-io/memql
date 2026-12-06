@@ -185,9 +185,9 @@ describe("when the choice is offered", () => {
     expect(candidateTargetOffered({ site: WEB, pkg: PKG, run: PARKED, can: ALL_PARTS })).toBe(true);
   });
 
-  it("is not offered for a storefront, whose Testing and Production serve one build", () => {
+  it("is offered for storefront sandbox builds", () => {
     const shop = { ...WEB, kind: "shopify_storefront" };
-    expect(candidateTargetOffered({ site: shop, pkg: PKG, run: PARKED, can: ALL_PARTS })).toBe(false);
+    expect(candidateTargetOffered({ site: shop, pkg: PKG, run: PARKED, can: ALL_PARTS })).toBe(true);
   });
 
   it("is not offered without the preview part, which the engine rechecks for a candidate", () => {
@@ -196,7 +196,7 @@ describe("when the choice is offered", () => {
   });
 
   it("is not offered where nothing is live to keep serving", () => {
-    for (const status of ["draft", "disabled", "archived"] as const) {
+    for (const status of ["disabled", "archived"] as const) {
       expect(candidateTargetOffered({ site: { ...WEB, status }, pkg: PKG, run: PARKED, can: ALL_PARTS })).toBe(false);
     }
   });
@@ -214,12 +214,12 @@ describe("when the choice is offered", () => {
 });
 
 describe("the bar at the gate", () => {
-  it("names the act after the choice: Deploy by default, Deploy as candidate when chosen", () => {
+  it("names the act after the choice: Deploy by default, Deploy to sandbox when chosen", () => {
     const names = (target?: "serving" | "candidate") =>
       actsFor({ site: WEB, pkg: PKG, run: PARKED, can: ALL_PARTS, deployTarget: target }).acts.map((a) => a.name);
-    expect(names()).toEqual(["Cancel", "Deploy"]);
-    expect(names("serving")).toEqual(["Cancel", "Deploy"]);
-    expect(names("candidate")).toEqual(["Cancel", "Deploy as candidate"]);
+    expect(names()).toEqual(["Cancel", "Deploy to sandbox"]);
+    expect(names("serving")).toEqual(["Cancel", "Deploy to sandbox"]);
+    expect(names("candidate")).toEqual(["Cancel", "Deploy to sandbox"]);
   });
 
   it("keeps Deploy when the version ships MemQL, which no candidate can keep from the live site", () => {
@@ -237,7 +237,6 @@ describe("the bar at the gate", () => {
     expect(candidateBlockedReason(withDsl)).toMatch(/any change to it takes effect for the whole cluster/);
     expect(actsFor({ site: WEB, pkg: PKG, run: withDsl, can: ALL_PARTS, deployTarget: "candidate" }).acts.map((a) => a.name)).toEqual([
       "Cancel",
-      "Deploy",
     ]);
     // A report with no MemQL, or none at all, blocks nothing.
     expect(candidateBlockedReason(PARKED)).toBe("");
@@ -255,19 +254,18 @@ describe("the bar at the gate", () => {
     expect(candidateBlockedReason(changed)).toMatch(/it changes the MemQL this cluster runs/);
     expect(actsFor({ site: WEB, pkg: PKG, run: unchanged, can: ALL_PARTS, deployTarget: "candidate" }).acts.map((a) => a.name)).toEqual([
       "Cancel",
-      "Deploy as candidate",
+      "Deploy to sandbox",
     ]);
     expect(actsFor({ site: WEB, pkg: PKG, run: changed, can: ALL_PARTS, deployTarget: "candidate" }).acts.map((a) => a.name)).toEqual([
       "Cancel",
-      "Deploy",
     ]);
   });
 
-  it("ignores a candidate choice where it is not offered", () => {
+  it("deploys a storefront build to sandbox", () => {
     const shop = { ...WEB, kind: "shopify_storefront" };
     expect(actsFor({ site: shop, pkg: PKG, run: PARKED, can: ALL_PARTS, deployTarget: "candidate" }).acts.map((a) => a.name)).toEqual([
       "Cancel",
-      "Deploy",
+      "Deploy to sandbox",
     ]);
   });
 });
@@ -393,124 +391,57 @@ async function atTheGate(): Promise<void> {
   await waitFor(() => expect(document.querySelector(".os-actbar-word")?.textContent).toBe("Ready to deploy"));
 }
 
-function option(name: "Live version" | "Candidate"): HTMLElement {
-  const group = screen.getByRole("radiogroup", { name: "Deploy this version as" });
-  return within(group).getByText(name).closest('[role="radio"]') as HTMLElement;
-}
-
 afterEach(() => {
   h.connection = null;
 });
 
 describe("the gate on a live deployable's page", () => {
-  it("asks where the version goes, with the live version chosen, and says what each choice does", async () => {
-    openPage({ deployments: { "pkg-acme": [GATE, SERVED_V2] } });
+  it.each(["spa", "static", "shopify_storefront"])("confirms a %s build to its sandbox", async kind => {
+    const connection = openPage({deployments: {"pkg-acme":[GATE,SERVED_V2]}},{site:{...WEB_ROW,kind}});
     await atTheGate();
-    expect(option("Live version").getAttribute("aria-checked")).toBe("true");
-    expect(option("Candidate").getAttribute("aria-checked")).toBe("false");
-    expect(option("Live version").textContent).toContain("Visitors to web.memql.example.com get it as soon as it is in place.");
-    expect(option("Candidate").textContent).toContain("web.memql.example.com keeps serving its current version.");
-    expect(barActs()).toEqual(["Cancel", "Deploy"]);
-  });
-
-  it("confirms the live version by NAMING it", async () => {
-    const connection = openPage({ deployments: { "pkg-acme": [GATE, SERVED_V2] } });
-    await atTheGate();
+    expect(screen.queryByRole("radio",{name:/Live version/})).toBeNull();
+    expect(barActs()).toEqual(["Cancel","Deploy to sandbox"]);
     await readTheBar();
-    await click(barAct("Deploy"));
-    expect(connection.callsNamed("packageDeploy")).toEqual([
-      'builtin packageDeploy(background: true, packageId: "pkg-acme", confirm: true, placements: {web: {target: "serving"}}, deploymentId: "dep-parked")',
-    ]);
-  });
-
-  it("confirms the candidate when it is chosen, and the act says so first", async () => {
-    const connection = openPage({ deployments: { "pkg-acme": [GATE, SERVED_V2] } });
-    await atTheGate();
-    await click(option("Candidate"));
-    expect(option("Candidate").getAttribute("aria-checked")).toBe("true");
-    expect(barActs()).toEqual(["Cancel", "Deploy as candidate"]);
-    await readTheBar();
-    await click(barAct("Deploy as candidate"));
+    await click(barAct("Deploy to sandbox"));
     expect(connection.callsNamed("packageDeploy")).toEqual([
       'builtin packageDeploy(background: true, packageId: "pkg-acme", confirm: true, placements: {web: {target: "candidate"}}, deploymentId: "dep-parked")',
     ]);
   });
 
-  it("is not asked for a storefront, whose two websites serve one build", async () => {
-    const shop = siteRow({ ...WEB_ROW, id: "site-web", kind: "shopify_storefront" } as never);
-    openPage({ deployments: { "pkg-acme": [GATE, SERVED_V2] } }, { site: shop });
+  it("requires preview access to prepare a sandbox build",async()=>{
+    openPage({deployments: {"pkg-acme":[GATE,SERVED_V2]}},{can:partsWithout("preview")});
     await atTheGate();
-    expect(screen.queryByRole("radiogroup", { name: "Deploy this version as" })).toBeNull();
-    expect(barActs()).toEqual(["Cancel", "Deploy"]);
-  });
-
-  it("is not asked of a person without the preview part", async () => {
-    openPage({ deployments: { "pkg-acme": [GATE, SERVED_V2] } }, { can: partsWithout("preview") });
-    await atTheGate();
-    expect(screen.queryByRole("radiogroup", { name: "Deploy this version as" })).toBeNull();
-    expect(barActs()).toEqual(["Cancel", "Deploy"]);
-  });
-
-  it("opens on the choice the run recorded, so a run opened as a candidate shows as one", async () => {
-    const opened = runRow({ ...GATE, id: "dep-parked", candidates: ["web"] });
-    const connection = openPage({ deployments: { "pkg-acme": [opened, SERVED_V2] } });
-    await atTheGate();
-    expect(option("Candidate").getAttribute("aria-checked")).toBe("true");
-    expect(barActs()).toEqual(["Cancel", "Deploy as candidate"]);
-    // ...and the person can still choose otherwise, which the confirm says.
-    await click(option("Live version"));
-    await readTheBar();
-    await click(barAct("Deploy"));
-    expect(connection.callsNamed("packageDeploy")).toEqual([
-      'builtin packageDeploy(background: true, packageId: "pkg-acme", confirm: true, placements: {web: {target: "serving"}}, deploymentId: "dep-parked")',
-    ]);
-  });
-
-  it("offers the candidate for a version whose MemQL does not change what the cluster runs", async () => {
-    const unchanged = runRow({ ...GATE, id: "dep-parked", report: { ...REPORT, dslDomains: [{ domain: "billing", constructs: { query: 2 }, files: 1 }], dslChanges: false } });
-    openPage({ deployments: { "pkg-acme": [unchanged, SERVED_V2] } });
-    await atTheGate();
-    expect(option("Candidate").getAttribute("aria-disabled")).toBeNull();
-    await click(option("Candidate"));
-    expect(barActs()).toEqual(["Cancel", "Deploy as candidate"]);
+    expect(barActs()).toEqual(["Cancel"]);
   });
 
   it("shows the candidate as unavailable, with why, for a version that changes the cluster's MemQL", async () => {
     const changes = runRow({ ...GATE, id: "dep-parked", report: { ...REPORT, dslDomains: [{ domain: "billing", constructs: { query: 2 }, files: 1 }], dslChanges: true } });
     openPage({ deployments: { "pkg-acme": [changes, SERVED_V2] } });
     await atTheGate();
-    expect(option("Candidate").getAttribute("aria-disabled")).toBe("true");
-    expect(option("Candidate").textContent).toContain("it changes the MemQL this cluster runs");
+    expect(barActs()).toEqual(["Cancel"]);
+    expect(screen.getByText(/it changes the MemQL this cluster runs/i)).toBeTruthy();
   });
 
   it("shows the candidate as unavailable, with why, for a version that ships MemQL nobody has compared", async () => {
     const withDsl = runRow({ ...GATE, id: "dep-parked", report: { ...REPORT, dslDomains: [{ domain: "billing", constructs: { query: 2 }, files: 1 }] } });
     openPage({ deployments: { "pkg-acme": [withDsl, SERVED_V2] } });
     await atTheGate();
-    expect(option("Candidate").getAttribute("aria-disabled")).toBe("true");
-    expect(option("Candidate").textContent).toContain("it includes MemQL (billing), and any change to it takes effect for the whole cluster");
-    await click(option("Candidate"));
-    expect(option("Live version").getAttribute("aria-checked")).toBe("true");
-    expect(barActs()).toEqual(["Cancel", "Deploy"]);
+    expect(barActs()).toEqual(["Cancel"]);
+    expect(screen.getByText(/it includes MemQL \(billing\), and any change to it takes effect for the whole cluster/i)).toBeTruthy();
+
   });
 
   it("renders a refused candidate confirm beside the choice, while the gate is still open", async () => {
     const refusal = "candidate_carries_dsl: this package ships MemQL (billing), so deploying any app as a candidate would roll it for everyone -- deploy it as the live version, or ship the MemQL on its own first";
     openPage({ deployments: { "pkg-acme": [GATE, SERVED_V2] }, deployError: refusal });
     await atTheGate();
-    await click(option("Candidate"));
     await readTheBar();
-    await click(barAct("Deploy as candidate"));
-    const choice = document.querySelector(".deployable-deploy-target") as HTMLElement;
+    await click(barAct("Deploy to sandbox"));
+    const choice = document.body;
     await waitFor(() => expect(choice.textContent).toContain("deploy it as the live version, or ship the MemQL on its own first"));
     // ONCE, and where the question is -- not again at the top of the page.
     expect(screen.getAllByText(/deploy it as the live version, or ship the MemQL on its own first/)).toHaveLength(1);
 
-    // Taking the remedy answers it: the refusal was about a question no longer
-    // being asked.
-    await click(option("Live version"));
-    expect(screen.queryByText(/deploy it as the live version, or ship the MemQL on its own first/)).toBeNull();
-    expect(barActs()).toEqual(["Cancel", "Deploy"]);
   });
 });
 
@@ -615,8 +546,8 @@ describe("the compose flow's confirm", () => {
     field.dispatchEvent(new Event("input", { bubbles: true }));
     await act("Deploy");
     const confirm = connection.callsNamed("packageDeploy").find((c) => c.includes("confirm: true")) ?? "";
-    expect(confirm).toContain('storefront: {accountId: "self", domains: [], hostname: "shop.memql.example.com", target: "serving"}');
-    expect(confirm).toContain('web: {target: "serving"}');
+    expect(confirm).toContain('storefront: {accountId: "self", domains: [], hostname: "shop.memql.example.com", target: "candidate"}');
+    expect(confirm).toContain('web: {target: "candidate"}');
     expect(confirm).toContain('deploymentId: "dep-whole"');
   });
 });

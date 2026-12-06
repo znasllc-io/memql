@@ -25,7 +25,7 @@ import (
 // successful fs_write into the run owner's Library; a shadow's writes go
 // through exec instead (procedureSandboxWriteCommand), which lands the same
 // bytes and writes no row. A canary's or trusted replay's write DOES go
-// through fs_write, and is reported Delivered for exactly that reason. A shadow's MCP call may only read. Its commands
+// through fs_write, and is reported Delivered for exactly that reason. A shadow's UTCP call may only read. Its commands
 // still run -- the directory is the isolation, and a command that reaches the
 // network reaches it from the workbench, never from the person's machine.
 //

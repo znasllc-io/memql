@@ -104,11 +104,12 @@ func (k LookupKey) partialJSON() string {
 	return string(b)
 }
 
-// LookupKeys is every key the lookup table holds, exactly the rows migration
-// 20261129040000_memory_lookup_table inserts into memory_lookup_keys
-// (TestLookupKeysAreTheMigratedKeys holds the two equal). Each replaces one
-// concept's half of a lookup index of component/memql's payloadLookups; the
-// numbers are stable and never reused.
+// LookupKeys is every key the lookup table holds. Keys 1-32 come from
+// 20261129040000_memory_lookup_table and key 33 from
+// 20261202000000_calls_private_room_code_lookup; TestLookupKeysAreTheMigratedKeys
+// holds the migrated rows equal to this list. Each of the original keys replaces
+// one concept's half of a lookup index of component/memql's payloadLookups; later
+// keys use the same table without adding an index. Numbers are stable and never reused.
 //
 // A NEW LOOKUP IS A NEW KEY, NEVER A NEW INDEX ON "MemoryNodes"
 // (TestMemoryNodesCarriesOnlyTheReviewedIndexes fails the build on one). Add it
@@ -150,6 +151,7 @@ var LookupKeys = []LookupKey{
 	{Key: 30, Name: "calls.room.mediaServerId.open", Concept: "v1:calls:room", Field: "mediaServerId", Partial: []LookupEquality{{"status", "open"}}},
 	{Key: 31, Name: "calls.room.mediaServerId", Concept: "v1:calls:room", Field: "mediaServerId"},
 	{Key: 32, Name: "platform.inboundRequest.status.failed", Concept: "v1:platform:inboundRequest", Field: "status", Partial: []LookupEquality{{"status", "failed"}}},
+	{Key: 33, Name: "calls.privateRoom.codeDigest", Concept: "v1:calls:privateRoom", Field: "codeDigest"},
 }
 
 // LookupKeyFor returns the key that holds field of concept under exactly the

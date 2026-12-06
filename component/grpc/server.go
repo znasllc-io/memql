@@ -912,7 +912,7 @@ func (s *service) executeQuery(ctx context.Context, query string, clientId strin
 // THE STREAM COULD NOT RESOLVE EITHER OF THEM BEFORE THIS. AuthoringSessionDefine
 // wrote into a per-stream registry (memql#2128 / C1) that nothing on the execute
 // path ever read, so the only caller of ExecuteAuthored in the whole engine was
-// the MCP head -- and a construct defined over gRPC was, in practice, defined
+// the UTCP head -- and a construct defined over gRPC was, in practice, defined
 // into a registry that could not be called from the connection that defined it.
 // The staged tier inherits that path, so without this a staged construct would
 // persist, re-hydrate at every boot, appear in its author's catalog, and be
@@ -2605,7 +2605,7 @@ func (s *streamSession) handleUnsubscribe(envelope *memqlv1.MemqlClientMessage, 
 	})
 }
 
-// handleListTools returns the list of available MCP tools.
+// handleListTools returns the list of available UTCP tools.
 func (s *streamSession) handleListTools(envelope *memqlv1.MemqlClientMessage, msg *memqlv1.ListToolsMsg) error {
 	if msg == nil {
 		return s.sendToolError(envelope.GetMessageId(), "", "list_tools request missing")
@@ -2658,7 +2658,7 @@ func (s *streamSession) handleListTools(envelope *memqlv1.MemqlClientMessage, ms
 	})
 }
 
-// handleCallTool executes an MCP tool and returns the result.
+// handleCallTool executes an UTCP tool and returns the result.
 func (s *streamSession) handleCallTool(envelope *memqlv1.MemqlClientMessage, msg *memqlv1.CallToolMsg) error {
 	if msg == nil {
 		return s.sendToolError(envelope.GetMessageId(), "", "call_tool request missing")

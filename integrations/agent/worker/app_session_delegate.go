@@ -365,7 +365,7 @@ func (d *AppSessionDelegate) watchRunCancel(ctx context.Context, h memqlengine.A
 // because nobody could tell the next app what already happened.
 //
 // THE JOURNAL IS READ FROM THE ROWS, on whichever replica holds this session, because
-// the MCP node writes its half of the record from somewhere else.
+// the UTCP node writes its half of the record from somewhere else.
 func (d *AppSessionDelegate) completeStop(ctx context.Context, owner, childRunId string, runErr error) error {
 	var stop *memqlengine.AppStoppedMidWork
 	if !errors.As(runErr, &stop) {

@@ -38,15 +38,14 @@ import (
 // and the check together and assert nothing, which is the mistake this test
 // exists because of.
 
-// Engine node images. Each takes the ENGINE release tag, because each is built
-// by the native release pipeline from this repo's Dockerfile at that version.
-var engineNodeImages = map[string]bool{
+// Images built by the engine release pipeline at the same release version.
+var engineReleaseImages = map[string]bool{
 	"memql-bff":       true,
 	"memql-identity":  true,
 	"memql-agent":     true,
 	"memql-planner":   true,
 	"memql-workbench": true,
-	"memql-mcp":       true,
+	"memql-utcp":      true,
 	"memql-edge":      true,
 }
 
@@ -86,17 +85,17 @@ func overlayImageNames(t *testing.T) []string {
 
 func TestEveryOverlayImageIsClassifiedAsEngineOrNot(t *testing.T) {
 	for _, name := range overlayImageNames(t) {
-		_, isNode := engineNodeImages[name]
+		_, isRelease := engineReleaseImages[name]
 		_, isOther := nonEngineImages[name]
 		switch {
-		case isNode && isOther:
+		case isRelease && isOther:
 			t.Errorf("%q is classified BOTH as an engine node and as a non-engine image", name)
-		case !isNode && !isOther:
+		case !isRelease && !isOther:
 			t.Errorf("the local overlay declares the image %q and this test classifies it as neither "+
 				"an engine node nor a non-engine image.\n"+
 				"Decide which it is:\n"+
-				"  - an engine node built by the native release pipeline at the release version "+
-				"-> add it to engineNodeImages;\n"+
+				"  - an engine release image built by the native release pipeline at the release version "+
+				"-> add it to engineReleaseImages;\n"+
 				"  - anything else (an operand, a sidecar, a third-party image) -> add it to "+
 				"nonEngineImages WITH the reason, and make sure kustomize_image_overrides gives "+
 				"it a tag that is correct for whatever consumes it.\n"+
@@ -135,7 +134,7 @@ func TestNonEngineImagesDoNotReceiveTheEngineTag(t *testing.T) {
 
 // ...and the converse, so narrowing the operand out never quietly narrows a
 // node out with it.
-func TestEveryEngineNodeImageReceivesTheEngineTag(t *testing.T) {
+func TestEveryEngineReleaseImageReceivesTheEngineTag(t *testing.T) {
 	const engineTag = "9.9.9-engine-under-test"
 	block := upEmit(t, "memql.localhost", "ghcr.io/example", engineTag, "kustomize_image_overrides")
 
@@ -143,7 +142,7 @@ func TestEveryEngineNodeImageReceivesTheEngineTag(t *testing.T) {
 	for _, n := range overlayImageNames(t) {
 		declared[n] = true
 	}
-	for name := range engineNodeImages {
+	for name := range engineReleaseImages {
 		if !declared[name] {
 			// The overlay does not name it, so the installer cannot override it
 			// and this assertion has nothing to say. TestEveryOverlayImageIs...

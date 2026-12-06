@@ -804,7 +804,7 @@ query observation workSourceCheckpointsForOwnerRun {
  shape workObservationFull
 }
 
-/// Executed app/MCP receipts are source evidence, never resumable agent state.
+/// Executed app/UTCP receipts are source evidence, never resumable agent state.
 @actor
 query observation workDelegatedSourcesForOwnerRun {
  args { runId string! }

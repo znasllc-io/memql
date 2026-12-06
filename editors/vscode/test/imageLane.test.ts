@@ -66,6 +66,6 @@ test("a fact the envelope did not carry is left out, never invented", () => {
 
 test("a partial rebuild names the services it built; a full one names none", () => {
   assert.equal(rebuiltNodes("bff, agent", { nodes: "bff agent" }), "bff, agent");
-  assert.equal(rebuiltNodes("", { nodes: "bff agent cognition planner voice workbench mcp identity edge" }), "");
+  assert.equal(rebuiltNodes("", { nodes: "bff agent cognition planner voice workbench utcp identity edge" }), "");
   assert.equal(rebuiltNodes("bff", undefined), "");
 });

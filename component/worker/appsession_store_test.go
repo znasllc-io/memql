@@ -110,7 +110,7 @@ func TestAppSessionWritesBorrowTheOwnersActor(t *testing.T) {
 // session, so there is no owner to borrow -- but it is @serverOnly all the
 // same, and forgetting the stamp on this one path would silently lose every
 // recording counter while sessions themselves kept working. Losing the
-// counter also loses the seq the MCP node allocates from, so every mcp step
+// counter also loses the seq the UTCP node allocates from, so every utcp step
 // would land at the seq of the session's first action.
 func TestProgressWriteStillStampsOrigin(t *testing.T) {
 	ctx := appSessionWriteContext(context.Background(), "")

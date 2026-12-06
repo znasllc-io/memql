@@ -98,14 +98,14 @@ func TestUnstampedExecutorContextIsStillClient(t *testing.T) {
 // "executeStep is reachable only from automation execution and resume". That
 // is true and is not a security argument, because AUTOMATION EXECUTION
 // INCLUDES AUTOMATIONS WHOSE BODY THE CALLER SUPPLIED: RunBundleDryRun
-// compiles submitted source and drives this very Executor. So MCP
+// compiles submitted source and drives this very Executor. So UTCP
 // run_inline_automation and the planner's LLM-emitted bundle could each wrap a
 // @serverOnly read in a step and have it execute with internal origin --
 // laundering client origin into trusted, and handing a caller the full user
 // row that userById's admin gate denies them.
 //
 // It also falsified the headline claim that "a cluster owner over the wire is
-// still refused", since the MCP path is reachable by an owner.
+// still refused", since the UTCP path is reachable by an owner.
 //
 // Trust now rides on the automation's SOURCE (Automation.Trusted, granted only
 // by the unified tree loader) rather than on which function does the
@@ -376,14 +376,14 @@ automation zzAttackerSubmitted {
 }
 
 // TestExecuteWithClientEventDoesNotGrantInternalOrigin is the memql#2888 rule,
-// pinned at the executor rather than at the MCP runner.
+// pinned at the executor rather than at the UTCP runner.
 //
 // THAT PLACEMENT IS THE POINT. The seam the bug lives on is
-// app/mcp_automation_runner.go, behind `//go:build mcp`.
+// app/utcp_automation_runner.go, behind `//go:build utcp`.
 //
 // When this was written CI did not EXECUTE that file -- it was compiled and
-// type-check-gated (build-node-tags runs `go vet -tags mcp ./...`, which
-// type-checks test files) but no `go test -tags mcp` ever ran. memql#2903 has
+// type-check-gated (build-node-tags runs `go vet -tags utcp ./...`, which
+// type-checks test files) but no `go test -tags utcp` ever ran. memql#2903 has
 // since added that lane, and a gate (scripts/citags) that fails the build if a
 // tagged suite ever loses its lane again.
 //
@@ -399,18 +399,18 @@ func TestExecuteWithClientEventDoesNotGrantInternalOrigin(t *testing.T) {
 	})
 
 	// Trusted: loaded from the registered DSL tree, exactly as LoadByName
-	// returns it on the MCP run_automation path.
+	// returns it on the UTCP run_automation path.
 	auto := &Automation{
 		Name:    "zzTreeLoadedAutomation",
 		Trusted: true,
 		Steps:   []*Step{{ID: "s1", Name: "decide", Type: StepTypeFunction}},
 	}
 	// The half the caller controls.
-	ev := &events.Event{Topic: "mcp.run.zzTreeLoadedAutomation", Payload: map[string]any{
+	ev := &events.Event{Topic: "utcp.run.zzTreeLoadedAutomation", Payload: map[string]any{
 		"node": map[string]any{"id": "v1:identity:user:victim"},
 	}}
 
-	if _, err := e.ExecuteWithClientEvent(context.Background(), auto, "mcp", ev); err != nil {
+	if _, err := e.ExecuteWithClientEvent(context.Background(), auto, "utcp", ev); err != nil {
 		t.Fatalf("ExecuteWithClientEvent: %v", err)
 	}
 	if !reg.called {
@@ -476,7 +476,7 @@ func TestExecuteWithClientEventOnUntrustedSourceIsStillClient(t *testing.T) {
 		Name:  "zzCallerSubmitted",
 		Steps: []*Step{{ID: "s1", Name: "steal", Type: StepTypeFunction}},
 	}
-	if _, err := e.ExecuteWithClientEvent(context.Background(), auto, "mcp", &events.Event{Topic: "t"}); err != nil {
+	if _, err := e.ExecuteWithClientEvent(context.Background(), auto, "utcp", &events.Event{Topic: "t"}); err != nil {
 		t.Fatalf("ExecuteWithClientEvent: %v", err)
 	}
 	if !reg.called {
@@ -492,7 +492,7 @@ func TestExecuteWithClientEventOnUntrustedSourceIsStillClient(t *testing.T) {
 // #2902 review found, which is sharper than the original bug because the fix
 // itself handed the attacker the token.
 //
-//  1. MCP run_automation with a chosen payload -> client origin. Correct.
+//  1. UTCP run_automation with a chosen payload -> client origin. Correct.
 //  2. The body reaches a @serverOnly construct -> refused -> the step errors.
 //  3. ErrorStrategyStop closes the RUN ROW at failed, and that row persists
 //     TriggerContext.Event -- the attacker's payload.
@@ -525,7 +525,7 @@ func TestResumeDoesNotLaunderClientOriginBackToInternal(t *testing.T) {
 		FailedStep:            "s1",
 		Steps:                 map[string]*MinimalStepResult{},
 		TriggerEvent: map[string]any{
-			"topic":   "mcp.run.zzTreeLoadedAutomation",
+			"topic":   "utcp.run.zzTreeLoadedAutomation",
 			"payload": map[string]any{"node": map[string]any{"id": "v1:identity:user:victim"}},
 		},
 	}
@@ -600,7 +600,7 @@ func TestResumeStillGrantsInternalOriginToAServerOriginatedRun(t *testing.T) {
 func TestRunRowCarriesTheCallerSuppliedFlag(t *testing.T) {
 	auto := &Automation{Name: "zzAuto", Trusted: true,
 		Steps: []*Step{{ID: "s1", Name: "decide", Type: StepTypeFunction}}}
-	ev := &events.Event{Topic: "mcp.run.zzAuto", Payload: map[string]any{"node": "victim"}}
+	ev := &events.Event{Topic: "utcp.run.zzAuto", Payload: map[string]any{"node": "victim"}}
 
 	for _, tc := range []struct {
 		name          string
@@ -610,7 +610,7 @@ func TestRunRowCarriesTheCallerSuppliedFlag(t *testing.T) {
 		{"server-originated", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exec := NewExecution(auto.Name, "mcp")
+			exec := NewExecution(auto.Name, "utcp")
 			exec.CallerSuppliedPayload = tc.callerPayload
 
 			rec := &recordingJournalExecutor{}
@@ -720,9 +720,9 @@ func TestExecutionRecordsTheCallerSuppliedFlag(t *testing.T) {
 	})
 	auto := &Automation{Name: "zzAuto", Trusted: true,
 		Steps: []*Step{{ID: "s1", Name: "decide", Type: StepTypeFunction}}}
-	ev := &events.Event{Topic: "mcp.run.zzAuto"}
+	ev := &events.Event{Topic: "utcp.run.zzAuto"}
 
-	client, err := e.ExecuteWithClientEvent(context.Background(), auto, "mcp", ev)
+	client, err := e.ExecuteWithClientEvent(context.Background(), auto, "utcp", ev)
 	if err != nil {
 		t.Fatalf("ExecuteWithClientEvent: %v", err)
 	}

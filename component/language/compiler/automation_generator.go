@@ -164,7 +164,7 @@ func isRuntimeReference(s string) bool {
 
 // compileAutomation converts an automation FunctionDef to JSON output.
 // attributeFlagPresent reports whether a flag-style `@name` attribute is present
-// in the slice (used for @mcp promotion, Phase 4 #1534).
+// in the slice (used for @utcp promotion, Phase 4 #1534).
 func attributeFlagPresent(attrs []*parser.Attribute, name string) bool {
 	for _, a := range attrs {
 		if a != nil && a.Name == name {
@@ -307,10 +307,10 @@ func (c *Compiler) compileAutomation(def *parser.FunctionDef) (*AutomationOutput
 	// Enabled state
 	output["enabled"] = automation.Enabled
 
-	// @mcp promotion (epic memql#1529 Phase 4 #1534): a flag attribute that
-	// promotes the automation into its own first-class MCP tool. It may sit on
+	// @utcp promotion (epic memql#1529 Phase 4 #1534): a flag attribute that
+	// promotes the automation into its own first-class UTCP tool. It may sit on
 	// either the FunctionDef wrapper or the AutomationDef body, so check both.
-	output["mcpPromoted"] = attributeFlagPresent(def.Attributes, "mcp") || attributeFlagPresent(automation.Attributes, "mcp")
+	output["utcpPromoted"] = attributeFlagPresent(def.Attributes, "utcp") || attributeFlagPresent(automation.Attributes, "utcp")
 	// @template (memql#5048): this automation is INVOKED BY A RUN that named
 	// it, never fired by the graph. It is the third way an automation can be
 	// reachable, alongside an event trigger and a schedule, and it exists

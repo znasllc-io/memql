@@ -20,7 +20,7 @@ func providerRefPath(dir, ref string) string {
 	return filepath.Join(dir, "codex-refs", fmt.Sprintf("%x", sha256.Sum256([]byte(ref))))
 }
 
-func (m *mcpConfig) codexHome(dir string) (string, error) {
+func (m *providerConfig) codexHome(dir string) (string, error) {
 	var home string
 	ref := strings.TrimSpace(m.settings.ResumeRef)
 	if ref == "" {
@@ -61,7 +61,7 @@ func (m *mcpConfig) codexHome(dir string) (string, error) {
 	return home, nil
 }
 
-func (m *mcpConfig) rememberProviderRef(ref string) error {
+func (m *providerConfig) rememberProviderRef(ref string) error {
 	if m == nil || m.app != apps.IDCodex || strings.TrimSpace(ref) == "" {
 		return nil
 	}

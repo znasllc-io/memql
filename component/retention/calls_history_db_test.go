@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
+	callrules "github.com/znasllc-io/memql/component/calls"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
 )
@@ -76,6 +77,39 @@ func TestCallHistoryPurgeDeletesEveryVersionOnlyAfterConfirmedDeadline(t *testin
 	require.NoError(t, err)
 	require.Equal(t, 2, report.Deleted)
 	require.Zero(t, count(callsHistoryConcept, "future"))
+}
+
+func TestCallHistoryPurgeAlsoDeletesTheViewingAndItsClock(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	history := &memorynodes.Concept{Name: callsHistoryConcept}
+	receipt := &memorynodes.Concept{Name: callsHistoryReceiptConcept}
+	f.sweep.Concepts = memorynodes.NewRegistry(map[string]*memorynodes.Concept{history.Name: history, receipt.Name: receipt})
+	f.sweep.GateDB = func() *sql.DB { return f.db.DB }
+	deadline := f.now.Format(time.RFC3339Nano)
+	f.concept = history
+	payload, err := json.Marshal(map[string]any{"siteId": "site", "ownerUserId": "owner", "sourceKind": "room", "sourceId": "room-watch", "archivedAt": f.now.Add(-time.Hour).Format(time.RFC3339Nano), "purgeAt": deadline})
+	require.NoError(t, err)
+	f.insert(t, "MemoryNodes", callsHistoryConcept+":watch", time.Hour, string(payload))
+	f.concept = receipt
+	proof, err := json.Marshal(map[string]any{"siteId": "site", "ownerUserId": "owner", "purgeAt": deadline})
+	require.NoError(t, err)
+	f.insert(t, "MemoryNodes", callsHistoryReceiptConcept+":watch", time.Hour, string(proof))
+	viewingID := callrules.HistoryDigest(nil, "camera-viewing", "site", "room-watch")[:32]
+	f.concept = &memorynodes.Concept{Name: "v1:calls:cameraViewing"}
+	f.insert(t, "MemoryNodes", "v1:calls:cameraViewing:"+viewingID, time.Hour, `{"stateData":"{}"}`)
+	_, err = f.db.ExecContext(ctx, `CREATE TABLE calls_camera_viewing_clock (viewing_id text PRIMARY KEY, next_turn_at timestamptz NOT NULL, last_served_at timestamptz, served_count bigint NOT NULL)`)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(ctx, `INSERT INTO calls_camera_viewing_clock (viewing_id, next_turn_at, served_count) VALUES (?, ?, 3)`, viewingID, f.now)
+	require.NoError(t, err)
+	report, err := f.sweep.Run(ctx, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Deleted)
+	var views, clocks int
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM "MemoryNodes" WHERE concept=?`, "v1:calls:cameraViewing").Scan(&views))
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT count(*) FROM calls_camera_viewing_clock WHERE viewing_id=?`, viewingID).Scan(&clocks))
+	require.Zero(t, views)
+	require.Zero(t, clocks)
 }
 
 func TestCallHistoryPurgeRefusesARecordOutsideAdmission(t *testing.T) {

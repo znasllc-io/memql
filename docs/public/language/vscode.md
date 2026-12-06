@@ -329,7 +329,7 @@ CI lane runs every drift guard under `cmd/memql-lsp` -- the grammar against
 `dslspec`, `language-configuration.json`, and `package.json`'s `engines.vscode`
 / `engines.node` floors -- then runs this packaging flow. It gates on the
 `vscode` bucket, and because `go-checks` gates on the `go` bucket instead, an
-`editors/vscode`-only change (the shape every dependabot bump to the extension
+`editors/vscode`-only change (the shape every dependency bump to the extension
 takes) skips `go-checks` entirely and this lane is the only place those guards
 fire (memql#2792). Release targets the VS Code Marketplace and OpenVSX. The
 extension's version tracks the GRAMMAR, not the engine release: a grammar

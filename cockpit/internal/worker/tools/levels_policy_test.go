@@ -161,7 +161,7 @@ func TestAppLevels_UnknownAppsAndLevelsAreProblemsNotRefusals(t *testing.T) {
 	problems := p.AppLevelProblems()
 	joined := strings.Join(problems, "\n")
 	for _, want := range []string{
-		`apps.levels.gemini-cli: this cockpit drives no app called "gemini-cli" (it drives claude-code, codex)`,
+		`apps.levels.gemini-cli: this cockpit drives no app called "gemini-cli" (it drives claude-code, codex, kimi-code)`,
 		`apps.levels.codex.fastt: unknown level "fastt"`,
 		`apps.levels.codex.embeddings: level "embeddings" never runs through an app`,
 		"so the entry is ignored",

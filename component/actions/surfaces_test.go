@@ -59,8 +59,8 @@ func TestBuiltinSurfaces_CockpitRunnerServesDeployCapabilities(t *testing.T) {
 // a capability outside the declared namespaces is NOT served by cockpit/runner.
 func TestBuiltinSurfaces_DoesNotServeUnlistedNamespace(t *testing.T) {
 	surfaces := BuiltinSurfaces()
-	if _, err := surfaceresolver.Resolve("mcp.invoke", "", "", surfaces); err == nil {
-		t.Fatalf("cockpit/runner must NOT serve mcp.* (carrier surface territory)")
+	if _, err := surfaceresolver.Resolve("utcp.invoke", "", "", surfaces); err == nil {
+		t.Fatalf("cockpit/runner must NOT serve utcp.* (carrier surface territory)")
 	}
 }
 

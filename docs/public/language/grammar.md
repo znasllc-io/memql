@@ -129,8 +129,8 @@ Edition `2026`, grammar version `2026.11-case-insensitive-substring-bceec6b9`.
    form each takes there is the attribute matrix, not a syntax rule. *)
 <action-annotation>   ::= ( "@description" | "@disabled" ) [ <annotation-args> ]
 <automation-annotation> ::= ( "@actor" | "@description" | "@disabled" | "@filter"
-                        | "@journalOnWrite" | "@journalRequired" | "@loop" | "@mcp"
-                        | "@mode" | "@template" | "@trigger" | "@usesDeployerFleet" ) [ <annotation-args> ]
+                        | "@journalOnWrite" | "@journalRequired" | "@loop" | "@mode"
+                        | "@template" | "@trigger" | "@usesDeployerFleet" | "@utcp" ) [ <annotation-args> ]
 <builtin-annotation>  ::= ( "@alias" | "@args" | "@description" | "@disabled"
                         | "@executor" | "@requiresCapability" | "@sdk" ) [ <annotation-args> ]
 <capability-annotation> ::= ( "@description" | "@disabled" | "@sideEffect" ) [ <annotation-args> ]
@@ -140,18 +140,18 @@ Edition `2026`, grammar version `2026.11-case-insensitive-substring-bceec6b9`.
 <logic-annotation>    ::= ( "@actor" | "@description" | "@disabled" | "@eventField"
                         | "@requiresCapability" | "@requiresRank" ) [ <annotation-args> ]
 <mutation-annotation> ::= ( "@accessGate" | "@actor" | "@addToSet" | "@appendFields"
-                        | "@createOnly" | "@description" | "@disabled" | "@mcp"
+                        | "@createOnly" | "@description" | "@disabled"
                         | "@mergeFields" | "@noUnset" | "@public" | "@removeFromSet"
                         | "@requiresCapability" | "@requiresRank" | "@scrubPii"
-                        | "@serverOnly" | "@shopperFormExtension" ) [ <annotation-args> ]
+                        | "@serverOnly" | "@shopperFormExtension" | "@utcp" ) [ <annotation-args> ]
 <policy-annotation>   ::= ( "@description" | "@fallback" | "@primary" ) [ <annotation-args> ]
 <prompt-annotation>   ::= ( "@defaultProvider" | "@description" | "@disabled" | "@level"
                         | "@templateFile" ) [ <annotation-args> ]
 <provider-annotation> ::= ( "@base" | "@default" | "@description" | "@disabled"
                         | "@extends" | "@modality" | "@model" | "@vendor" ) [ <annotation-args> ]
 <query-annotation>    ::= ( "@accessGate" | "@actor" | "@cache" | "@description"
-                        | "@disabled" | "@mcp" | "@public" | "@requiresCapability"
-                        | "@requiresRank" | "@serverOnly" | "@unbounded" ) [ <annotation-args> ]
+                        | "@disabled" | "@public" | "@requiresCapability"
+                        | "@requiresRank" | "@serverOnly" | "@unbounded" | "@utcp" ) [ <annotation-args> ]
 <rule-annotation>     ::= ( "@description" | "@disabled" | "@exclude" | "@level"
                         | "@locked" | "@onUnavailable" | "@policy" | "@precedence"
                         | "@when" ) [ <annotation-args> ]
@@ -160,9 +160,9 @@ Edition `2026`, grammar version `2026.11-case-insensitive-substring-bceec6b9`.
 <shape-annotation>    ::= ( "@actor" | "@description" | "@row" ) [ <annotation-args> ]
 <spec-annotation>     ::= ( "@description" | "@disabled" ) [ <annotation-args> ]
 <tool-annotation>     ::= ( "@allowedRoles" | "@description" | "@destructive"
-                        | "@disabled" | "@executionTime" | "@handler" | "@mcp"
+                        | "@disabled" | "@executionTime" | "@handler"
                         | "@requiresAgentRole" | "@requiresConfirmation"
-                        | "@requiresRank" ) [ <annotation-args> ]
+                        | "@requiresRank" | "@utcp" ) [ <annotation-args> ]
 <trait-annotation>    ::= ( "@description" | "@disabled" ) [ <annotation-args> ]
 <concept-body-annotation> ::= ( "@relationship" ) [ <annotation-args> ]
 <declaration-annotation> ::= <action-annotation> | <automation-annotation>

@@ -157,7 +157,7 @@ func rearmActiveBundlesWithStore(ctx context.Context, store rearmStore, deps Aut
 // registrations.
 //
 // If the bundle has zero member constructs it is treated as inert and skipped
-// (returns nil). This handles the mcp-promote-* class of bundles that are
+// (returns nil). This handles the utcp-promote-* class of bundles that are
 // enumerated by the system-active query but handled by RehydratePromotedConstructs
 // on the separate rehydration path, as well as any bundle left partially created
 // by a failed write (bundle activated, construct write failed). Returning nil
@@ -170,7 +170,7 @@ func rearmOneBundle(ctx context.Context, store rearmStore, bundle AuthoringBundl
 	}
 	if len(constructs) == 0 {
 		// No member constructs: treat as inert. Two legitimate scenarios:
-		//   1. mcp-promote-* bundle -- plain-construct promotions handled by
+		//   1. utcp-promote-* bundle -- plain-construct promotions handled by
 		//      RehydratePromotedConstructs; the automation re-arm should skip them.
 		//      (The production store also filters these out by prefix, but this
 		//      guard makes fakeRearmStore-based tests and any future store
@@ -228,7 +228,7 @@ func activeBundleRows(res *ExecuteResult) ([]AuthoringBundleRow, error) {
 	for _, node := range res.Bundle.Nodes {
 		// Skip durable-promote bundles: they are NOT automation bundles and are
 		// rehydrated by RehydratePromotedConstructs on a separate boot path.
-		// Including them here would cause a spurious WARN for every mcp-promote-*
+		// Including them here would cause a spurious WARN for every utcp-promote-*
 		// bundle that exists (they have no automation constructs, so re-arm has
 		// nothing to do for them). Mirror the same prefix filter that
 		// enginePromoteRehydrateStore.LoadPromotedBundles applies in reverse.

@@ -74,6 +74,10 @@ func (g oneGrant) PreviewGrantByToken(_ context.Context, digest string) (*edge.P
 	return nil, nil
 }
 
+func (g oneGrant) SandboxSessionActive(_ context.Context, siteID, userID, sessionID string, epoch int64) bool {
+	return siteID == g.grant.SiteID && userID == g.grant.OwnerUserID && sessionID == g.grant.IdentitySessionID && epoch == g.grant.IdentityEpoch
+}
+
 func (oneGrant) TouchPreviewGrant(context.Context, string, time.Time) error { return nil }
 
 func siteVersions(t *testing.T, db *bun.DB, siteId string) (bundleRef, candidateRef string) {
@@ -169,16 +173,22 @@ func TestACandidatePublishLeavesTheServingVersionOnTheRowAndTheEdgeServesBoth(t 
 		{"live", liveId, liveHost, "version N of " + liveId, "version N+1 of the live site", http.StatusOK},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			token, digest, err := memqlengine.MintPreviewToken()
+			browser, challenge, err := memqlengine.MintPreviewToken()
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, _, err := memqlengine.MintPreviewToken()
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, candidate := siteVersions(t, db, c.siteId)
+			sandboxHost := "test--" + c.host
+			digest := memqlengine.SandboxGrantDigest(sandboxHost, memqlengine.BareShortId(c.siteId), challenge, token)
 			h := edge.NewHandler(edge.Options{
 				Resolver: resolver,
 				Opener:   edge.NewBlobOpener(blobs),
 				PreviewExec: oneGrant{digest: digest, grant: &edge.PreviewGrant{
-					ID: "g-" + c.name, SiteID: memqlengine.BareShortId(c.siteId), CandidateRef: candidate,
+					OwnerUserID: owner, IdentitySessionID: "publisher-session", ID: "g-" + c.name, SiteID: memqlengine.BareShortId(c.siteId), CandidateRef: candidate,
 					ExpiresAt: time.Now().UTC().Add(time.Hour),
 				}},
 			})
@@ -186,6 +196,8 @@ func TestACandidatePublishLeavesTheServingVersionOnTheRowAndTheEdgeServesBoth(t 
 				req := httptest.NewRequest(http.MethodGet, "/", nil)
 				req.Host = c.host
 				if withGrant {
+					req.Host = sandboxHost
+					req.AddCookie(&http.Cookie{Name: memqlengine.SandboxBrowserCookie, Value: browser})
 					req.AddCookie(&http.Cookie{Name: memqlengine.PreviewCookieName, Value: token})
 				}
 				rec := httptest.NewRecorder()
@@ -203,17 +215,14 @@ func TestACandidatePublishLeavesTheServingVersionOnTheRowAndTheEdgeServesBoth(t 
 		})
 	}
 
-	// A STOREFRONT IS REFUSED A CANDIDATE BY THE ENGINE ITSELF, from the CI
-	// route's system actor as from a person -- and the row is untouched.
-	if _, err := ci.Publish(context.Background(), shopId, page("a storefront candidate"), edge.TargetCandidate); err == nil ||
-		!strings.Contains(err.Error(), memqlengine.PreviewRefusalStorefrontHasNoCandidate) {
-		t.Fatalf("the CI route published a storefront candidate: %v", err)
+	serving, _ := siteVersions(t, db, shopId)
+	if _, err := ci.Publish(context.Background(), shopId, page("first storefront candidate"), edge.TargetCandidate); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := pub.PublishBundle(ownerCtx, shopId, page("a storefront candidate"), edge.TargetCandidate); err == nil ||
-		!strings.Contains(err.Error(), memqlengine.PreviewRefusalStorefrontHasNoCandidate) {
-		t.Fatalf("the package route published a storefront candidate: %v", err)
+	if _, err := pub.PublishBundle(ownerCtx, shopId, page("next storefront candidate"), edge.TargetCandidate); err != nil {
+		t.Fatal(err)
 	}
-	if _, candidate := siteVersions(t, db, shopId); candidate != "" {
-		t.Fatalf("a refused storefront candidate reached the row: %q", candidate)
+	if current, candidate := siteVersions(t, db, shopId); current != serving || candidate == "" || candidate == serving {
+		t.Fatalf("serving %q, candidate %q", current, candidate)
 	}
 }

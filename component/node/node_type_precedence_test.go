@@ -29,7 +29,7 @@ func TestResolveNodeType(t *testing.T) {
 		{"tagged agent, env empty", NodeTypeAgent, true, "", NodeTypeAgent, false},
 		{"tagged planner, env bff", NodeTypePlanner, true, NodeTypeBFF, NodeTypePlanner, true},
 		{"tagged workbench, env bff", NodeTypeWorkbench, true, NodeTypeBFF, NodeTypeWorkbench, true},
-		{"tagged mcp, env bff", NodeTypeMCP, true, NodeTypeBFF, NodeTypeMCP, true},
+		{"tagged utcp, env bff", NodeTypeUTCP, true, NodeTypeBFF, NodeTypeUTCP, true},
 		{"tagged bff, env agent", NodeTypeBFF, true, NodeTypeAgent, NodeTypeBFF, true},
 
 		// The two node roles that are deliberately NOT mesh types get their
@@ -72,7 +72,7 @@ func TestResolveNodeType(t *testing.T) {
 func TestTaggedNodeTypeNeverYieldsToTheEnvironment(t *testing.T) {
 	roles := []NodeType{
 		NodeTypeAgent, NodeTypePlanner, NodeTypeBFF,
-		NodeTypeWorkbench, NodeTypeMCP, NodeTypeIdentity, NodeTypeEdge,
+		NodeTypeWorkbench, NodeTypeUTCP, NodeTypeIdentity, NodeTypeEdge,
 	}
 	for _, compiled := range roles {
 		for _, env := range append(append([]NodeType{}, roles...), "", "sidecar") {

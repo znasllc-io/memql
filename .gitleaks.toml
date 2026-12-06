@@ -332,3 +332,15 @@ description = "Two public operation identifiers in the native guest-agent admiss
 targetRules = ["generic-api-key"]
 regexTarget = "secret"
 regexes = ['''^guest-one-admission-0001$''', '''^guest-after-revoke-0001$''']
+
+[[allowlists]]
+description = "All-zero browser proof used only by the edge unit test in e6dc883fd. New tests mint ephemeral proofs. Retain this exact historical fixture for full-history scans."
+targetRules = ["memql-credential-token"]
+regexTarget = "secret"
+regexes = ["^mql_prv_A{43}$"]
+
+[[allowlists]]
+description = "Camera-watch request-validation operation id in dda18a146, not a credential. The test generates replacement ids; this exact historical fixture remains value-keyed so history scans clear without exempting its file or any real token."
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^notify-operation-0001$''']

@@ -159,7 +159,7 @@ func TestConsentWithholdsTheBundledLogoFromASelfRegisteredClient(t *testing.T) {
 // survive -- otherwise the change costs real recognisability on the legitimate
 // path to buy safety on the hostile one.
 func TestConsentKeepsTheLogoForAnOperatorConfiguredClient(t *testing.T) {
-	const good = "https://claude.ai/api/mcp/auth_callback"
+	const good = "https://claude.ai/api/utcp/auth_callback"
 	s := &Server{
 		Cfg: identity.Config{
 			BaseURL: "http://localhost:8080",

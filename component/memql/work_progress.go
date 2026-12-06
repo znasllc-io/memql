@@ -32,6 +32,7 @@ type WorkEvent struct {
 	ExpectedMS     int64                    `json:"expectedMs,omitempty"`
 	EstimateSource string                   `json:"estimateSource,omitempty"`
 	Error          string                   `json:"error,omitempty"`
+	ErrorID        string                   `json:"errorId,omitempty"`
 	Call           *airoute.CallObservation `json:"call,omitempty"`
 }
 

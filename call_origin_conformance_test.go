@@ -74,7 +74,7 @@ import (
 // is `//go:build identity` and does stamp internal origin (line 622); per
 // memql#2903 the tagged lanes did not `go test` at all, so a violation added to
 // a tagged file would have reached main unexamined. That gap is closed --
-// #2903 added the mcp and identity lanes plus scripts/citags, a gate that fails
+// #2903 added the utcp and identity lanes plus scripts/citags, a gate that fails
 // the build if a tagged suite ever loses its lane again -- but this check is
 // still the broader one: it sees files under EVERY tag, including tags no lane
 // will ever run (clustere2e, telnyx_live), because go/parser ignores build

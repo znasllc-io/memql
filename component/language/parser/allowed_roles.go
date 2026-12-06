@@ -5,7 +5,7 @@ package parser
 //
 // @allowedRoles compared ONE role string whose meaning depended on who was
 // calling: the acting agent's role (assistant / specialist) in an agent's tool
-// loop, the person's cluster role over MCP. So a list was one of two things,
+// loop, the person's cluster role over UTCP. So a list was one of two things,
 // and each has its own annotation now:
 //
 //   - a list of AGENT roles becomes @requiresAgentRole with the same values;
@@ -40,7 +40,7 @@ package parser
 //   - AGENTS. @allowedRoles compared the CALLER's role string, and in an
 //     agent's tool loop that is the agent's own role (assistant /
 //     specialist), which no person-role list names -- so a person list
-//     refused every agent, and only a person over MCP could ever pass it.
+//     refused every agent, and only a person over UTCP could ever pass it.
 //     @requiresRank judges the PERSON a call is for, so an agent acting for
 //     somebody at or above the floor can now call the tool.
 //   - CUSTOM ROLES. A rank floor admits a custom role ranked at or above it,

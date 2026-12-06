@@ -21,7 +21,7 @@ type callkeyBrowserEngine struct{ *passkeyLoginEngine }
 
 func (e callkeyBrowserEngine) Execute(ctx context.Context, call string) (*memql.ExecuteResult, error) {
 	if strings.Contains(call, "query authSessionByRefreshTokenHash(") && strings.Contains(call, refresh.HashRefreshToken("local-fixture-cookie")) {
-		return e.nodes(map[string]any{"id": "fixture-session", "userId": passkeyTestUserId, "expiresAt": time.Now().Add(time.Hour).Format(time.RFC3339Nano)})
+		return e.nodes(map[string]any{"id": "fixture-session", "userId": e.user["id"], "expiresAt": time.Now().Add(time.Hour).Format(time.RFC3339Nano)})
 	}
 	return e.passkeyLoginEngine.Execute(ctx, call)
 }

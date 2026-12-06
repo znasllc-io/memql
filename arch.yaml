@@ -66,9 +66,9 @@ roles:
   - name: bff
     mesh: true
     description: "The client edge: the gRPC and WebSocket surface every client dials, and the mesh root."
-  - name: mcp
+  - name: utcp
     mesh: true
-    description: "The Model Context Protocol head that exposes the deployment's tool surface to external MCP hosts."
+    description: "The Universal Tool Calling Protocol head that exposes the deployment's tool surface to external UTCP hosts."
   - name: agent
     mesh: true
     description: "Task execution, AI work and tool calling, and the gateway workers connect to."

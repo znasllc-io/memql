@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
@@ -650,16 +651,15 @@ func TestCompileDBRawWritesCannotReplaceOrPlantSpine(t *testing.T) {
 	snapshot := rowMap(before, "spine")
 	// Raw insert is a read-merge update. It bypasses @serverOnly constructs,
 	// so these assertions exercise the engine's final write boundary itself.
-	for _, writeCtx := range []context.Context{ctx, auth.ContextWithInternalOrigin(ctx)} {
-		_, err = bff.engine.Execute(writeCtx, `insert("v1:work:run", id="`+runID+`", payload={"spine":{"version":"forged"}})`)
-		if err == nil || !strings.Contains(err.Error(), "spine is immutable") {
-			t.Fatalf("snapshot replacement escaped raw write guard: %v", err)
-		}
-	}
-	_, err = bff.engine.Execute(ctx, `insert("v1:work:run", payload={"automationName":"work.compile","templateFingerprint":"","status":"compiling","spine":{"version":"forged"}})`)
-	if err == nil || !strings.Contains(err.Error(), "spine is admitted only") {
-		t.Fatalf("client planted a snapshot: %v", err)
-	}
+	rawReplace := `insert("v1:work:run", id="` + runID + `", payload={"spine":{"version":"forged"}})`
+	_, err = bff.engine.Execute(ctx, rawReplace)
+	require.ErrorContains(t, err, "@serverWritten requires internal origin")
+	_, err = bff.engine.Execute(auth.ContextWithInternalOrigin(ctx), rawReplace)
+	require.ErrorContains(t, err, "spine is immutable")
+
+	rawCreate := `insert("v1:work:run", payload={"automationName":"work.compile","templateFingerprint":"","status":"compiling","spine":{"version":"forged"}})`
+	_, err = bff.engine.Execute(ctx, rawCreate)
+	require.ErrorContains(t, err, "@serverWritten requires internal origin")
 	if err = bff.store().updateRun(ctx, runID, map[string]any{"status": "failed"}); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/znasllc-io/memql/component/edge"
 )
 
 // autodeploy_test.go covers task memql#4903: the switch, what counts as the
@@ -159,6 +161,11 @@ func TestAPushWhosePlanIsUnchangedDeploysWithoutAClick(t *testing.T) {
 	if len(h.publisher.published) != 2 {
 		t.Fatalf("the auto-run must republish both apps; got %v", h.publisher.published)
 	}
+	for _, target := range h.publisher.targets {
+		if target != edge.TargetCandidate {
+			t.Fatalf("a push published to %q; a push may only update sandbox", target)
+		}
+	}
 	// To the SAME addresses: an auto-run never chooses a placement, because
 	// nobody is there to choose one.
 	if len(h.publisher.created) != 0 {
@@ -281,14 +288,7 @@ func TestAClusterOwnedSourceCannotAutoDeploy(t *testing.T) {
 	}
 }
 
-// A CANDIDATES-ONLY RUN IS NOT A PLAN ANYBODY APPROVED FOR THE PUBLIC
-// (memql#5601). The plan fingerprint does not include the target, so if the
-// newest succeeded run published only candidates and the auto-confirm took it
-// as the baseline, the next push with the same plan would confirm itself --
-// and an automatic run publishes to the SERVING version. The baseline skips
-// such a run: here the newest success is a candidate run of exactly this plan,
-// the older one a serving run of a different plan, and the push must park.
-func TestACandidatesOnlyRunIsNotTheBaselineAnAutoRunConfirmsAgainst(t *testing.T) {
+func TestAnApprovedSandboxPlanConfirmsTheNextSandboxPush(t *testing.T) {
 	h := newHarness(t, spaOnlyPackage(), autoPackage())
 	same, err := Analyze(spaOnlyPackage(), Options{SourceVersion: "sha-candidate"})
 	if err != nil {
@@ -323,10 +323,12 @@ func TestACandidatesOnlyRunIsNotTheBaselineAnAutoRunConfirmsAgainst(t *testing.T
 	if _, err := h.deps.startAutoRun(context.Background(), autoPackage(), "sha-new"); err != nil {
 		t.Fatalf("auto run: %v", err)
 	}
-	if len(h.publisher.published) != 0 {
-		t.Fatalf("a plan approved only as a candidate confirmed itself to the serving version: %v", h.publisher.published)
+	if len(h.publisher.targets) == 0 {
+		t.Fatal("the approved sandbox plan was parked")
 	}
-	if !h.engine.sawStatement(`"` + StatusAwaitingConfirm + `"`) {
-		t.Fatalf("it must park at the confirm gate; statements: %v", h.engine.statements())
+	for _, target := range h.publisher.targets {
+		if target != edge.TargetCandidate {
+			t.Fatalf("auto deployment targeted %q", target)
+		}
 	}
 }

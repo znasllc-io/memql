@@ -23,7 +23,7 @@ import (
 // WHY A WHOLE FILE FOR CODE NOTHING IN THIS REPO CALLS. `parentOf` / `childOf`
 // / `aliasOf` / `equals` / `references` / `contains` / `owns` / `createdBy`
 // / `ids` have ZERO call sites in dsl/, clients/ or editors/. They are reached
-// only over gRPC / WS / MCP, and by downstream client repos this repo cannot
+// only over gRPC / WS / UTCP, and by downstream client repos this repo cannot
 // see. That makes them look dormant and makes them exactly the wrong thing to
 // leave unmeasured: memql#3432 -- one parent returning at most ONE child --
 // was a severe correctness defect that lived in resolveChildOf until

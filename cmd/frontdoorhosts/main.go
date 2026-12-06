@@ -9,7 +9,7 @@
 //
 //	api         api.<d>
 //	identity    identity.<d>
-//	mcp         mcp.<d>
+//	utcp         utcp.<d>
 //	sites       os.<d>     (the OS shell, memql#4705)
 //	sites       vscode.<d> (the VS Code landing page, memql#5518)
 //	sites       *.<d> + the apex
@@ -62,7 +62,7 @@
 // Application's spec.source.kustomize.patches. `.localhost` is unroutable
 // externally, so a cluster reconciled before its domain is set fails visibly
 // instead of half-working -- the same fail-closed placeholder discipline
-// deploy/k8s/overlays/cloud already applies to its livekit address and its mcp
+// deploy/k8s/overlays/cloud already applies to its livekit address and its utcp
 // digest.
 //
 // Usage:

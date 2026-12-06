@@ -157,6 +157,9 @@ func TestAGoalOpenedByAVisitorsRequestStaysAVisitors(t *testing.T) {
 		if got := eng.callTo(t, name).Args(t)["routing"]; !reflect.DeepEqual(got, want) {
 			t.Errorf("child %s routing = %v, want %v", name, got, want)
 		}
+		if parent := eng.callTo(t, name).Args(t)["parentRunId"]; parent != "run-parent" {
+			t.Errorf("%s parent run = %v", name, parent)
+		}
 	}
 
 	// And no argument makes or clears it.

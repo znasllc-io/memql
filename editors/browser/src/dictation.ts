@@ -1,4 +1,4 @@
-import { openMicrophone, browserMicPorts, type MicCapture } from '../../../clients/os/src/ask/micCapture';
+import { openMicrophone, browserMicPorts, type MicCapture } from '@znasllc-io/memql-sdk-core/transport';
 import workletURL from '../../../clients/os/public/pcm16-worklet.js?url';
 
 /** The top-level editor owns microphone permission; isolated webviews never do. */

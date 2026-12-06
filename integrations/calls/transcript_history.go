@@ -603,6 +603,7 @@ func (s *Service) transcriptReaderRemoved(ctx context.Context, room roomRow, sea
 // historyAnswer is an entry as History lists it (historyReply), with its transcript summary.
 func (s *Service) historyAnswer(ctx context.Context, h keyHolder, row historyRow) callrules.HistoryCall {
 	reply := s.historyReply(h, row)
+	reply.StillsServed = s.cameraStillsHistory(ctx, h, row)
 	reply.Transcript = s.transcriptSummary(ctx, h, row)
 	return reply
 }

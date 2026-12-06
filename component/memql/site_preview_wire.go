@@ -38,7 +38,8 @@ const (
 	// PreviewCookieName is what the browser holds afterwards. Host-only, Secure,
 	// HttpOnly, SameSite=Lax, Path=/ -- see component/edge/preview.go for why
 	// each of those is the only defensible value here.
-	PreviewCookieName = "memql_preview"
+	PreviewCookieName    = "__Host-memql_sandbox_session"
+	SandboxBrowserCookie = "__Host-memql_sandbox_browser"
 )
 
 // DefaultPreviewGrantTTL is how long a preview lasts when nothing says otherwise.

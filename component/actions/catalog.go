@@ -110,14 +110,14 @@ func (c *CapabilityCatalog) Names() []string {
 //     script (the I14 contract, #2221); the script's structured params are
 //     validated by its own `--print-spec` envelope at run time, never as a
 //     `sh -c` string. The stable `script` selector is still @required here.
-//   - mcp.*   -- an `mcp.<tool>` invocation carries the tool's own
-//     JSON-schema'd arguments, defined by the MCP server, not the catalog.
+//   - utcp.*   -- an `utcp.<tool>` invocation carries the tool's own
+//     JSON-schema'd arguments, defined by the UTCP server, not the catalog.
 //
 // fs.* / http.* / integration.* are CLOSED/typed: their args are fully
 // enumerable, so an undeclared arg is a load error.
 var openCapabilityNamespaces = map[string]bool{
 	"shell": true,
-	"mcp":   true,
+	"utcp":   true,
 }
 
 // capabilityDeclHeaderRe matches a top-level `capability <dotted.name> {`
@@ -161,7 +161,7 @@ func reconcileCapability(decl *ast.CapabilityDecl, path string) (*CapabilityInfo
 		return nil, fmt.Errorf("capability catalog (%s): nil capability decl", path)
 	}
 	if !capability.ValidNamespace(decl.Name) {
-		return nil, fmt.Errorf("capability %q (%s): namespace is not in the vocabulary -- one of fs.* / shell.* / http.* / integration.* / mcp.*", decl.Name, path)
+		return nil, fmt.Errorf("capability %q (%s): namespace is not in the vocabulary -- one of fs.* / shell.* / http.* / integration.* / utcp.*", decl.Name, path)
 	}
 	goClass, known := capability.CapabilityClass(decl.Name)
 	if !known {

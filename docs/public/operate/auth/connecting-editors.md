@@ -76,10 +76,9 @@ sign-in, not the first.
 ### Why this is not dynamic client registration
 
 `POST /register` (RFC 7591) is for clients nobody configured in advance: a
-third-party MCP connector added from someone else's product. It is an
+third-party UTCP connector added from someone else's product. It is an
 unauthenticated write, and the caller chooses the `client_name` a human is later
-shown when asked to approve access, so it is **off by default** and belongs only
-on clusters that expose an MCP surface. The reasoning is in
+shown when asked to approve access, so it is **off by default**. Enable it for third-party clients that require dynamic registration. The reasoning is in
 [identity-service.md](identity-service.md#registering-an-oauth-client-grants-nothing).
 
 **First-party editors never use it.** The editor ships with the product, so
@@ -119,7 +118,7 @@ Two things the floor does **not** do:
 
 - It does not touch any other client. Static clients from
   `MEMQL_IDENTITY_REGISTERED_CLIENTS` and self-registered DCR clients are
-  unaffected, so the console and every MCP connector behave exactly as before.
+  unaffected, so the console and every UTCP connector behave exactly as before.
 - It does not re-check on token refresh. The floor runs at approval time, when a
   human is present and can be told why. A role lowered after sign-in takes
   effect at the person's next sign-in; to cut an existing session immediately,

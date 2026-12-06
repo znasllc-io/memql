@@ -56,11 +56,11 @@ func TestPromoteBundleDurable_PromotesAndCallable(t *testing.T) {
 	if !res.OK {
 		t.Fatalf("valid bundle should promote OK; diagnostics=%+v", res.Diagnostics)
 	}
-	if len(res.Promoted) != 1 || res.Promoted[0].Name != "mcpSessSpec" {
-		t.Fatalf("expected mcpSessSpec promoted, got %+v", res.Promoted)
+	if len(res.Promoted) != 1 || res.Promoted[0].Name != "utcpSessSpec" {
+		t.Fatalf("expected utcpSessSpec promoted, got %+v", res.Promoted)
 	}
 	// Callable on this engine: in the shared spec registry.
-	if _, ok := e.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := e.specs.Lookup("utcpSessSpec"); !ok {
 		t.Error("promoted spec not callable (absent from shared spec registry)")
 	}
 	// Persisted exactly one reviewable bundle + construct row pair.
@@ -97,7 +97,7 @@ func (s *crossNodeRehydrateStore) LoadConstructsForBundle(_ context.Context, _, 
 //
 // FAILS without the propagation: if engine B never started the authoring-promote
 // subscriber, the broadcast is delivered to its bus and dropped, and the assert
-// that mcpSessSpec is callable on B fails. PASSES with the subscriber wired.
+// that utcpSessSpec is callable on B fails. PASSES with the subscriber wired.
 func TestAuthoringPromotePropagation_CrossNode(t *testing.T) {
 	busA := events.NewBus()
 	busB := events.NewBus()
@@ -124,13 +124,13 @@ func TestAuthoringPromotePropagation_CrossNode(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	bStore := &crossNodeRehydrateStore{row: AuthoringConstructRow{
-		OwnerUserId: "owner-1", Kind: "spec", Name: "mcpSessSpec", Source: sessionSpecSrc, Origin: "trainingns/concepts.memql",
+		OwnerUserId: "owner-1", Kind: "spec", Name: "utcpSessSpec", Source: sessionSpecSrc, Origin: "trainingns/concepts.memql",
 	}}
 	// THE propagation under test: B subscribes to the authoring-promote broadcast.
 	engB.startAuthoringPromoteSubscriberWithStore(ctx, bStore)
 
 	// Sanity: B does not have the construct before any promote.
-	if _, ok := engB.specs.Lookup("mcpSessSpec"); ok {
+	if _, ok := engB.specs.Lookup("utcpSessSpec"); ok {
 		t.Fatal("engine B should not have the promoted spec before the promote")
 	}
 
@@ -144,14 +144,14 @@ func TestAuthoringPromotePropagation_CrossNode(t *testing.T) {
 	}
 
 	// Engine A: callable immediately (local registration).
-	if _, ok := engA.specs.Lookup("mcpSessSpec"); !ok {
+	if _, ok := engA.specs.Lookup("utcpSessSpec"); !ok {
 		t.Fatal("promoted spec not callable on engine A (local registration failed)")
 	}
 
 	// Engine B: callable within seconds via the broadcast -- NO restart. The
 	// broadcast + bridge + B's subscriber are all async, so poll briefly.
 	if !eventually(2*time.Second, func() bool {
-		_, ok := engB.specs.Lookup("mcpSessSpec")
+		_, ok := engB.specs.Lookup("utcpSessSpec")
 		return ok
 	}) {
 		t.Fatal("CROSS-NODE FAILURE: promoted spec never became callable on engine B " +

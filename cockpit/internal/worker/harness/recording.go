@@ -203,8 +203,8 @@ func mergeCall(begun, ended Action) Action {
 	if out.Command == "" {
 		out.Command = begun.Command
 	}
-	if out.MCP == nil {
-		out.MCP = begun.MCP
+	if out.UTCP == nil {
+		out.UTCP = begun.UTCP
 	}
 	if out.URL == "" {
 		out.URL = begun.URL

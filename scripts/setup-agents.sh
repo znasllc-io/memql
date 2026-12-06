@@ -2,8 +2,7 @@
 set -euo pipefail
 
 # Script: setup-agents.sh
-# Purpose: Install and verify the agent stack -- the GitHub MCP server, the
-#          Superpowers plugin, and the CCPM skill -- on a clean machine.
+# Purpose: Install and verify the agent stack -- the Superpowers plugin and the CCPM skill -- on a clean machine.
 #
 #          Every step probes current state first and is a no-op when already
 #          satisfied, so a second consecutive run changes nothing and says so.
@@ -11,10 +10,6 @@ set -euo pipefail
 #
 # Usage:   bash scripts/setup-agents.sh [--update] [--help]
 #          make setup-agents
-#
-# Secrets: GITHUB_PAT comes from the environment or a gitignored .env at the
-#          repo root. It is never echoed, never written to a tracked file, and
-#          any command output that might contain it is piped through scrub().
 #
 # Exit:    0 all steps satisfied; 1 one or more steps failed.
 
@@ -33,7 +28,7 @@ function show_help() {
     cat <<'EOF'
 Usage: scripts/setup-agents.sh [options]
 
-Install the agent stack (GitHub MCP server, Superpowers plugin, CCPM skill).
+Install the agent stack (Superpowers plugin, CCPM skill).
 Idempotent: each step is a no-op when already satisfied.
 
 Options:
@@ -42,9 +37,6 @@ Options:
              changes nothing.
   --help     Show this message.
 
-Environment:
-  GITHUB_PAT   GitHub personal access token. Read from the environment, or from
-               a gitignored .env at the repo root. Required.
 EOF
 }
 
@@ -55,53 +47,6 @@ EOF
 function preflight() {
     section "Preflight"
     require_tools claude gh git
-}
-
-# load_pat resolves GITHUB_PAT from the environment or a gitignored .env.
-#
-# Returns non-zero when it cannot, but is NOT a hard gate: only the MCP step
-# needs the token, so the marketplace / plugin / skill steps still run and
-# succeed without it. Aborting everything on a missing PAT would leave the
-# machine less set up than it could be, over a credential three of the four
-# steps never touch.
-function load_pat() {
-    section "Credentials"
-
-    if [ -n "${GITHUB_PAT:-}" ]; then
-        status PASS "GITHUB_PAT from environment ($(describe_secret "$GITHUB_PAT"))"
-        return 0
-    fi
-
-    local envfile="$REPO_ROOT/.env"
-    if [ -f "$envfile" ]; then
-        # Extract only GITHUB_PAT rather than `source`-ing the file: an .env is
-        # arbitrary shell, and sourcing it would execute whatever it contains
-        # and import every unrelated variable into this process.
-        local line value
-        line="$(grep -E '^[[:space:]]*(export[[:space:]]+)?GITHUB_PAT=' "$envfile" | tail -1 || true)"
-        if [ -n "$line" ]; then
-            value="${line#*=}"
-            value="$(printf '%s' "$value" | tr -d '\r')"
-            value="${value%\"}"; value="${value#\"}"
-            value="${value%\'}"; value="${value#\'}"
-            if [ -n "$value" ]; then
-                export GITHUB_PAT="$value"
-                status PASS "GITHUB_PAT from .env ($(describe_secret "$GITHUB_PAT"))"
-                return 0
-            fi
-        fi
-    fi
-
-    # Reported as a WARN here, not a FAIL: whether a missing token actually
-    # matters is decided by ensure_mcp_github (it does not, if the server is
-    # already configured). Failing here would double-count one problem and
-    # mislabel a no-op run as broken.
-    status WARN "GITHUB_PAT not set (needed only to configure the MCP server)"
-    note "Set it for this shell:  export GITHUB_PAT=<token>"
-    note "Or persist it in .env:  echo 'GITHUB_PAT=<token>' >> $REPO_ROOT/.env"
-    note ".env is gitignored. Create a token (scope: repo) at:"
-    note "  https://github.com/settings/personal-access-tokens"
-    return 1
 }
 
 function ensure_gitignore() {
@@ -115,7 +60,7 @@ function ensure_gitignore() {
         fi
         # Append only the missing entry; never rewrite the file.
         {
-            printf '\n# Agent stack -- local credentials and MCP config (never commit).\n'
+            printf '\n# Agent stack -- local credentials (never commit).\n'
             printf '%s\n' "$entry"
         } >>"$REPO_ROOT/.gitignore"
         status PASS "$entry added to .gitignore"
@@ -131,49 +76,6 @@ function ensure_gitignore() {
             note "If it ever held a real token, rotate that token now."
         fi
     done
-}
-
-function ensure_mcp_github() {
-    section "GitHub MCP server"
-
-    # Probe BEFORE requiring the token: an already-configured server stored its
-    # own copy of the credential, so re-running without GITHUB_PAT exported is a
-    # legitimate no-op rather than an error.
-    if probe_mcp "$AGENTS_MCP_NAME"; then
-        status SKIP "MCP server '$AGENTS_MCP_NAME' already configured"
-        return 0
-    fi
-
-    if [ -z "${GITHUB_PAT:-}" ]; then
-        status FAIL "cannot configure MCP server '$AGENTS_MCP_NAME': GITHUB_PAT is not set"
-        note "This is the only step that needs the token; the rest completed."
-        note "Set it, then re-run:  export GITHUB_PAT=<token> && make setup-agents"
-        return 1
-    fi
-
-    local out
-    # Primary: the documented flag form.
-    if out="$(claude mcp add -s user --transport http \
-                "$AGENTS_MCP_NAME" "$AGENTS_MCP_URL" \
-                --header "Authorization: Bearer $GITHUB_PAT" 2>&1)"; then
-        status PASS "MCP server '$AGENTS_MCP_NAME' added (flag form)"
-        return 0
-    fi
-    note "flag form failed: $(printf '%s' "$out" | scrub | head -3 | tr '\n' ' ')"
-
-    # Fallback: some Claude Code versions only accept the JSON form.
-    local json
-    json="$(printf '{"type":"http","url":"%s","headers":{"Authorization":"Bearer %s"}}' \
-        "$AGENTS_MCP_URL" "$GITHUB_PAT")"
-    if out="$(claude mcp add-json "$AGENTS_MCP_NAME" "$json" --scope user 2>&1)"; then
-        status PASS "MCP server '$AGENTS_MCP_NAME' added (add-json form)"
-        return 0
-    fi
-
-    status FAIL "could not add MCP server '$AGENTS_MCP_NAME'"
-    note "$(printf '%s' "$out" | scrub | head -5 | tr '\n' ' ')"
-    note "Check the token is valid and has not expired, then re-run."
-    return 1
 }
 
 function ensure_marketplaces() {
@@ -354,15 +256,10 @@ function main() {
         exit 1
     fi
 
-    # Credentials are not a gate -- see load_pat. A missing token is surfaced by
-    # the one step that needs it.
-    load_pat || true
-
     # The remaining steps are independent -- run them all so one failure does
     # not hide the state of the rest, then report once at the end.
     local rc=0
     ensure_gitignore   || rc=1
-    ensure_mcp_github  || rc=1
     ensure_marketplaces || rc=1
     ensure_plugins     || rc=1
     ensure_ccpm_skill  || rc=1

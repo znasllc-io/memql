@@ -39,7 +39,7 @@ func signInSession(t *testing.T, descriptors ...AppDescriptor) (*streamSession, 
 func TestAppSignInStartAnswersToTheMachinesDescriptor(t *testing.T) {
 	// A Cockpit that predates the field would ignore the message, and the person
 	// would watch a row nothing ever moves.
-	s, _, stream := signInSession(t, AppDescriptor{Id: AppIdCodex, Harness: HarnessCodexMCP})
+	s, _, stream := signInSession(t, AppDescriptor{Id: AppIdCodex, Harness: HarnessCodexAppServer})
 	err := s.sendAppSignIn(context.Background(), AppSignInCommand{Action: AppSignInActionStart, SignInId: "s1", App: AppIdCodex})
 	if err == nil || !strings.Contains(err.Error(), "update Cockpit") {
 		t.Fatalf("got %v", err)

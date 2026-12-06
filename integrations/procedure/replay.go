@@ -400,9 +400,9 @@ type replay struct {
 // or -- for a replay that binds none (a dry comparison) -- the owner's actor.
 //
 // ALWAYS WITH CLIENT ORIGIN (review finding M9). A replay runs inside an
-// automation, whose context carries INTERNAL origin, and a replayed MCP tool
+// automation, whose context carries INTERNAL origin, and a replayed UTCP tool
 // call made under it could reach a @serverOnly construct that the recorded
-// call -- made by the app over MCP, as a client -- never could. The prober and
+// call -- made by the app over UTCP, as a client -- never could. The prober and
 // the dispatcher are handed the origin of the calls they replay. Every row
 // this package writes stamps internal origin itself, inline (store.go), so
 // nothing here needs the automation's.
@@ -464,7 +464,7 @@ func (r *replay) run(ctx context.Context) {
 
 // comparableHere decides, BEFORE anything is written, whether this node can
 // make a shadow comparison at all. A run's completion event is broadcast, so
-// the comparison runs on whichever replica claimed it -- a planner, an mcp or
+// the comparison runs on whichever replica claimed it -- a planner, an utcp or
 // an edge node, a bff with no remote workbench -- and a node with no
 // workbench dispatcher answers "not compared here": no replay run, no ladder
 // event, no streak reset. A procedure's evidence must not depend on which
@@ -858,7 +858,7 @@ func (r *replay) mayHaveReachedOutside(target work.ReplayTarget, tool string, se
 	switch tool {
 	case "fs_read", "fetch":
 		return false
-	case "mcp":
+	case "utcp":
 		return true
 	}
 	return target == work.TargetMachine || sends
@@ -1370,7 +1370,7 @@ func (r *replay) runStep(ctx context.Context, idx int) bool {
 		}
 		obs, output = res.Observation, res.Output
 		// A SIDE EFFECT is what the DISPATCHER says reached the world beyond
-		// the replay's own workspace -- a machine's file or command, an MCP
+		// the replay's own workspace -- a machine's file or command, an UTCP
 		// call that wrote -- and the app is told never to repeat it. A step
 		// that only touched the workbench's workspace delivered nothing the
 		// app shares: it runs in a workspace of its own -- unless the command
@@ -1480,7 +1480,7 @@ func completedStep(tool string, obs work.StepObservation, output any) bool {
 	switch tool {
 	case "exec":
 		return obs.ExitCode != nil
-	case "fetch", "mcp":
+	case "fetch", "utcp":
 		return obs.ResultType != ""
 	}
 	// A write or a read that failed is the executor's answer about the file.
@@ -2387,7 +2387,7 @@ func stepSummary(tool string, args map[string]any) string {
 		s = "read " + strings.Join(pathsInArgs(args), ", ")
 	case "fetch":
 		s = "fetched " + str(args, "url")
-	case "mcp":
+	case "utcp":
 		s = "called the MemQL tool " + str(args, "tool")
 	}
 	if strings.TrimSpace(s) == "" {

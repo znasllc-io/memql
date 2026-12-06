@@ -599,7 +599,7 @@ func (d *Deps) publish(ctx context.Context, req DeployRequest, pkg map[string]an
 		// what stops either being silent.
 		storeId := ""
 		var storeNote *Problem
-		if dep.Kind == KindStorefront && hasBinding(dep.Binding) {
+		if (placement.Target != edge.TargetCandidate || siteId == "" && !req.Automatic) && dep.Kind == KindStorefront && hasBinding(dep.Binding) {
 			named := strings.TrimSpace(dep.Binding.Store)
 			bound := boundStoreId(byName[dep.Name])
 			resolved, serr := resolveNamedStore(ctx, d.Stores, named, bound, accountID)
@@ -694,15 +694,15 @@ func (d *Deps) publish(ctx context.Context, req DeployRequest, pkg map[string]an
 			}
 		}
 
-		d.place(ctx, siteId, dep.Name, placement, &outcome)
+		if placement.Target != edge.TargetCandidate || created && !req.Automatic {
+			d.place(ctx, siteId, dep.Name, placement, &outcome)
+		}
 
 		if storeNote != nil {
 			outcome.Refusal = storeNote
 		}
 
-		// The target was read by prepareDeployment, and a storefront asking
-		// for a candidate was refused before the build; an absent target is
-		// the serving version, as it was before targets existed.
+		// The public API and automatic source feed explicitly set the web target.
 		target := placement.Target
 		if target == "" {
 			target = edge.TargetServing

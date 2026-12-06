@@ -18,6 +18,6 @@ export function VisitSiteButton({ site, name, onOpenVisit }: {
 }) {
   const url = liveUrlFor(site.hostname);
   if (!url) return null;
-  if (site.kind !== "shopify_storefront") return <a className="os-icon-button" aria-label={`Open ${name} in a new tab`} title={`Open ${name} in a new tab`} href={url} target="_blank" rel="noreferrer noopener"><ExternalLink size={16} aria-hidden /></a>;
+  if (site.systemOwned || !["spa", "static", "shopify_storefront"].includes(site.kind)) return <a className="os-icon-button" aria-label={`Open ${name} in a new tab`} title={`Open ${name} in a new tab`} href={url} target="_blank" rel="noreferrer noopener"><ExternalLink size={16} aria-hidden /></a>;
   return <IconButton label={`Visit ${name}`} onClick={onOpenVisit}><ExternalLink size={16} aria-hidden /></IconButton>;
 }

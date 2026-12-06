@@ -1083,7 +1083,7 @@ func lookup() string { return "" }
 // and third-party runtime settings into engine configuration. Nearby owned or
 // unknown keys remain visible: this is an exact-name boundary, not a prefix.
 func TestCockpitHostReadsKeepExternalSettingsOutOfEngineRegistry(t *testing.T) {
-	externalNames := []string{"DISPLAY", "DOCKER_CONTEXT", "DOCKER_HOST", "OLLAMA_HOST", "OLLAMA_MODELS", "TERMINAL", "WAYLAND_DISPLAY", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}
+	externalNames := []string{"DISPLAY", "DOCKER_CONTEXT", "DOCKER_HOST", "KIMI_CODE_HOME", "OLLAMA_HOST", "OLLAMA_MODELS", "TERMINAL", "WAYLAND_DISPLAY", "XDG_CONFIG_HOME", "XDG_DATA_HOME"}
 	var body strings.Builder
 	body.WriteString("package worker\nimport \"os\"\nfunc read() {\n")
 	for _, key := range append(externalNames, "MEMQL_COCKPIT_CRED_STORE", "OLLAMA_UNREGISTERED_SETTING") {

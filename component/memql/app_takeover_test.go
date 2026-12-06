@@ -239,10 +239,10 @@ func TestAppWorkJournalFromRows(t *testing.T) {
 		{"kind": "note", "content": "not an action", "data": map[string]any{}},
 		{"kind": "tool_result", "data": map[string]any{"tool": "fs_write", "seq": float64(4), "appActionId": "toolu_2", "args": `{"path":"a"}`, "isError": false}},
 		{"kind": "tool_result", "data": map[string]any{"tool": "exec", "seq": float64(2), "appActionId": "toolu_1", "args": `{"command":"ls"}`, "exitCode": float64(0), "isError": false}},
-		{"kind": "tool_result", "data": map[string]any{"tool": "mcp", "seq": float64(3), "appActionId": "mcp-createThing-3", "args": `{"tool":"createThing"}`, "isError": true, "error": "refused"}},
+		{"kind": "tool_result", "data": map[string]any{"tool": "utcp", "seq": float64(3), "appActionId": "utcp-createThing-3", "args": `{"tool":"createThing"}`, "isError": true, "error": "refused"}},
 	}
 	got := appWorkJournalFromRows(rows)
-	if len(got) != 3 || got[0].Tool != "exec" || got[1].Tool != "mcp" || got[2].Tool != "fs_write" {
+	if len(got) != 3 || got[0].Tool != "exec" || got[1].Tool != "utcp" || got[2].Tool != "fs_write" {
 		t.Fatalf("not in the order it happened: %+v", got)
 	}
 	if got[0].ExitCode == nil || *got[0].ExitCode != 0 || got[2].ExitCode != nil {
@@ -252,7 +252,7 @@ func TestAppWorkJournalFromRows(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	if n := appWorkActionsFromMachine(got); n != 2 {
-		t.Fatalf("the MCP node writes its own steps, and they are not what the machine counted: %d", n)
+		t.Fatalf("the UTCP node writes its own steps, and they are not what the machine counted: %d", n)
 	}
 }
 

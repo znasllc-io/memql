@@ -127,10 +127,6 @@ func claudeBillingSwitch(environ []string) string {
 	return ""
 }
 
-// claudePingArgs is the ping, as run for real on 2.1.304: the plan's cheapest
-// model, one turn, a short system prompt so the app's own long one is not cached
-// at the owner's expense, no tools, none of this machine's settings or MCP
-// servers, and nothing left behind in the session history.
 var claudePingArgs = []string{
 	"-p", "--model", "haiku", "--max-turns", "1",
 	"--system-prompt", "Reply OK.", "--tools", "", "--setting-sources=", "--strict-mcp-config",

@@ -71,7 +71,7 @@ func commerceFromRow(row map[string]any) (*commerceState, error) {
 	v.SiteID = memql.BareShortId(rowString(row, "siteId"))
 	v.KeyID = memql.BareShortId(rowString(row, "keyId"))
 	v.Version = rowTime(row, "createdAt")
-	if v.ID != commerceID(v.SiteID, v.KeyID) || v.Version.IsZero() || (v.Mode != providers.Mock && v.Mode != providers.Sandbox) {
+	if v.ID != commerceID(v.SiteID, v.KeyID) || v.Version.IsZero() || (v.Mode != providers.Mock && !v.Mode.Hosted()) {
 		return nil, allowanceUnavailable()
 	}
 	if v.Adult.Status != "unverified" && v.Adult.Status != "verified" && v.Adult.Status != "blocked" && v.Adult.Status != "recheck_required" {

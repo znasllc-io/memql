@@ -28,7 +28,7 @@ import (
 // The composer is the engine's bounded tool loop, which on the Apps route hands
 // the step whole to Claude Code. Here the engine records what it was asked and
 // stands in for the session: it may call the real tools with the arguments the
-// run stamped, as the session's MCP calls would.
+// run stamped, as the session's UTCP calls would.
 
 // runGoal is the goal of the run in these tests, written as the run context
 // carries it; the composition records the same goal bare (composeGoal).
@@ -166,7 +166,7 @@ func (rw *runWorld) run(ctx context.Context, templateID string) (map[string]any,
 }
 
 // submitting is a session that saves the composition with the arguments the
-// run stamped for emailComposeSubmit, as the session's MCP call would.
+// run stamped for emailComposeSubmit, as the session's UTCP call would.
 func (rw *runWorld) submitting(c map[string]any) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		args := map[string]any{"composition": c}

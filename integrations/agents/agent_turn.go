@@ -35,7 +35,7 @@ package agents
 // ===========================================================================
 // THE SEAM IS NIL ON EVERY NODE THAT IS NOT AN AGENT, AND SAYS SO
 // ===========================================================================
-// integrations/agents is a CORE plug-in: it loads on identity, edge, mcp and
+// integrations/agents is a CORE plug-in: it loads on identity, edge, utcp and
 // the rest, none of which has an agent runtime. A nil runner refuses with a
 // sentence naming what is missing rather than returning an empty reply, which
 // would present as an agent that had nothing to say.

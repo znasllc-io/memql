@@ -39,7 +39,7 @@ import (
 //	fs_read   {file_path} or {path} -- one file. A listing (a Glob or Grep
 //	          `pattern`) reads no one file's content.
 //	fetch     {url}. A web search names no URL to fetch again.
-//	mcp       {tool, arguments} as the MCP node records a call back into
+//	utcp       {tool, arguments} as the UTCP node records a call back into
 //	          MemQL, the tool NAMED by a literal: a goal input must never
 //	          choose which tool runs.
 //
@@ -75,7 +75,7 @@ func replayable(s proc.TemplateStep) (bool, string) {
 			return false, "it names no URL (a search is not a fetch a dispatcher can repeat)"
 		}
 		return true, ""
-	case "mcp":
+	case "utcp":
 		name, ok := literalAt(args, "tool")
 		if !ok || strings.TrimSpace(name) == "" {
 			return false, "it does not name the MemQL tool it called with a literal, so a replay could not know which tool to call"

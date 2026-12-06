@@ -139,12 +139,13 @@ mutation room createCallsRoom {
     scheduledCallId  string
     guestDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
     hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")
+    privateRoomId  string
     openedAt  datetime
     joinWindowStartedAt  datetime
     joinWindowCount  int
   }
   insert {
-    accept { originalHostKind, messageProtocol, usageConfig, usageOperation, usageDigest, usageReservedCents, usageMeter, usageCostCents, fundingMode, fundingPassId, fundingStartedAt, fundingDeadline, fundingMaxPeople, historyPending, title, siteId, deployable, keyId, mediaServerId, mediaRoom, locked, hostSeatId, scheduledCallId, guestDigest, hostDigest, openedAt, joinWindowStartedAt, joinWindowCount }
+    accept { originalHostKind, messageProtocol, usageConfig, usageOperation, usageDigest, usageReservedCents, usageMeter, usageCostCents, fundingMode, fundingPassId, fundingStartedAt, fundingDeadline, fundingMaxPeople, historyPending, title, siteId, deployable, keyId, mediaServerId, mediaRoom, locked, hostSeatId, scheduledCallId, guestDigest, hostDigest, privateRoomId, openedAt, joinWindowStartedAt, joinWindowCount }
     stamp {
       id: args.roomId
       ownerUserId: actor.userId
@@ -196,6 +197,9 @@ mutation seat createCallsSeat {
   args {
 		 agentData string
     historyPending bool
+    privateCodeGeneration int
+    stillsOnly bool
+    toolCallAt datetime
     seatId  string!
     versionTime  datetime
     siteId  string!
@@ -217,7 +221,7 @@ mutation seat createCallsSeat {
     waitingSince  datetime
   }
   insert {
-    accept { agentData, historyPending, siteId, roomId, credentialId, identity, kind, displayName, host, status, confirmAdult, confirmNoMinors, participation, authorityAccepted, termsVersion, transcriptNotice, joinedAt, keyId, waitingSince }
+    accept { agentData, historyPending, privateCodeGeneration, stillsOnly, toolCallAt, siteId, roomId, credentialId, identity, kind, displayName, host, status, confirmAdult, confirmNoMinors, participation, authorityAccepted, termsVersion, transcriptNotice, joinedAt, keyId, waitingSince }
     stamp {
       id: args.seatId
       ownerUserId: actor.userId
@@ -231,6 +235,8 @@ mutation seat createCallsSeat {
 mutation seat updateCallsSeat {
   args {
     messageIdentity string @maxLength(128)
+    stillsOnly bool
+    toolCallAt datetime
 		 identity string
 		 agentData string
     historyPending bool
@@ -257,7 +263,7 @@ mutation seat updateCallsSeat {
     waitingSince  datetime
   }
   update {
-    accept { messageIdentity, identity, agentData, departureReceipt, departureKeepRunning, departureWrapUpAt, historyPending, credentialId, displayName, host, status, confirmAdult, confirmNoMinors, participation, authorityAccepted, termsVersion, transcriptNotice, joinedAt, leftAt, lastSeenAt, absentSince, letInAt, waitingSince }
+    accept { messageIdentity, stillsOnly, toolCallAt, identity, agentData, departureReceipt, departureKeepRunning, departureWrapUpAt, historyPending, credentialId, displayName, host, status, confirmAdult, confirmNoMinors, participation, authorityAccepted, termsVersion, transcriptNotice, joinedAt, leftAt, lastSeenAt, absentSince, letInAt, waitingSince }
     stamp {
       id: args.seatId
       createdAt: args.versionTime ?? now
@@ -448,6 +454,8 @@ mutation policy createCallsPolicy {
     reportsEnabled int
     reportMetadataDays int
     processingEnabled int
+    privateRooms int
+    cameraWatch int
   callConfiguration int
     usagePreview int
     simulatedFunding int
@@ -466,7 +474,7 @@ mutation policy createCallsPolicy {
     queuePoll  int
   }
   insert {
-    accept { siteId, reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll }
+    accept { siteId, reportsEnabled, reportMetadataDays, processingEnabled, privateRooms, cameraWatch, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll }
     stamp {
       id: args.policyId
       ownerUserId: actor.userId
@@ -484,6 +492,8 @@ mutation policy updateCallsPolicy {
     reportsEnabled int
     reportMetadataDays int
     processingEnabled int
+    privateRooms int
+    cameraWatch int
   callConfiguration int
     usagePreview int
     simulatedFunding int
@@ -502,7 +512,7 @@ mutation policy updateCallsPolicy {
     queuePoll  int
   }
   update {
-    accept { reportsEnabled, reportMetadataDays, processingEnabled, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll }
+    accept { reportsEnabled, reportMetadataDays, processingEnabled, privateRooms, cameraWatch, callConfiguration, usagePreview, simulatedFunding, requirePasskeys, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, guestInactiveDays, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll }
     stamp {
       id: args.policyId
       createdAt: args.versionTime ?? now
@@ -1280,5 +1290,62 @@ mutation bookingPage saveCallsBookingPage {
  insert {
   accept { siteId, keyId, settingsData }
   stamp { id: args.pageId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+
+
+/// Fenced native write of one saved private room, or of a Callkey's list of them: a whole new version each time, as the other native journals are written. actor.userId scoping is not the fix: only a person's own signed-in Callkey session, checked natively, reaches this construct, and what @serverOnly withholds is the WIRE.
+@actor
+@serverOnly
+mutation privateRoom saveCallsPrivateRoom {
+ args {
+  rowId string!
+  versionTime datetime!
+  siteId string!
+  keyId string!
+  kind string!
+  status string!
+  stateData string!
+  codeDigest string
+ }
+ insert {
+  accept { siteId, keyId, kind, status, stateData, codeDigest }
+  stamp { id: args.rowId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+
+/// Write one viewing's next lifecycle version under its version fence. No media or report body is accepted.
+/// actor.userId scoping is not the fix: every holder writes as the site owner, while native grant, room and seat checks bind the viewing to one approved agent.
+@serverOnly
+@actor
+mutation cameraViewing saveCallsCameraViewing {
+ args {
+  rowId string!
+  versionTime datetime!
+  siteId string!
+  keyId string!
+  stateData string!
+ }
+ insert {
+  accept { siteId, keyId, stateData }
+  stamp { id: args.rowId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}
+
+/// Write confirmed-address and notification-outcome metadata under its version fence.
+/// actor.userId scoping is not the fix: every Callkey writes as the site owner, and native passkey, key, grant and report-state checks must precede this write.
+@serverOnly
+@actor
+mutation cameraReportAddress saveCallsCameraReportAddress {
+ args {
+  rowId string!
+  versionTime datetime!
+  siteId string!
+  keyId string!
+  stateData string!
+ }
+ insert {
+  accept { siteId, keyId, stateData }
+  stamp { id: args.rowId, ownerUserId: actor.userId, createdAt: args.versionTime }
  }
 }

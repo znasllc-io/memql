@@ -16,7 +16,7 @@ import (
 // A nil state with a nil error means the account has none; each caller says what
 // that costs.
 func (s *Service) commerceStateChecked(ctx context.Context, site callrules.SiteRef, keyID string) (*commerceState, bool, error) {
-	c := s.commerceConfig()
+	c := s.commerceConfig(site.SiteID)
 	if !c.enabled() {
 		return nil, false, nil
 	}
@@ -142,7 +142,7 @@ func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verifi
 	return nil
 }
 func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.SiteRef, keyID string, cfg *callrules.CallConfiguration) error {
-	c := s.commerceConfig()
+	c := s.commerceConfig(site.SiteID)
 	if cfg != nil {
 		if err := s.familyConfigurationAllowed(ctx, site, keyID, *cfg); err != nil {
 			return err
@@ -171,8 +171,8 @@ func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.Sit
 	cost := (callrules.PreviewReservation(*cfg)*c.FulfillmentReserveBPS + 9999) / 10000
 	return s.commerceCapacity(ctx, c, 0, cost, 0, cfg.ParticipantLimit)
 }
-func (s *Service) commerceRegistrationAllowed(ctx context.Context) error {
-	c := s.commerceConfig()
+func (s *Service) commerceRegistrationAllowed(ctx context.Context, siteID string) error {
+	c := s.commerceConfig(siteID)
 	if !c.enabled() {
 		return nil
 	}
@@ -217,7 +217,7 @@ func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrul
 	return out
 }
 func (s *Service) commerceAccountSnapshot(ctx context.Context, site callrules.SiteRef, out *callrules.AccountResult, key *Key) error {
-	c := s.commerceConfig()
+	c := s.commerceConfig(site.SiteID)
 	if !c.enabled() {
 		return nil
 	}

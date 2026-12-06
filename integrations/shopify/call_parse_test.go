@@ -292,7 +292,7 @@ func TestGeneratedCallArgumentsAreDeclared(t *testing.T) {
 				continue
 			}
 			t.Errorf("%s: the connector passes %q, which the construct does not declare. It is not "+
-				"refused -- rejectUnknownArgs is gated behind the MCP boundary -- so the value is "+
+				"refused -- rejectUnknownArgs is gated behind the UTCP boundary -- so the value is "+
 				"silently discarded and the row never receives it (memql#3626).", site.fn, name)
 		}
 	}

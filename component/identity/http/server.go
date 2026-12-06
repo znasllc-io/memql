@@ -466,6 +466,12 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// code /auth/complete produces, so /oauth/token cannot tell which
 	// factor ran. Per-IP rate-limited and HTTPS-required inside the
 	// handlers.
+	mux.HandleFunc("POST /auth/webauthn/goal-plan/review", wrap(s.cors(s.handleGoalPlanReview)))
+	mux.HandleFunc("OPTIONS /auth/webauthn/goal-plan/review", wrap(s.cors(s.handleOptions)))
+	mux.HandleFunc("POST /auth/webauthn/goal-plan/begin", wrap(s.cors(s.handleGoalPlanBegin)))
+	mux.HandleFunc("OPTIONS /auth/webauthn/goal-plan/begin", wrap(s.cors(s.handleOptions)))
+	mux.HandleFunc("POST /auth/webauthn/goal-plan/finish", wrap(s.cors(s.handleGoalPlanFinish)))
+	mux.HandleFunc("OPTIONS /auth/webauthn/goal-plan/finish", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/callkey/begin", wrap(s.cors(s.handleCallkeyBegin)))
 	mux.HandleFunc("OPTIONS /auth/webauthn/callkey/begin", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/callkey/finish", wrap(s.cors(s.handleCallkeyFinish)))

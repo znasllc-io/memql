@@ -12,7 +12,7 @@
   2026-09-13; the table at the end of section 8 names them.
 - **What it is:** the index and the design for a program of five epics. A coding-agent
   app on a fleet machine (Claude Code or Codex, headless, with MemQL's tools reachable
-  over MCP) becomes a full door that a tool-needing step can be handed to (A); every
+  over UTCP) becomes a full door that a tool-needing step can be handed to (A); every
   action the app takes is recorded as rows of the work spine (B); recurring, validated
   step sequences are generalized into parameterized constructs by algorithms that spend
   no model (C); a construct climbs a certification ladder until it replays without a
@@ -29,7 +29,7 @@
   over; the energy and the tokens spent once are worth recording so they are not spent
   again.
 - **Repositories:** the engine half in `memql` (this record; `component/work`,
-  `component/worker`, `component/router`, `component/mcp`, `component/memql`'s authoring
+  `component/worker`, `component/router`, `component/utcp`, `component/memql`'s authoring
   pipeline, `integrations/agent/worker`, `integrations/work`, `integrations/planner`,
   `component/grpc/worker.proto`, `dsl/work`, `dsl/authoring`, `dsl/worker`, and the OS
   Work app under `clients/os`); the cockpit half in `memql-cockpit`
@@ -49,7 +49,7 @@ Six things the owner wants, in the owner's words made precise:
 
 1. **An app can do far more than answer a prompt.** Through Claude Code or Codex the
    platform reaches every tool those apps have -- a shell, a filesystem, the web, MemQL's
-   own tools over MCP -- and every model and effort level they expose. Today the router
+   own tools over UTCP -- and every model and effort level they expose. Today the router
    uses an app only as a model-call door for chat and structured calls and passes it
    over for a call that needs tool turns, so the OS's Ask stays dark on a cluster whose
    only door is a signed-in Claude Code. The design of 2026-09-06 (D3) drew that line
@@ -142,16 +142,16 @@ The design builds on seams that exist. Verified on 2026-09-13 against `main` at
 ### 2.3 The app session is a black box on purpose, and the wire is not
 
 - `AppSessionStart` carries session id, app, kind, prompt, inputs, workspace,
-  credential, MCP endpoint, limits, run id, step id, app session ref and
+  credential, UTCP endpoint, limits, run id, step id, app session ref and
   `response_schema_json`; `AppSessionChunk` carries `stream` (stdout, stderr, event)
   and a monotonic `seq`; `AppSessionEnd` carries exit code, usage, produced artifact ids,
   error and `result_json` (`component/grpc/worker.proto`).
 - `component/worker/runner.go` drains chunks into one flattened `transcript` string on
   `v1:worker:appSession`, bounded at 256 KiB, discarding stream and sequence. Event
   chunks are structured JSON from the harness and reach only a transient progress event.
-- The MCP node (`component/mcp/tool_surface.go`) exposes the engine's DSL tools 1:1 plus
+- The UTCP node (`component/utcp/tool_surface.go`) exposes the engine's DSL tools 1:1 plus
   `submit` and `next_task` for an app-session bearer, and writes no observation: the
-  recorder wraps the agent replier only, and nothing on the MCP path stamps a run.
+  recorder wraps the agent replier only, and nothing on the UTCP path stamps a run.
 - One session maps to at most one step (`appSession.runId`, `appSession.stepId`);
   `binding`, footprints, postcondition and symptom stay empty for delegated work.
 
@@ -166,7 +166,7 @@ id, a name and an input; user messages carrying `tool_result` with the matching 
 content and an error flag; and a terminal result with `structured_output`, usage, cost,
 turn count and session id. Codex's non-interactive mode emits items with ids and a
 completed status: `command_execution` (command, aggregated output, exit code),
-`file_change` (paths and kinds), `mcp_tool_call` (server, tool, arguments, result),
+`file_change` (paths and kinds), `utcp_tool_call` (server, tool, arguments, result),
 `agent_message`, `reasoning`. Both vendors declare their on-disk transcripts internal;
 the streamed events are the contract.
 
@@ -303,7 +303,7 @@ other than rows.
 
 When the router's chain resolves a call whose modality needs tool turns to an `app:`
 entry, the step is handed to an app session instead of the door being passed over. The
-step gets a `childRunId`; the session gets the prompt, inputs, workspace, MCP endpoint,
+step gets a `childRunId`; the session gets the prompt, inputs, workspace, UTCP endpoint,
 limits and response schema from the step; the step's result is the session's structured
 answer plus its produced artifacts. Chat and structured calls keep the model-call shape
 of the 2026-09-06 record. The 2026-09-06 D3 sentence survives for what it was about: a
@@ -509,7 +509,7 @@ the translation table and the recording shape are per app.
   continuing; the chain winner carries the app id. `component/memql`'s call site that
   receives a `session` winner opens the delegated step through
   `integrations/agent/worker`'s `CockpitAppExecutor.Run`, which today has no production
-  caller on this path, with the step's prompt, inputs, workspace, MCP endpoint, limits
+  caller on this path, with the step's prompt, inputs, workspace, UTCP endpoint, limits
   and response schema, and records `childRunId` on the step.
 - `component/grpc/worker.proto`: `level` on `AppSessionStart` and `ModelCallStart`;
   `model` and `effort` reported on `AppSessionEnd` and `ModelCallEnd`.
@@ -555,7 +555,7 @@ cockpit's pin moved in the same commit as its go.mod, as the pin file requires.
 **Engine (`memql`).**
 
 - `dsl/work/concepts.memql`: `step.stepType` gains the action names `exec`, `fs_write`,
-  `fs_read`, `fetch`, `mcp`, `app_answer`; `step.fingerprint` (an object: tool versions,
+  `fs_read`, `fetch`, `utcp`, `app_answer`; `step.fingerprint` (an object: tool versions,
   cwd digest, variables named by the harness, files-read digests) written once on the
   session's first step; `observation.data` gains `appActionId`, `sessionId`, `seq`, `cwd`,
   `exitCode`, `isError`, `argsRef`, `resultDigest`, `resultType`, `contentRefs[]`
@@ -570,9 +570,9 @@ cockpit's pin moved in the same commit as its go.mod, as the pin file requires.
   final `app_answer` step. stdout and stderr go to the transcript artifact, one Library
   file per session, referenced from the run; `v1:worker:appSession.transcript` and
   `transcriptBytes` are retired in favour of `transcriptArtifactId`.
-- `component/mcp`: the app-session bearer's credential label already names the session;
-  `callMCPTool` stamps a run context from it so an MCP call the app makes lands as an
-  `mcp` step with the tool's arguments and result digest, written by the same writer.
+- `component/utcp`: the app-session bearer's credential label already names the session;
+  `callUTCPTool` stamps a run context from it so an UTCP call the app makes lands as an
+  `utcp` step with the tool's arguments and result digest, written by the same writer.
   The `submit` and `next_task` tools are excluded from recording, being the protocol
   rather than the work.
 - File contents: an `fs_write` action's content and an `fs_read` action's content are
@@ -609,7 +609,7 @@ section could not have known:
   down as `RunSpec.RecordingRunId`; the writer opens one only when nothing did, which is
   the delegated-task path.
 - **`recordedSteps` on the session row is the SEQ ALLOCATOR both writers share.** This
-  section asks for an `mcp` step written by "the same writer", and a run's step order is
+  section asks for an `utcp` step written by "the same writer", and a run's step order is
   what a client sorts by -- two writers on two replicas cannot produce one order without
   shared state. The session row is the only state both can see, which is the argument
   `submit` already rests on, so each writer takes the count as its step's seq and writes
@@ -623,8 +623,8 @@ recorded on the run so a lifted procedure knows it is incomplete. A Library writ
 fails records `contentOmitted` on the observation and never fails the session.
 
 **Tests.** A runner test that a session of N actions writes N action steps and N
-observations with monotonic `seq` and one transcript artifact. An MCP test that a tool
-call under an app-session bearer writes an `mcp` step and that `submit` writes none. A
+observations with monotonic `seq` and one transcript artifact. An UTCP test that a tool
+call under an app-session bearer writes an `utcp` step and that `submit` writes none. A
 Library test that an `fs_write` content is content-addressed (two identical writes, one
 file) and owned by the machine's owner. A cross-node test that the rows written on the
 agent replica reach a subscription on the bff replica, in the existing forward hop
@@ -927,7 +927,7 @@ building it:
   agent for a worker target and on the workbench path for a workbench target; neither
   holds state a sibling replica would need. Feedback is written on the bff by the person
   and read on the agent by the sweeps, the same hop the other way.
-- **Authorization.** Composite owner tier everywhere; the MCP-recorded step is owned by
+- **Authorization.** Composite owner tier everywhere; the UTCP-recorded step is owned by
   the session's owner, resolved from the credential label, never from the call. Feedback
   is the owner's; account members' feedback is a later decision.
 - **No environment branching.** Nothing here names a deploy tier; the replay target is a

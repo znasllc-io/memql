@@ -27,7 +27,7 @@ import (
 type Surface struct {
 	ID           string
 	Slug         string
-	Kind         string // workbench | computer-use | mcp
+	Kind         string // workbench | computer-use | utcp
 	MachineID    string // for computer-use:<machineId>
 	Capabilities []string
 	Available    bool

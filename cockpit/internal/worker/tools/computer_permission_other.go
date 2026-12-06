@@ -8,3 +8,5 @@ func openPermissionPath(string, bool) (*os.File, error) { return nil, os.ErrPerm
 func permissionEntryMetadata(*os.File, string) (int64, os.FileMode, error) {
 	return 0, 0, os.ErrPermission
 }
+
+func writeReviewedFile(string, []byte) error { return os.ErrPermission }

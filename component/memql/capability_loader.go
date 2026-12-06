@@ -5,7 +5,7 @@ package memql
 //
 // A `capability` is a top-level, surface-backed declaration (ADR Decision
 // 4) with a dotted/namespaced name (integration.github.tagRelease,
-// fs.readFile, shell.script, http.get, mcp.<tool>). This file loads every
+// fs.readFile, shell.script, http.get, utcp.<tool>). This file loads every
 // declared capability's full dotted name from a DSL tree so the Gate-1
 // cross-reference pass (authoring_sandbox_crossref.go) can resolve
 // `use capabilities.<namespace-path>.{ verb }` imports against the declared

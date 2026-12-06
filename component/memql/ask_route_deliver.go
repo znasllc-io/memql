@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/language/parser"
@@ -99,13 +98,7 @@ func (e *MemQLEngine) askGoals(ctx context.Context, transcript askTranscript, in
 			}
 		}
 		request := askTurnRequest(opened)
-		title := runTitle(run)
-		if strings.TrimSpace(title) == "" {
-			title = opened.WorkTitle
-		}
-		if strings.TrimSpace(title) == "" {
-			title = request
-		}
+		title := askTurnWorkTitle(run, opened)
 		goals = append(goals, askRouteGoal{
 			ContinueVersion: continuation,
 			Handle:          "g" + strconv.Itoa(len(goals)+1),
@@ -120,6 +113,17 @@ func (e *MemQLEngine) askGoals(ctx context.Context, transcript askTranscript, in
 		})
 	}
 	return goals, nil
+}
+
+// A saved conversation can predate intake classification or have been interrupted
+// before it. Derive its title from the actual goal segment of a split request.
+func askTurnWorkTitle(run map[string]any, turn AskTurn) string {
+	classification, _ := run["classification"].(map[string]any)
+	intake := stringArg(classification, "workTitle")
+	if intake == "" {
+		intake = turn.WorkTitle
+	}
+	return work.DisplayTitle(askTurnRequest(turn), stringArg(run, "title"), intake)
 }
 
 // pendingRunApproval is the request run is parked on while it can still take

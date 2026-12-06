@@ -211,10 +211,10 @@ func TestIsDialableType(t *testing.T) {
 		{NodeTypeIdentity, true},
 		// memql#3450: agent nodes dial workbench for WorkbenchForwardRequest.
 		{NodeTypeWorkbench, true},
-		// The bff is the dialer, never the dialee; mcp is a protocol head that
+		// The bff is the dialer, never the dialee; utcp is a protocol head that
 		// nobody forwards to.
 		{NodeTypeBFF, false},
-		{NodeTypeMCP, false},
+		{NodeTypeUTCP, false},
 		{NodeType("nonsense"), false},
 		{NodeType(""), false},
 	}

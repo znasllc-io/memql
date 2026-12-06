@@ -55,7 +55,10 @@ const resultConcept = "v1:work:result"
 
 // Integration exposes the work capabilities.
 type Integration struct {
-	engine Engine
+	enrollHumanGoal       func(context.Context, string, string) error
+	goalTemplateInspector goalTemplateInspector
+	goalMachinePreparer   goalMachinePreparer
+	engine                Engine
 
 	// decisionGate takes the decision locks for the keys it is given, in the
 	// order given, with ONE acquisition: one transaction on one connection of
@@ -197,6 +200,7 @@ func New(engine Engine, logger *slog.Logger, database ...func() *bun.DB) *Integr
 	if len(database) > 0 {
 		i.bunDB = database[0]
 	}
+	i.enrollHumanGoal = i.registerHumanGoal
 	i.decisionGate = func(ctx context.Context, keys ...string) (func(), error) {
 		db, err := i.gatePool()
 		if err != nil {
@@ -352,6 +356,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 				"noPaidProviders": "bool -- inherited hard ceiling across every model modality",
 			},
 		},
+		{Name: "retryWorkPlanning", Description: "Retry the owner's failed planning attempt on its existing goal, using the source selected by the person.", Handler: i.handleRetryWorkPlanning},
 		{Name: "acceptGoalResults", Description: "Record the owner's acceptance of exact finished goal results and optional feedback, then close the goal. A running job cannot accept itself.", Handler: i.handleAcceptGoalResults},
 
 		{

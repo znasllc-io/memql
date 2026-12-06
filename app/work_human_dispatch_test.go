@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/znasllc-io/memql/component/automations"
+	workstate "github.com/znasllc-io/memql/component/work"
 )
 
 func TestHumanResumeReceiptRequiresTheAuthorizedGeneration(t *testing.T) {
@@ -41,5 +42,26 @@ func TestOutcomeRecoveryDispatchRequiresFailedReceiptAndSavedAnswer(t *testing.T
 				t.Fatalf("%s answer=%q ready=%v", status, answer, got)
 			}
 		}
+	}
+}
+
+func TestGoalPlanCanStartBeforeFirstStepAndResumeOnlyAfterStepSettlement(t *testing.T) {
+	plan := workstate.GoalPlan{RunID: "run"}
+	j := &automations.RunJournal{HumanResumeId: plan.ApprovalID("digest")}
+	if !humanResumeReceiptReady(j) {
+		t.Fatal("initial goal review did not start a run with no step receipts")
+	}
+	j.HasRunningStep = true
+	if humanResumeReceiptReady(j) {
+		t.Fatal("pre-dispatch approval could overlap a running step")
+	}
+	plan.StepKey = "edit"
+	j.HumanResumeId, j.HasRunningStep = plan.ApprovalID("new-digest"), false
+	if humanResumeReceiptReady(j) {
+		t.Fatal("in-step review resumed without its waiting step")
+	}
+	j.FailedStep, j.StepStates = "edit", map[string]automations.StepState{"edit": {Status: "waiting"}}
+	if !humanResumeReceiptReady(j) {
+		t.Fatal("signed revision did not resume its waiting step")
 	}
 }

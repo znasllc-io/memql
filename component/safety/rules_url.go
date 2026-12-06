@@ -120,7 +120,7 @@ func isPrivateOrLocal(ip net.IP) bool {
 // Returns a human-readable reason when true. Used by the engine's
 // validateWebhookHost to give the webhook tool an SSRF default-deny floor that
 // holds even when no allowlist is configured -- important once the engine is
-// network-exposed (the MCP node, memql#1561).
+// network-exposed (the UTCP node, memql#1561).
 func IsInternalNetworkHost(host string) (bool, string) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {

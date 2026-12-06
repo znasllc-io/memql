@@ -24,8 +24,8 @@ func TestProcedureEngineContracts(t *testing.T) {
 	t.Run("TestTheEngineToolRegistryClassifiesShippedTools", func(t *testing.T) {
 		testTheEngineToolRegistryClassifiesShippedTools(t, engine)
 	})
-	t.Run("TestAReplayedMCPToolIsDecidedAsItsRecordingWas", func(t *testing.T) {
-		testAReplayedMCPToolIsDecidedAsItsRecordingWas(t, engine)
+	t.Run("TestAReplayedUTCPToolIsDecidedAsItsRecordingWas", func(t *testing.T) {
+		testAReplayedUTCPToolIsDecidedAsItsRecordingWas(t, engine)
 	})
 	t.Run("TestTheProcedureIntegrationShipsWithItsCompileGate", func(t *testing.T) {
 		testTheProcedureIntegrationShipsWithItsCompileGate(t, engine)
@@ -226,14 +226,14 @@ func TestTheWorkbenchDispatcherIsInstalledOnlyWhereItReachesAWorkbench(t *testin
 		{node.NodeTypeWorkbench, true, true, true},
 		{node.NodeTypePlanner, false, false, false},
 		{node.NodeTypePlanner, true, false, true}, // forwards, or refuses no_workbench_peer
-		{node.NodeTypeMCP, false, false, false},
+		{node.NodeTypeUTCP, false, false, false},
 		{node.NodeTypeEdge, false, false, false},
 		{node.NodeTypeIdentity, false, false, false},
 		// WITH THE LOCAL FALLBACK, no peer means THIS node's own disk: the
 		// remote flag no longer asserts that the step runs on a workbench.
 		{node.NodeTypeBFF, true, true, false},
 		{node.NodeTypePlanner, true, true, false},
-		{node.NodeTypeMCP, true, true, false},
+		{node.NodeTypeUTCP, true, true, false},
 		{node.NodeTypeEdge, true, true, false},
 		{node.NodeTypeIdentity, true, true, false},
 		// The fallback without the remote flag changes nothing: it is only

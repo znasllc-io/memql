@@ -25,7 +25,7 @@ closure, +20 packages, every node binary +0.65%.
 
 That is a dependency bump wearing a refactor's clothes: it lands in a PR whose
 diff is `go.mod` files and file moves, reviewed as structural, and nobody looks
-at a version. Dependency bumps are dependabot's job and are reviewed as such.
+at a version. Dependency bumps are changes of their own and are reviewed as such.
 
 So each new module is seeded with the ROOT's requirement versions before it is
 tidied. `go mod tidy` does not upgrade a requirement that already satisfies the
@@ -334,8 +334,10 @@ def main():
     # needing only grpc's basics picks an older grpc than the root does. The
     # drift is invisible locally, because the workspace resolves the maximum
     # across modules and every build stays green over go.mod files that
-    # disagree. What notices is Dependabot, which reads each go.mod separately
-    # and opens one PR per (module, dependency) to close each gap.
+    # disagree. What notices is the module-boundaries lane, whose `go work sync`
+    # (scripts/ci/module-integrity.sh) fails on any go.mod it would change;
+    # Dependabot, reading each go.mod separately, used to open one PR per
+    # (module, dependency) to close each gap.
     #
     # AND RE-TIDY AFTER IT, to a joint fixed point.
     #

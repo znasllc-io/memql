@@ -278,7 +278,7 @@ func (s *store) currentProcedureHash(ctx context.Context, subject map[string]any
 // so the owner reaches the row through the caller's own actor and through
 // nothing else.
 func (s *store) createGoalRow(ctx context.Context, g goalSeed) error {
-	return s.writeInternal(ctx, "mutation "+call("createWorkGoal", withArgs(map[string]any{
+	args := map[string]any{
 		"goalId":             g.GoalId,
 		"statement":          g.Statement,
 		"origin":             g.Origin,
@@ -288,7 +288,11 @@ func (s *store) createGoalRow(ctx context.Context, g goalSeed) error {
 		"ceilings":           optMap(g.Ceilings),
 		"requestedVia":       g.RequestedVia,
 		"requestFingerprint": g.RequestFingerprint,
-	}, routingArg(g.Routing))))
+	}
+	if g.ParentRunID != "" {
+		args["parentRunId"] = g.ParentRunID
+	}
+	return s.writeInternal(ctx, "mutation "+call("createWorkGoal", withArgs(args, routingArg(g.Routing))))
 }
 
 // createRunRow inserts v1:work:run. Same @serverSet rule as the goal: the
@@ -408,6 +412,7 @@ func (s *store) createApprovalRow(ctx context.Context, a approvalSeed) error {
 // ---------------------------------------------------------------------------
 
 type goalSeed struct {
+	ParentRunID        string
 	RequestFingerprint string
 	GoalId             string
 	Statement          string

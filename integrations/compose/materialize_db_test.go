@@ -30,13 +30,19 @@ import (
 
 func materializeDBEngine(t *testing.T) *memql.MemQLEngine {
 	t.Helper()
+	e, _ := materializeDBEngineAndDB(t)
+	return e
+}
+
+func materializeDBEngineAndDB(t *testing.T) (*memql.MemQLEngine, *bun.DB) {
+	t.Helper()
 	dsn := dbtest.DSN()
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		dbtest.Unreachable(t, "materializer lifecycle", dsn, err)
-		return nil
+		return nil, nil
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
@@ -50,17 +56,17 @@ func materializeDBEngine(t *testing.T) *memql.MemQLEngine {
 	if err := e.Init(memorynodes.DefaultRegistry()); err != nil {
 		t.Fatal(err)
 	}
-	return e
+	return e, db
 }
 
-// gatedWork is the work spine as a node builds it: its write gates on a pool of
-// their own (database.NewGatePool, as the node's database opens GateDB;
-// memql#6022), never on the engine's.
-func gatedWork(t *testing.T, e *memql.MemQLEngine) *work.Integration {
+// The Work integration stores goal admission in the engine's request pool.
+// Its advisory gates hold connections from the node's separate gate pool.
+func materializeWorkEngine(t *testing.T) (*memql.MemQLEngine, *work.Integration) {
 	t.Helper()
-	w := work.New(e, e.Logger)
+	e, db := materializeDBEngineAndDB(t)
+	w := work.New(e, e.Logger, func() *bun.DB { return db })
 	w.SetGateDB(composeGatePool(t))
-	return w
+	return e, w
 }
 
 // composeGatePool opens one replica's write-gate pool.
@@ -75,9 +81,9 @@ func composeGatePool(t *testing.T) func() *sql.DB {
 }
 
 func TestMaterializeDB_SharedCompositionKeepsSourcesPrivate(t *testing.T) {
-	e := materializeDBEngine(t)
+	e, w := materializeWorkEngine(t)
 	i := New(e, e.Logger)
-	i.SetGoalOpener(gatedWork(t, e))
+	i.SetGoalOpener(w)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	owner, member := "compose-owner-"+suffix, "compose-member-"+suffix
 	account, group := "compose-account-"+suffix, "compose-group-"+suffix
@@ -155,10 +161,10 @@ func TestMaterializeDB_SharedCompositionKeepsSourcesPrivate(t *testing.T) {
 // actual template, argument binding, owner tier, work journal and terminal run
 // transition, which the in-memory pipeline tests cannot prove.
 func TestMaterializeDB_AcceptThenAdoptOnAnotherEngine(t *testing.T) {
-	accepting := materializeDBEngine(t)
+	accepting, w := materializeWorkEngine(t)
 	executing := materializeDBEngine(t)
 	accept := New(accepting, accepting.Logger)
-	accept.SetGoalOpener(gatedWork(t, accepting))
+	accept.SetGoalOpener(w)
 	worker := New(executing, executing.Logger)
 	if err := executing.RegisterIntegration(worker); err != nil {
 		t.Fatal(err)
@@ -366,10 +372,10 @@ func materializeRequestDB(t *testing.T, args materializeArgs, options ...request
 	for _, option := range options {
 		option(&setup)
 	}
-	accepting := materializeDBEngine(t)
+	accepting, w := materializeWorkEngine(t)
 	executing := materializeDBEngine(t)
 	accept := New(accepting, accepting.Logger)
-	accept.SetGoalOpener(work.New(accepting, accepting.Logger))
+	accept.SetGoalOpener(w)
 	if setup.reader != nil {
 		accept.SetSourceDownloader(setup.reader)
 	}
@@ -658,10 +664,10 @@ func TestMaterializeDB_BlankHTMLCSVAndJSONAreReadyWithOneFile(t *testing.T) {
 // saved to file. Nothing is written for a refused one, and a live folder is filed
 // into.
 func TestMaterializeDB_RefusesAFolderTheCallerCannotUse(t *testing.T) {
-	accepting := materializeDBEngine(t)
+	accepting, w := materializeWorkEngine(t)
 	other := materializeDBEngine(t)
 	accept := New(accepting, accepting.Logger)
-	accept.SetGoalOpener(work.New(accepting, accepting.Logger))
+	accept.SetGoalOpener(w)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	owner, stranger := "compose-folder-owner-"+suffix, "compose-folder-stranger-"+suffix
 	ownerCtx := auth.ContextWithUserActor(context.Background(), owner)

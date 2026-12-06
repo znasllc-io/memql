@@ -429,7 +429,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 	}
 	startedAt := d.clock()
 	if req.Purpose == "" && req.RunId != "" && d.destination != nil {
-		if err := d.destination.CheckExecutionDestination(ctx, req.RunId, "computer"); err != nil {
+		if err := checkMachineDestination(ctx, d.destination, req, "", req.RequireLabels["machineId"]); err != nil {
+			if errors.Is(err, permission.ErrGoalReviewRequired) {
+				return d.waitForMachineReview(ctx, req), nil
+			}
 			code := "execution_destination_unavailable"
 			var required *memqlengine.ExecutionDestinationRequired
 			if errors.As(err, &required) {
@@ -439,10 +442,22 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 		}
 	}
 
-	if req.Purpose == "" && d.permissions != nil {
+	if req.Purpose == "" && req.Tool != "workerStatus" && d.permissions != nil {
 		if rc, ok := common.RunFromContext(ctx); ok && rc.GoalId != "" {
 			grant, err := d.permissions.Find(ctx, permissionRequest(req))
-			if err != nil {
+			if errors.Is(err, permission.ErrGoalSupplementalRequired) {
+				checker, ok := d.permissions.(goalMachineChecker)
+				if !ok || permission.SupplementalKind(permissionRequest(req)) == "exact_command" {
+					return Result{ErrorCode: "denied_no_per_task_approval", ErrorMessage: "This command needs its own exact permission. Use requestComputerUseScope with the command, working directory and timeout.", RefusedBeforeStart: true, RefusedByGate: true}, nil
+				}
+				scope, checkErr := checker.GoalMachineSessionScope(ctx, permissionRequest(req), "", req.RequireLabels)
+				if checkErr != nil || !scopeAllows(scope, actionRequiredScope(req.Tool, req.Action).Scope) {
+					return Result{ErrorCode: "denied_no_per_task_approval", ErrorMessage: "Request the explicit computer session for this action and machine using requestComputerUseScope.", RefusedBeforeStart: true, RefusedByGate: true}, nil
+				}
+			} else if err != nil {
+				if errors.Is(err, permission.ErrGoalReviewRequired) {
+					return d.waitForMachineReview(ctx, req), nil
+				}
 				return Result{ErrorCode: "computer_permission_unavailable", ErrorMessage: err.Error(), RefusedBeforeStart: true, RefusedByGate: true}, nil
 			}
 			req.computerPermission = grant
@@ -520,7 +535,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, req Request) (Result, error) 
 		plan.RequireActionContract(permission.Contract, permission.Version)
 		kept := plan.Candidates[:0]
 		for _, cand := range plan.Candidates {
-			if sameSubject(cand.RegistrationId, req.computerPermission.Scope.RegistrationID) && cand.MachineId == req.computerPermission.Scope.MachineID {
+			if permission.SameRegistrationID(cand.RegistrationId, req.computerPermission.Scope.RegistrationID) && cand.MachineId == req.computerPermission.Scope.MachineID {
 				kept = append(kept, cand)
 			}
 		}
@@ -812,11 +827,14 @@ func (d *Dispatcher) attemptLocal(
 	}
 	defer w.Release(capability)
 	if req.Purpose == "" && req.RunId != "" && d.destination != nil {
-		if err := d.destination.CheckExecutionDestination(dispatchCtx, req.RunId, "computer"); err != nil {
+		if err := checkMachineDestination(dispatchCtx, d.destination, req, w.RegistrationId, w.LabelsSnapshot()["machineId"]); err != nil {
 			return Result{ErrorCode: "execution_destination_requires_permission", ErrorMessage: err.Error()}, ForwardRefusedBeforeStart
 		}
 	}
 
+	if err := checkGoalMachineAdmission(dispatchCtx, d.permissions, d.store, req, w, capability); err != nil {
+		return Result{ErrorCode: "goal_machine_review_required", ErrorMessage: err.Error()}, ForwardRefusedBeforeStart
+	}
 	if req.computerPermission != nil {
 		constraint, err := claimComputerPermission(dispatchCtx, d.permissions, req, w)
 		if err != nil {
@@ -852,6 +870,9 @@ func (d *Dispatcher) attemptLocal(
 	activity.running()
 	res, err := w.DispatchWithStream(dispatchCtx, envelope, onChunk)
 	out := translateResult(envelope.GetCallId(), res, err)
+	if releaseErr := releaseRefusedGoalClaim(dispatchCtx, d.permissions, req, out, err); releaseErr != nil {
+		d.logger.Error("could not release refused goal action", "error", releaseErr)
+	}
 	if out.OK {
 		activity.end("succeeded")
 	} else if dispatchCtx.Err() != nil {

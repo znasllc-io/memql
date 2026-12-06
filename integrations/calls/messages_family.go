@@ -15,7 +15,7 @@ func (s *Service) messageFamilyRecipients(ctx context.Context, room roomRow, sea
 	if !familyRoom(room) {
 		return recipients, nil
 	}
-	if !s.familyAvailable() {
+	if !s.familyAvailable(room.SiteID) {
 		return nil, accountRefusal("family_unavailable")
 	}
 	fresh := memql.ContextWithFreshRead(ctx)

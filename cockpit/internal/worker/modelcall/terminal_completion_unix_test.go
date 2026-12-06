@@ -24,7 +24,12 @@ import (
 
 type failedDeliveryRecorder struct{ *recorder }
 
-func (*failedDeliveryRecorder) SendModelCallDelta(string, uint64, string, bool) error {
+// Reject content delivery only. A keepalive may precede the first runtime
+// frame and must not cancel the call before the frame under test arrives.
+func (r *failedDeliveryRecorder) SendModelCallDelta(requestID string, seq uint64, content string, keepalive bool) error {
+	if keepalive {
+		return r.recorder.SendModelCallDelta(requestID, seq, content, keepalive)
+	}
 	return errors.New("cluster delivery failed")
 }
 

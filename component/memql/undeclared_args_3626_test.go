@@ -21,7 +21,7 @@ import (
 //   - the caller-supplied undeclared name, which is BOUND AND WRITTEN while
 //     bypassing @required / type / @enum / @pattern, because
 //     validateFunctionArgs iterates DECLARED fields and rejectUnknownArgs is
-//     gated behind the MCP boundary.
+//     gated behind the UTCP boundary.
 
 func undeclaredArgsRegistry() memoryNodes.Registry {
 	return newMemoryRegistry(map[string]*memoryNodes.Concept{

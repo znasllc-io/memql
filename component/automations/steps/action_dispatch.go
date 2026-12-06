@@ -13,7 +13,7 @@ import (
 
 // CapabilityDispatcher invokes a single external capability (the authored-
 // action backend, memql#2218). The capability name selects the namespace
-// (shell.* / fs.* / http.* / integration.* / mcp.*); args is the rendered
+// (shell.* / fs.* / http.* / integration.* / utcp.*); args is the rendered
 // argTemplate. It returns the capability's result (decoded to a Go value) or
 // an error. A dispatcher runs on a SINGLE default surface for now -- surface
 // resolution lands with the surface-aware trust ladder later.
@@ -22,13 +22,13 @@ type CapabilityDispatcher interface {
 }
 
 // engineToolInvoker is the slice of the MemQL engine the default dispatcher
-// needs for integration.* / mcp.* capabilities (they resolve to engine tools).
+// needs for integration.* / utcp.* capabilities (they resolve to engine tools).
 type engineToolInvoker interface {
 	ExecuteToolByName(ctx context.Context, name string, args map[string]any) (string, error)
 }
 
 // defaultDispatcher dispatches authored-action capabilities by namespace.
-// fs.* / http.* run directly on the local surface; integration.* / mcp.*
+// fs.* / http.* run directly on the local surface; integration.* / utcp.*
 // resolve to engine tools via ExecuteToolByName. It is deterministic given
 // deterministic inputs + backend, which is what makes an authored action
 // replay token-free and fingerprint-verifiable.
@@ -46,7 +46,7 @@ type defaultDispatcher struct {
 }
 
 // newDefaultDispatcher builds the default capability dispatcher bound to the
-// engine (for integration.* / mcp.*) with the capability-script runner wired in
+// engine (for integration.* / utcp.*) with the capability-script runner wired in
 // for shell.* (I8, #2222).
 func newDefaultDispatcher(engine engineToolInvoker) *defaultDispatcher {
 	return &defaultDispatcher{engine: engine, script: newCapabilityScriptRunner()}
@@ -62,7 +62,7 @@ func (d *defaultDispatcher) Invoke(ctx context.Context, capability string, args 
 		return d.httpRequest(ctx, http.MethodGet, args)
 	case capability == "http.post":
 		return d.httpRequest(ctx, http.MethodPost, args)
-	case strings.HasPrefix(capability, "integration."), strings.HasPrefix(capability, "mcp."):
+	case strings.HasPrefix(capability, "integration."), strings.HasPrefix(capability, "utcp."):
 		return d.engineTool(ctx, capability, args)
 	case strings.HasPrefix(capability, "shell."):
 		// The capability-script runner (I8, #2222): a shell capability names an
@@ -73,7 +73,7 @@ func (d *defaultDispatcher) Invoke(ctx context.Context, capability string, args 
 		}
 		return d.script.Invoke(ctx, args)
 	default:
-		return nil, fmt.Errorf("capability %q is not supported by the default dispatcher (supported: fs.readFile, fs.writeFile, http.get, http.post, shell.* via the capability-script runner, integration.*, mcp.*)", capability)
+		return nil, fmt.Errorf("capability %q is not supported by the default dispatcher (supported: fs.readFile, fs.writeFile, http.get, http.post, shell.* via the capability-script runner, integration.*, utcp.*)", capability)
 	}
 }
 

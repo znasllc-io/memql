@@ -281,10 +281,20 @@ type roomRow struct {
 	// recording began. Every borrow made for the room's rows is marked with it
 	// (ownerContext), beside OwnerUserID, which is the same person as the site's owner.
 	AccountID string
+	// PrivateRoomID is the saved private room this call is a visit of, bare, or "" for
+	// every other call. It is written when the room is created and by no update, and it
+	// is what every closure of a private call reads (private; private_visit.go).
+	PrivateRoomID string
 }
 
 // open is the concept's rule: an absent status reads as open.
 func (r roomRow) open() bool { return r.Status != "ended" }
+
+// private reports whether the call is a visit of a saved private room: the mark every
+// closure of a private call reads (private_visit.go's file note). It is a field of its
+// own, and not part of the call's configuration, so a configuration that cannot be read
+// can never make a private call read as an ordinary one.
+func (r roomRow) private() bool { return r.PrivateRoomID != "" }
 
 func roomFromRow(r map[string]any) roomRow {
 	return roomRow{
@@ -306,6 +316,7 @@ func roomFromRow(r map[string]any) roomRow {
 		EndReason:        rowString(r, "endReason"),
 		Title:            rowString(r, "title"),
 		ShareSeatID:      memql.BareShortId(rowString(r, "shareSeatId")),
+		PrivateRoomID:    memql.BareShortId(rowString(r, "privateRoomId")),
 		Locked:           rowBool(r, "locked"),
 		OpenedAt:         rowTime(r, "openedAt"),
 		HostLeftAt:       rowTime(r, "hostLeftAt"),
@@ -364,12 +375,14 @@ func (s *Store) openRoomsForKey(ctx context.Context, owner, siteAccount, keyID s
 
 // newRoom is what a room's create writes: digests of its links, never the links. A booked
 // call's room names its booking and opens locked, and has no host seat when a guest
-// opened it.
+// opened it. A private room's visit names its saved room, carries no digest at all,
+// because it has no links, and opens locked.
 type newRoom struct {
 	OriginalHostKind string
 	roomFunding
 	ID, SiteID, Deployable, KeyID, MediaServerID, MediaRoom, HostSeatID string
 	GuestDigest, HostDigest, ScheduledCallID, Title                     string
+	PrivateRoomID                                                       string
 	Locked                                                              bool
 	OpenedAt                                                            time.Time
 	Window                                                              callrules.JoinWindow
@@ -384,16 +397,16 @@ func (s *Store) createRoom(ctx context.Context, owner, siteAccount string, n new
 		"keyId":               n.KeyID,
 		"mediaServerId":       n.MediaServerID,
 		"mediaRoom":           n.MediaRoom,
-		"guestDigest":         n.GuestDigest,
-		"hostDigest":          n.HostDigest,
 		"openedAt":            versionStamp(n.OpenedAt),
 		"joinWindowStartedAt": versionStamp(n.Window.StartedAt),
 		"joinWindowCount":     n.Window.Count,
 		"versionTime":         versionStamp(versionTime),
 	}
 	// Absent rather than empty: a room a guest opened has no host seat yet, an ad hoc
-	// call's names no booking, and a deployable may have no name.
-	for name, value := range map[string]string{"originalHostKind": n.OriginalHostKind, "deployable": n.Deployable, "hostSeatId": n.HostSeatID, "scheduledCallId": n.ScheduledCallID, "title": n.Title} {
+	// call's names no booking, and a deployable may have no name. A PRIVATE CALL HAS NO
+	// LINK, so it stores no digest of one: every other opening hands createRoom both
+	// digests, and a private opening hands it neither (openRoom).
+	for name, value := range map[string]string{"originalHostKind": n.OriginalHostKind, "deployable": n.Deployable, "hostSeatId": n.HostSeatID, "scheduledCallId": n.ScheduledCallID, "title": n.Title, "guestDigest": n.GuestDigest, "hostDigest": n.HostDigest, "privateRoomId": n.PrivateRoomID} {
 		if value != "" {
 			args[name] = value
 		}
@@ -470,6 +483,9 @@ type seatRow struct {
 	DepartureKeepRunning                                                 bool
 	DepartureWrapUpAt                                                    time.Time
 	HistoryPending                                                       bool
+	StillsOnly                                                           bool
+	ToolCallAt                                                           time.Time
+	PrivateCodeGeneration                                                int
 	ID, RoomID, Identity, Kind, DisplayName, Status, TermsVersion, KeyID string
 	CredentialID                                                         string
 	Participation                                                        string
@@ -500,34 +516,37 @@ func (r seatRow) passesLock() bool { return r.Host || !r.LetInAt.IsZero() }
 
 func seatFromRow(r map[string]any) seatRow {
 	return seatRow{
-		MessageIdentity:      rowString(r, "messageIdentity"),
-		AgentData:            rowString(r, "agentData"),
-		DepartureReceipt:     rowString(r, "departureReceipt"),
-		DepartureKeepRunning: rowBool(r, "departureKeepRunning"),
-		DepartureWrapUpAt:    rowTime(r, "departureWrapUpAt"),
-		HistoryPending:       rowBool(r, "historyPending"),
-		ID:                   memql.BareShortId(rowString(r, "id")),
-		RoomID:               memql.BareShortId(rowString(r, "roomId")),
-		Identity:             rowString(r, "identity"),
-		CredentialID:         rowString(r, "credentialId"),
-		Kind:                 rowString(r, "kind"),
-		DisplayName:          rowString(r, "displayName"),
-		Status:               rowString(r, "status"),
-		TermsVersion:         rowString(r, "termsVersion"),
-		TranscriptNotice:     rowString(r, "transcriptNotice"),
-		KeyID:                memql.BareShortId(rowString(r, "keyId")),
-		Host:                 rowBool(r, "host"),
-		ConfirmAdult:         rowBool(r, "confirmAdult"),
-		ConfirmNoMinors:      rowBool(r, "confirmNoMinors"),
-		Participation:        rowString(r, "participation"),
-		AuthorityAccepted:    rowBool(r, "authorityAccepted"),
-		JoinedAt:             rowTime(r, "joinedAt"),
-		LeftAt:               rowTime(r, "leftAt"),
-		LastSeenAt:           rowTime(r, "lastSeenAt"),
-		AbsentSince:          rowTime(r, "absentSince"),
-		LetInAt:              rowTime(r, "letInAt"),
-		WaitingSince:         rowTime(r, "waitingSince"),
-		Version:              rowTime(r, "createdAt"),
+		MessageIdentity:       rowString(r, "messageIdentity"),
+		AgentData:             rowString(r, "agentData"),
+		DepartureReceipt:      rowString(r, "departureReceipt"),
+		DepartureKeepRunning:  rowBool(r, "departureKeepRunning"),
+		DepartureWrapUpAt:     rowTime(r, "departureWrapUpAt"),
+		HistoryPending:        rowBool(r, "historyPending"),
+		PrivateCodeGeneration: rowInt(r, "privateCodeGeneration"),
+		StillsOnly:            rowBool(r, "stillsOnly"),
+		ToolCallAt:            rowTime(r, "toolCallAt"),
+		ID:                    memql.BareShortId(rowString(r, "id")),
+		RoomID:                memql.BareShortId(rowString(r, "roomId")),
+		Identity:              rowString(r, "identity"),
+		CredentialID:          rowString(r, "credentialId"),
+		Kind:                  rowString(r, "kind"),
+		DisplayName:           rowString(r, "displayName"),
+		Status:                rowString(r, "status"),
+		TermsVersion:          rowString(r, "termsVersion"),
+		TranscriptNotice:      rowString(r, "transcriptNotice"),
+		KeyID:                 memql.BareShortId(rowString(r, "keyId")),
+		Host:                  rowBool(r, "host"),
+		ConfirmAdult:          rowBool(r, "confirmAdult"),
+		ConfirmNoMinors:       rowBool(r, "confirmNoMinors"),
+		Participation:         rowString(r, "participation"),
+		AuthorityAccepted:     rowBool(r, "authorityAccepted"),
+		JoinedAt:              rowTime(r, "joinedAt"),
+		LeftAt:                rowTime(r, "leftAt"),
+		LastSeenAt:            rowTime(r, "lastSeenAt"),
+		AbsentSince:           rowTime(r, "absentSince"),
+		LetInAt:               rowTime(r, "letInAt"),
+		WaitingSince:          rowTime(r, "waitingSince"),
+		Version:               rowTime(r, "createdAt"),
 	}
 }
 
@@ -563,6 +582,9 @@ func (s *Store) seatsForRoom(ctx context.Context, owner, siteAccount, roomID str
 type newSeat struct {
 	ID, SiteID, RoomID, Identity, Kind, DisplayName, Status, KeyID string
 	CredentialID                                                   string
+	PrivateCodeGeneration                                          int
+	StillsOnly                                                     bool
+	ToolCallAt                                                     time.Time
 	Host                                                           bool
 	Confirm                                                        callrules.Confirmation
 	JoinedAt                                                       time.Time
@@ -570,21 +592,24 @@ type newSeat struct {
 
 func (s *Store) createSeat(ctx context.Context, owner, siteAccount string, n newSeat, versionTime time.Time) error {
 	args := map[string]any{
-		"historyPending":    n.KeyID != "" && !n.JoinedAt.IsZero(),
-		"seatId":            n.ID,
-		"siteId":            n.SiteID,
-		"roomId":            n.RoomID,
-		"identity":          n.Identity,
-		"kind":              n.Kind,
-		"displayName":       n.DisplayName,
-		"host":              n.Host,
-		"status":            n.Status,
-		"confirmAdult":      n.Confirm.Adult,
-		"confirmNoMinors":   n.Confirm.NoMinors,
-		"participation":     n.Confirm.Participation,
-		"authorityAccepted": n.Confirm.AuthorityAccepted,
-		"termsVersion":      n.Confirm.Terms,
-		"versionTime":       versionStamp(versionTime),
+		"historyPending":        n.KeyID != "" && !n.JoinedAt.IsZero(),
+		"privateCodeGeneration": n.PrivateCodeGeneration,
+		"stillsOnly":            n.StillsOnly,
+		"toolCallAt":            versionStamp(n.ToolCallAt),
+		"seatId":                n.ID,
+		"siteId":                n.SiteID,
+		"roomId":                n.RoomID,
+		"identity":              n.Identity,
+		"kind":                  n.Kind,
+		"displayName":           n.DisplayName,
+		"host":                  n.Host,
+		"status":                n.Status,
+		"confirmAdult":          n.Confirm.Adult,
+		"confirmNoMinors":       n.Confirm.NoMinors,
+		"participation":         n.Confirm.Participation,
+		"authorityAccepted":     n.Confirm.AuthorityAccepted,
+		"termsVersion":          n.Confirm.Terms,
+		"versionTime":           versionStamp(versionTime),
 	}
 	if data := agentPresentation(ctx); data != "" && n.Kind == string(callrules.KindAgent) {
 		args["agentData"] = data

@@ -39,6 +39,7 @@ type Site struct {
 	// refused rather than run under a synthetic actor. Nothing else on the
 	// serving path reads it.
 	OwnerUserID string
+	AccountID   string
 
 	// ShopperForms mounts this deployable's SHOPPER SURFACE on its own
 	// origin (epic memql#5532, issue memql#5551): the forms and reads the
@@ -176,7 +177,8 @@ type Site struct {
 	// (siteFromRow): the write guard admits nothing else, and a raw row that
 	// slipped one past it must not put a number where a bundle reads a
 	// string.
-	Settings map[string]string
+	Settings        map[string]string
+	SandboxSettings map[string]string
 
 	// StoreSettings is the site row's per-store runtime settings (memql#5602):
 	// for each store id, BARE, the plain string values that belong to that
@@ -377,7 +379,7 @@ func (r *resolver) Resolve(ctx context.Context, hostname string) (*Site, error) 
 			lookup = production
 		}
 		site, err := r.exec.SiteByHostname(ctx, lookup)
-		if testing && site != nil && (site.Kind != storefrontKind || normalizeHost(site.Hostname) != production || site.SystemOwned) {
+		if testing && site != nil && (!frontdoor.WebSandboxKind(site.Kind) || normalizeHost(site.Hostname) != production || site.SystemOwned) {
 			site = nil
 		}
 		if err != nil {

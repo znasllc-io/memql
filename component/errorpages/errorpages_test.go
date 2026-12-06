@@ -81,7 +81,7 @@ func TestClassifyHost(t *testing.T) {
 		// about itself on the hosts below.
 		{"api", "api.memql.example", testDomain, KindPlatform},
 		{"identity", "identity.memql.example", testDomain, KindPlatform},
-		{"mcp", "mcp.memql.example", testDomain, KindPlatform},
+		{"utcp", "utcp.memql.example", testDomain, KindPlatform},
 		{"os", "os.memql.example", testDomain, KindPlatform},
 		{"vscode", "vscode.memql.example", testDomain, KindPlatform},
 		{"os in upper case with a port", "OS.Memql.Example:443", testDomain, KindPlatform},

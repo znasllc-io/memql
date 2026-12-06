@@ -443,7 +443,7 @@ func EmailInstallationChoicesBuild(args EmailInstallationChoicesArgs) string {
 	return b.String()
 }
 
-// EngineNodeTypes -- Canonical ENGINE node-type list the deploy bundle builds + places: identity, bff, agent, planner, workbench, mcp, edge. No product-carrier nodes (carrier/product layer, shipped by their own repos).
+// EngineNodeTypes -- Canonical ENGINE node-type list the deploy bundle builds + places: identity, bff, agent, planner, workbench, utcp, edge. No product-carrier nodes (carrier/product layer, shipped by their own repos).
 type EngineNodeTypesArgs struct {
 }
 

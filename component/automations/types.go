@@ -64,7 +64,7 @@ type Automation struct {
 	// reachable only from automation execution". True, and not sufficient --
 	// automation execution includes automations whose body the CALLER
 	// SUPPLIED. RunBundleDryRun compiles submitted source and drives the real
-	// Executor, so MCP run_inline_automation and the planner's LLM-emitted
+	// Executor, so UTCP run_inline_automation and the planner's LLM-emitted
 	// bundle could each wrap a @serverOnly read in a step and have it run
 	// with internal origin.
 	//
@@ -130,10 +130,10 @@ type Automation struct {
 	// Enabled controls whether this automation is active. Defaults to true.
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// MCPPromoted is true when the automation carries @mcp: it is promoted into
-	// its own first-class MCP tool rather than only being reachable through the
+	// UTCPPromoted is true when the automation carries @utcp: it is promoted into
+	// its own first-class UTCP tool rather than only being reachable through the
 	// generic run_automation dispatcher (epic memql#1529 Phase 4 #1534).
-	MCPPromoted bool `json:"mcpPromoted,omitempty"`
+	UTCPPromoted bool `json:"utcpPromoted,omitempty"`
 
 	// Template is true when the automation carries @template: it is invoked
 	// by a v1:work:run that named it, and is never fired by the graph

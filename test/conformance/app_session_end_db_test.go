@@ -118,7 +118,7 @@ func TestAppSessionEndWithoutAResultReachesItsTerminalStatus(t *testing.T) {
 }
 
 // TestAppSessionEndKeepsASubmittedResult is design D7's half of the same
-// write: an app that submitted its answer over MCP mid-run, and a harness that
+// write: an app that submitted its answer over UTCP mid-run, and a harness that
 // had nothing to add at end. The end must not blank the answer.
 func TestAppSessionEndKeepsASubmittedResult(t *testing.T) {
 	env := appSessionEnv(t)
@@ -126,7 +126,7 @@ func TestAppSessionEndKeepsASubmittedResult(t *testing.T) {
 	owner := appSessionOwner("end-submitted")
 	sessionId := openAppSession(t, store, owner, "end-submitted")
 
-	// The `submit` MCP tool's write, as the app's own credential makes it:
+	// The `submit` UTCP tool's write, as the app's own credential makes it:
 	// caller-scoped, under the owning user's actor.
 	submit := "mutation submitAppSessionResult(sessionId: " + langparser.QuoteString(sessionId) +
 		`, result: {"answer": "forty-two"}, submittedAt: ` + langparser.QuoteString(time.Now().UTC().Format(time.RFC3339)) + ")"
@@ -153,7 +153,7 @@ func TestAppSessionEndKeepsASubmittedResult(t *testing.T) {
 	}
 }
 
-// TestAStatuslessProgressWriteKeepsTheStatus: the MCP node's seq allocator
+// TestAStatuslessProgressWriteKeepsTheStatus: the UTCP node's seq allocator
 // (ClaimRecordingSlot) names no status, and it can land AFTER the session
 // ended -- an app that calls `submit` and exits races its own end. A default
 // of `running` on that write resurrected the terminal row.
@@ -166,7 +166,7 @@ func TestAStatuslessProgressWriteKeepsTheStatus(t *testing.T) {
 	// either -- `running` means the first chunk arrived, and a heartbeat is
 	// not a chunk.
 	// The progress write names only the session, so it runs under the actor
-	// the caller already holds -- the runner's and the MCP node's contexts
+	// the caller already holds -- the runner's and the UTCP node's contexts
 	// both carry the owner's.
 	asOwner := auth.ContextWithUserActor(context.Background(), owner)
 	live := openAppSession(t, store, owner, "progress-live")
@@ -199,7 +199,7 @@ func TestAStatuslessProgressWriteKeepsTheStatus(t *testing.T) {
 	}
 	row := appSessionRow(t, env, owner, ended)
 	if row["status"] != workerservice.AppSessionStatusEnded {
-		t.Fatalf("status = %v after a late MCP claim, want ended -- the claim resurrected a finished session", row["status"])
+		t.Fatalf("status = %v after a late UTCP claim, want ended -- the claim resurrected a finished session", row["status"])
 	}
 	if got, _ := row["recordedSteps"].(float64); int(got) != slot.Seq+1 {
 		t.Errorf("recordedSteps = %v, want %d: the claim must still advance the allocator", row["recordedSteps"], slot.Seq+1)

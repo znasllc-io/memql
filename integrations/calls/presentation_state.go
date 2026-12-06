@@ -46,6 +46,9 @@ func (s *Service) presentationAdmissionForSeats(ctx context.Context, r roomRow, 
 		return p, base, e
 	}
 	base.CanPublishData = base.CanPublishData && r.MessageProtocol != callrules.MessageProtocol
+	if seat.PrivateCodeGeneration > 0 {
+		base.CanPublish, base.Sources = true, []string{"microphone"}
+	}
 	if !seat.occupying() || seat.RoomID != r.ID {
 		return p, base, accountRefusal("presentation_admission_changed")
 	}
@@ -365,6 +368,21 @@ func (s *Service) currentMediaGrantForSeats(ctx context.Context, r roomRow, b me
 	base.CanPublishData = base.CanPublishData && r.MessageProtocol != callrules.MessageProtocol
 	if b.Kind == string(callrules.KindSampler) {
 		return base, nil
+	}
+	var privateGuest *seatRow
+	if seats != nil {
+		for _, seat := range *seats {
+			if seat.ID == b.SeatID && seat.PrivateCodeGeneration > 0 {
+				privateGuest = &seat
+			}
+		}
+	} else if seat, err := s.store.seatByID(ctx, r.OwnerUserID, r.AccountID, b.SeatID); err != nil {
+		return base, err
+	} else if seat != nil && seat.PrivateCodeGeneration > 0 {
+		privateGuest = seat
+	}
+	if privateGuest != nil {
+		base.CanPublish, base.Sources = true, []string{"microphone"}
 	}
 	v, e := s.store.workflowState(ctx, r.OwnerUserID, r.AccountID, workflowStateID(r.SiteID, "run", r.ID))
 	if e != nil {

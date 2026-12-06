@@ -102,7 +102,7 @@ Where the case goes, by what it is about:
 | The parser panicked on an input | `2026/fuzz/`, or the package's own `testdata/fuzz/<Target>/` |
 
 **The differential lane is REQUIRED** (memql#5386). It runs in the
-`mcp-conformance` job with `MEMQL_DIFFERENTIAL_REQUIRED=1`, and a disagreement
+`utcp-conformance` job with `MEMQL_DIFFERENTIAL_REQUIRED=1`, and a disagreement
 between the SQL lowering and the in-process evaluator fails it. The lane draws
 its expressions from the corpus plus a deterministic grammar-driven generator,
 so its seed is printed on the summary line: a red on a hosted runner is

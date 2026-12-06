@@ -3,23 +3,18 @@ package edge
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
-// Preview access is a short-lived, site-scoped credential. Storefront Testing
-// uses a separate stable hostname and the current published bundle, with only
-// Store replaced by the Testing binding. Production ignores preview cookies.
-// A missing, invalid, expired or revoked grant on Testing returns 401; it never
-// falls through to Production. Publishing a design updates both destinations
-// without ending an otherwise valid Testing session.
-//
-// Non-storefront deployables retain candidate previews on their own origin:
-// a valid grant substitutes both BundleRef and Store, and must still name the
-// current candidate. Invalid grants fall through to the ordinary public path.
+// Sandbox access depends on the browser proof, the originating MemQL sign-in,
+// and current account membership for this deployable.
 
 // PreviewExecutor is the engine seam this file needs, and it is DELIBERATELY
 // SEPARATE from QueryExecutor.
@@ -52,6 +47,9 @@ type PreviewExecutor interface {
 // hand, and a field carried for no reader is one more place a credential's
 // stored form can reach a log line.
 type PreviewGrant struct {
+	IdentitySessionID string
+	IdentityEpoch     int64
+	OwnerUserID       string
 	// ID is the bare grant row id.
 	ID string
 	// SiteID is the deployable this grant previews. The edge compares it
@@ -171,7 +169,7 @@ func (c *previewCache) shouldTouch(grantID string, last time.Time) bool {
 // candidate, an expired or revoked grant -- means the same thing to the caller:
 // serve the public site, or refuse a private Testing request.
 func (h *Handler) previewGrantFor(r *http.Request, site *Site) *PreviewGrant {
-	if site == nil || h.resolver == nil || (site.Kind == storefrontKind && !site.StorefrontTesting) {
+	if site == nil || h.resolver == nil || !site.StorefrontTesting {
 		return nil
 	}
 	cookie, err := r.Cookie(memql.PreviewCookieName)
@@ -182,7 +180,18 @@ func (h *Handler) previewGrantFor(r *http.Request, site *Site) *PreviewGrant {
 	if !memql.WellFormedPreviewToken(token) {
 		return nil
 	}
-	digest := memql.PreviewTokenDigest(token)
+	return h.sandboxTicket(r, site, token)
+}
+
+func (h *Handler) sandboxTicket(r *http.Request, site *Site, token string) *PreviewGrant {
+	proof, err := r.Cookie(memql.SandboxBrowserCookie)
+	if err != nil || !memql.WellFormedPreviewToken(proof.Value) {
+		return nil
+	}
+	digest := memql.SandboxGrantDigest(site.Hostname, site.ID, memql.PreviewTokenDigest(proof.Value), token)
+	if digest == "" {
+		return nil
+	}
 
 	grant, cached := h.previews.get(digest)
 	if !cached {
@@ -207,20 +216,19 @@ func (h *Handler) previewGrantFor(r *http.Request, site *Site) *PreviewGrant {
 	if grant.SiteID != site.ID {
 		return nil
 	}
-	// Storefront access belongs to the stable testing destination, so a
-	// redeploy updates its design without ending the testing session. Other
-	// deployables keep candidate-scoped previews.
-	if !site.StorefrontTesting && (strings.TrimSpace(grant.CandidateRef) == "" ||
-		strings.TrimSpace(grant.CandidateRef) != strings.TrimSpace(site.CandidateRef)) {
-		return nil
-	}
-
+	// A reviewer session follows the sandbox when its candidate changes.
 	if strings.TrimSpace(grant.RevokedAt) != "" {
 		return nil
 	}
 	// A ZERO EXPIRY IS EXPIRED. An unreadable or absent expiry on a bearer
 	// credential fails toward the refusal, never toward forever.
 	if grant.ExpiresAt.IsZero() || !time.Now().UTC().Before(grant.ExpiresAt) {
+		return nil
+	}
+	members, ok := h.previewExec.(interface {
+		SandboxSessionActive(context.Context, string, string, string, int64) bool
+	})
+	if !ok || grant.OwnerUserID == "" || grant.IdentitySessionID == "" || !members.SandboxSessionActive(r.Context(), site.ID, grant.OwnerUserID, grant.IdentitySessionID, grant.IdentityEpoch) {
 		return nil
 	}
 	return grant
@@ -245,71 +253,86 @@ func previewSite(site *Site, grant *PreviewGrant) *Site {
 		return site
 	}
 	copied := *site
-	if !site.StorefrontTesting {
-		copied.BundleRef = strings.TrimSpace(site.CandidateRef)
+	if candidate := strings.TrimSpace(site.CandidateRef); candidate != "" {
+		copied.BundleRef = candidate
 	}
+	copied.Settings = site.SandboxSettings
 	copied.Store = site.PreviewStore
 	copied.Binding = site.PreviewBinding
+	// A shopper form borrows the site owner to read and write store data.
+	// Only a store explicitly attached to the sandbox supplies that scope.
+	copied.ShopperForms = site.ShopperForms && copied.Store != nil
 	return &copied
 }
 
-// servePreviewEnter redeems a token from a link and turns it into a cookie.
-//
-// THE REDIRECT IS THE POINT, not a nicety. The token is in the address bar for
-// exactly one navigation and is a cookie thereafter, so it never reaches a
-// Referer header sent by the page's own assets, never lands in a browser
-// history entry anybody shares, and never appears in a screenshot of a working
-// preview.
-//
-// IT ANSWERS 303 TO "/" WHETHER OR NOT THE TOKEN IS ANY GOOD, and the identical
-// answer is deliberate: a distinguishable failure here would turn this path
-// into an oracle for which tokens exist. A bad token simply sets no cookie, and
-// the person lands on the public site -- which for a draft deployable is the
-// 404 anybody else gets.
-func (h *Handler) servePreviewEnter(w http.ResponseWriter, r *http.Request, site *Site) {
-	token := strings.TrimSpace(r.URL.Query().Get(memql.PreviewGrantParam))
-	if memql.WellFormedPreviewToken(token) {
-		http.SetCookie(w, &http.Cookie{
-			Name:  memql.PreviewCookieName,
-			Value: token,
-			Path:  "/",
-			// HttpOnly: no script on the previewed page can read the
-			// credential that is showing it -- and a candidate version is
-			// precisely the code nobody has reviewed in production yet.
-			HttpOnly: true,
-			// Secure: it is a bearer credential. Every host this cluster serves
-			// is behind TLS in the cloud and in the local parity cluster alike.
-			Secure: true,
-			// Lax rather than Strict: Shopify's hosted checkout redirects BACK
-			// to this origin at the end of the walk, and Strict would drop the
-			// cookie on that top-level navigation -- so the person would land
-			// on the public site at the one moment the preview matters most.
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   previewCookieMaxAge,
-		})
-	}
-	// Host-only by omitting Domain: the cookie belongs to this deployable's own
-	// hostname and to no sibling under the cluster domain.
-	previewNoStore(w)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+const sandboxReturnCookie = "__Host-memql_sandbox_return"
+
+func sandboxCookie(name, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: maxAge}
 }
 
-// servePreviewLeave clears the cookie in this browser.
-//
-// IT IS NOT REVOCATION, and the difference is worth being plain about: the
-// grant row is untouched, so a link somebody else holds goes on working until
-// it expires or an operator revokes it. This is the "show me what the public
-// sees" button, not the "end this preview" one.
+// Keep a deep link on its own origin and out of the reserved API namespace.
+func sandboxReturnPath(raw string) string {
+	if len(raw) > 1024 || !strings.HasPrefix(raw, "/") {
+		return "/"
+	}
+	u, err := url.ParseRequestURI(raw)
+	if err != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(u.Path, "//") || strings.ContainsAny(u.Path, "\\\r\n") || strings.HasPrefix(u.Path, apiPrefix) {
+		return "/"
+	}
+	return u.RequestURI()
+}
+
+func (h *Handler) servePreviewEnter(w http.ResponseWriter, r *http.Request, site *Site) {
+	target := "/"
+	ticket := r.URL.Query().Get(memql.PreviewGrantParam)
+	if r.Method == http.MethodGet && h.sandboxTicket(r, site, ticket) != nil {
+		http.SetCookie(w, sandboxCookie(memql.PreviewCookieName, ticket, previewCookieMaxAge))
+		if saved, err := r.Cookie(sandboxReturnCookie); err == nil {
+			if path, err := url.QueryUnescape(saved.Value); err == nil {
+				target = sandboxReturnPath(path)
+			}
+			http.SetCookie(w, sandboxCookie(sandboxReturnCookie, "", -1))
+		}
+	}
+	previewNoStore(w)
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+// Start on the sandbox origin so only this browser can redeem the ticket.
+func (h *Handler) sandboxSignIn(w http.ResponseWriter, r *http.Request, site *Site) {
+	previewHeaders(w)
+	document := r.Method == http.MethodGet && (r.Header.Get("Sec-Fetch-Dest") == "document" || strings.Contains(r.Header.Get("Accept"), "text/html"))
+	domain := domainFromEnv(os.Getenv)
+	if !document || domain == "" {
+		http.Error(w, "You are not authorized to view this sandbox. Sign in with the deployable’s account.", http.StatusUnauthorized)
+		return
+	}
+	proof, err := r.Cookie(memql.SandboxBrowserCookie)
+	if err != nil || !memql.WellFormedPreviewToken(proof.Value) {
+		raw, _, err := memql.MintPreviewToken()
+		if err != nil {
+			http.Error(w, "Sign-in is temporarily unavailable.", http.StatusServiceUnavailable)
+			return
+		}
+		proof = sandboxCookie(memql.SandboxBrowserCookie, raw, previewCookieMaxAge)
+		http.SetCookie(w, proof)
+	}
+	if path := sandboxReturnPath(r.URL.RequestURI()); path != "/" {
+		http.SetCookie(w, sandboxCookie(sandboxReturnCookie, url.QueryEscape(path), 600))
+	} else {
+		http.SetCookie(w, sandboxCookie(sandboxReturnCookie, "", -1))
+	}
+	target := url.URL{Scheme: "https", Host: frontdoor.OsHost(domain), Path: "/"}
+	target.RawQuery = url.Values{"sandboxSite": {site.ID}, "sandboxHost": {site.Hostname}, "sandboxChallenge": {memql.PreviewTokenDigest(proof.Value)}}.Encode()
+	http.Redirect(w, r, target.String(), http.StatusSeeOther)
+}
+
+// End the local sandbox session. The next visit will check the account again.
 func (h *Handler) servePreviewLeave(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     memql.PreviewCookieName,
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	for _, name := range []string{memql.PreviewCookieName, memql.SandboxBrowserCookie, sandboxReturnCookie} {
+		http.SetCookie(w, sandboxCookie(name, "", -1))
+	}
 	previewNoStore(w)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -333,6 +356,7 @@ func previewHeaders(w http.ResponseWriter) {
 }
 
 func previewNoStore(w http.ResponseWriter) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("Expires", "0")

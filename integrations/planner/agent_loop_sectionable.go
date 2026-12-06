@@ -47,6 +47,7 @@ import (
 	"strings"
 
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/component/work"
 )
 
 // sectionableGenerationEnabled gates the generated-parallel-plan-automation
@@ -90,12 +91,13 @@ type workNavigationDecision struct {
 }
 
 type sectionableDecision struct {
-	Acknowledgement  string                  `json:"acknowledgement"`
-	Workload         string                  `json:"workload"`
-	WorkTitle        string                  `json:"workTitle"`
-	CapabilitySearch string                  `json:"capabilitySearch"`
-	Intent           string                  `json:"intent"`
-	Navigation       *workNavigationDecision `json:"navigation"`
+	Acknowledgement   string                  `json:"acknowledgement"`
+	Workload          string                  `json:"workload"`
+	WorkTitle         string                  `json:"workTitle"`
+	CapabilitySearch  string                  `json:"capabilitySearch"`
+	PlannedOperations []work.GoalProposal     `json:"plannedOperations"`
+	Intent            string                  `json:"intent"`
+	Navigation        *workNavigationDecision `json:"navigation"`
 	// RequiresFile is the goal's semantic delivery contract, independent of
 	// sectionability. Nil is a malformed/omitted answer, never false.
 	RequiresFile *bool `json:"requiresFile"`
@@ -355,39 +357,41 @@ func parseSectionableDecision(resp any) sectionableDecision {
 	}
 	raw = extractJSONObject(raw)
 	var env struct {
-		Acknowledgement  string                  `json:"acknowledgement"`
-		Workload         string                  `json:"workload"`
-		WorkTitle        string                  `json:"workTitle"`
-		CapabilitySearch string                  `json:"capabilitySearch"`
-		Intent           string                  `json:"intent"`
-		Navigation       *workNavigationDecision `json:"navigation"`
-		RequiresFile     *bool                   `json:"requiresFile"`
-		RequiresResearch bool                    `json:"requiresResearch"`
-		FileName         string                  `json:"fileName"`
-		FileFormat       string                  `json:"fileFormat"`
-		FileDelivery     string                  `json:"fileDelivery"`
-		Sectionable      bool                    `json:"sectionable"`
-		Sections         []sectionSpec           `json:"sections"`
-		Assembly         string                  `json:"assembly"`
+		Acknowledgement   string                  `json:"acknowledgement"`
+		Workload          string                  `json:"workload"`
+		WorkTitle         string                  `json:"workTitle"`
+		CapabilitySearch  string                  `json:"capabilitySearch"`
+		PlannedOperations []work.GoalProposal     `json:"plannedOperations"`
+		Intent            string                  `json:"intent"`
+		Navigation        *workNavigationDecision `json:"navigation"`
+		RequiresFile      *bool                   `json:"requiresFile"`
+		RequiresResearch  bool                    `json:"requiresResearch"`
+		FileName          string                  `json:"fileName"`
+		FileFormat        string                  `json:"fileFormat"`
+		FileDelivery      string                  `json:"fileDelivery"`
+		Sectionable       bool                    `json:"sectionable"`
+		Sections          []sectionSpec           `json:"sections"`
+		Assembly          string                  `json:"assembly"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return sectionableDecision{}
 	}
 	return sectionableDecision{
-		Acknowledgement:  env.Acknowledgement,
-		Workload:         env.Workload,
-		WorkTitle:        env.WorkTitle,
-		CapabilitySearch: env.CapabilitySearch,
-		Intent:           env.Intent,
-		Navigation:       env.Navigation,
-		RequiresFile:     env.RequiresFile,
-		RequiresResearch: env.RequiresResearch,
-		FileName:         env.FileName,
-		FileFormat:       env.FileFormat,
-		FileDelivery:     env.FileDelivery,
-		Sectionable:      env.Sectionable,
-		Sections:         env.Sections,
-		Assembly:         env.Assembly,
+		Acknowledgement:   env.Acknowledgement,
+		Workload:          env.Workload,
+		WorkTitle:         env.WorkTitle,
+		CapabilitySearch:  env.CapabilitySearch,
+		PlannedOperations: env.PlannedOperations,
+		Intent:            env.Intent,
+		Navigation:        env.Navigation,
+		RequiresFile:      env.RequiresFile,
+		RequiresResearch:  env.RequiresResearch,
+		FileName:          env.FileName,
+		FileFormat:        env.FileFormat,
+		FileDelivery:      env.FileDelivery,
+		Sectionable:       env.Sectionable,
+		Sections:          env.Sections,
+		Assembly:          env.Assembly,
 	}
 }
 

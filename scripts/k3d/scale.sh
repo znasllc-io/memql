@@ -65,7 +65,7 @@ NAMESPACE="${MEMQL_K3D_NAMESPACE:-memql}"
 # local-only infrastructure and not part of the mesh.
 APP_DEPLOYMENTS=(
     identity
-    mcp
+    utcp
     bff
     agent
     planner

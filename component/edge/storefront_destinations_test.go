@@ -19,7 +19,7 @@ func (e *destinationExec) StoreByID(_ context.Context, id string) (*BoundStore, 
 	return e.stores[id], nil
 }
 
-func TestStorefrontDestinationsShareBuildAndIsolateStores(t *testing.T) {
+func TestStorefrontDestinationsIsolateBuildsAndStores(t *testing.T) {
 	for _, sameStore := range []bool{false, true} {
 		t.Run(map[bool]string{false: "separate stores", true: "same sandbox"}[sameStore], func(t *testing.T) {
 			original := previewSiteRow("live")
@@ -49,7 +49,11 @@ func TestStorefrontDestinationsShareBuildAndIsolateStores(t *testing.T) {
 			token := exec.issue(t, PreviewGrant{ID: "g-test", SiteID: original.ID, CandidateRef: original.BundleRef})
 			for _, site := range []*Site{production, testingSite} {
 				page := getWithToken(h, site, "/", token)
-				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "the serving version") {
+				wantBuild := "the serving version"
+				if site.StorefrontTesting {
+					wantBuild = "the candidate version"
+				}
+				if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), wantBuild) {
 					t.Fatalf("%s did not serve shared design: %d %s", site.Hostname, page.Code, page.Body.String())
 				}
 				cfg := getWithToken(h, site, runtimeConfigPath, token)
@@ -129,15 +133,61 @@ func TestUnconnectedDestinationsShowDesignAndTestingAccessFailsClosed(t *testing
 	}
 }
 
-func TestTestingAliasCannotResolveOrdinarySitesOrCustomDomains(t *testing.T) {
+func TestTestingAliasResolvesWebSitesAndExcludesUnboundCustomDomains(t *testing.T) {
 	ex := &stubExec{rows: map[string]*Site{"plain.example.com": {ID: "plain", Hostname: "plain.example.com", Kind: "spa"}}, aliases: map[string]*Site{"shop.example.org": {ID: "custom", Kind: storefrontKind}}}
 	resolver := NewResolver(ex, time.Minute)
-	for _, host := range []string{"test--plain.example.com", "test--shop.example.org", "test--missing.example.com"} {
+	if site, err := resolver.Resolve(context.Background(), "test--plain.example.com"); err != nil || site == nil || !site.StorefrontTesting {
+		t.Fatalf("missing SPA sandbox: %v %v", site, err)
+	}
+	for _, host := range []string{"test--shop.example.org", "test--missing.example.com"} {
 		if site, err := resolver.Resolve(context.Background(), host); err != nil || site != nil {
 			t.Fatalf("unexpected alias %s: %v %v", host, site, err)
 		}
 	}
 	if ex.aliasCalls != 0 || ex.doorCalls != 0 {
 		t.Fatal("testing alias used custom-domain or account lookup")
+	}
+}
+
+func TestSandboxControlsAreServedOnlyAtAnAuthorizedSandbox(t *testing.T) {
+	for _, kind := range []string{"spa", "static", storefrontKind} {
+		t.Run(kind, func(t *testing.T) {
+			original := previewSiteRow("live")
+			original.Kind = kind
+			sandbox := *original
+			sandbox.Hostname = frontdoor.StorefrontTestingHost(original.Hostname)
+			sandbox.StorefrontTesting = true
+			exec := newStubPreviewExec()
+			token := exec.issue(t, PreviewGrant{ID: "reviewer", SiteID: original.ID, CandidateRef: candidateRef})
+			for _, site := range []*Site{original, &sandbox} {
+				h := previewHandler(site, exec)
+				page := getWithToken(h, site, "/", token)
+				asset := getWithToken(h, site, "/_memql/sandbox.js", token)
+				if strings.Contains(page.Body.String(), "/_memql/sandbox.js") != site.StorefrontTesting || (asset.Code == 200) != site.StorefrontTesting {
+					t.Fatalf("wrong overlay availability on %s", site.Hostname)
+				}
+				if site.StorefrontTesting && getWithToken(h, site, "/_memql/sandbox.js", "").Code != http.StatusUnauthorized {
+					t.Fatal("overlay does not require reviewer grant")
+				}
+			}
+		})
+	}
+}
+
+func TestSandboxUsesItsOwnRuntimeConfiguration(t *testing.T) {
+	site := siteFromRow(map[string]any{
+		"id": "v1:platform:site:s-preview", "hostname": "acme.example.com", "kind": "spa", "status": "live", "bundleRef": servingRef,
+		"settings": map[string]any{"apiBase": "https://live.example"}, "sandboxSettings": map[string]any{"apiBase": "https://test.example"},
+	})
+	exec := newStubPreviewExec()
+	token := exec.issue(t, PreviewGrant{ID: "g", SiteID: site.ID})
+	h := previewHandler(site, exec)
+	sandbox := getWithToken(h, sandboxRow(site), runtimeConfigPath, token)
+	production := getWithToken(h, site, runtimeConfigPath, token)
+	if !strings.Contains(sandbox.Body.String(), "https://test.example") || strings.Contains(sandbox.Body.String(), "https://live.example") {
+		t.Fatal("sandbox returned production settings")
+	}
+	if !strings.Contains(production.Body.String(), "https://live.example") || strings.Contains(production.Body.String(), "https://test.example") {
+		t.Fatal("production returned sandbox settings")
 	}
 }

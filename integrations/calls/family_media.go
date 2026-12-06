@@ -21,7 +21,7 @@ func (s *Service) familyBackend(ctx context.Context, r roomRow) (MediaBackend, e
 	return s.media(*server, credential)
 }
 func (s *Service) familyGuardianSeat(ctx context.Context, r roomRow) (*seatRow, error) {
-	if !s.familyAvailable() {
+	if !s.familyAvailable(r.SiteID) {
 		return nil, nil
 	}
 	if e := s.commerceAdultAllowed(ctx, callrules.SiteRef{SiteID: r.SiteID, OwnerUserID: r.OwnerUserID, AccountID: r.AccountID}, r.KeyID); e != nil {
@@ -109,7 +109,7 @@ func (s *Service) ensureFamilyMedia(ctx context.Context, r roomRow) error {
 	if e != nil {
 		return e
 	}
-	if !state.Data.ClosingAt.IsZero() || !s.familyAvailable() {
+	if !state.Data.ClosingAt.IsZero() || !s.familyAvailable(r.SiteID) {
 		return familyEnded()
 	}
 	return fundingRoomAllowed(*latest, s.now())
@@ -177,7 +177,7 @@ func (s *Service) familyJoinAllowed(ctx context.Context, r roomRow, held *sessio
 	if !familyRoom(r) {
 		return nil
 	}
-	if !s.familyAvailable() || delegatedSeatKind(ctx) != string(callrules.KindPerson) {
+	if !s.familyAvailable(r.SiteID) || delegatedSeatKind(ctx) != string(callrules.KindPerson) {
 		return accountRefusal("family_unavailable")
 	}
 	state, e := s.familyRoomState(ctx, r)
@@ -247,7 +247,7 @@ func (s *Service) familySeatAllowedLocked(ctx context.Context, r roomRow, seat s
 		return nil
 	}
 	ctx = memql.ContextWithFreshRead(ctx)
-	if !s.familyAvailable() {
+	if !s.familyAvailable(r.SiteID) {
 		return accountRefusal("family_unavailable")
 	}
 	state, e := s.familyRoomState(ctx, r)
@@ -334,7 +334,7 @@ func (s *Service) reconcileFamily(ctx context.Context, r roomRow) (bool, error) 
 	if e != nil {
 		return true, e
 	}
-	if !state.Data.ClosingAt.IsZero() || !s.familyAvailable() {
+	if !state.Data.ClosingAt.IsZero() || !s.familyAvailable(r.SiteID) {
 		return true, s.closeFamily(ctx, r, "family_guardian_unavailable")
 	}
 	invitations, e := s.store.familyRows(ctx, r.OwnerUserID, r.AccountID, "callsFamilyForRoom", map[string]any{"siteId": r.SiteID, "roomId": r.ID})

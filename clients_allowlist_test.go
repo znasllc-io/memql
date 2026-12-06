@@ -10,8 +10,7 @@ import (
 // allowedClients is the closed set of directories permitted under `clients/`,
 // each paired with why it is a PLATFORM surface rather than a product.
 //
-// ONE entry today, and that is the point: the list is meant to be short and
-// arguing to extend it is meant to be the moment someone re-reads the boundary
+// The list is deliberately short. Extending it means reviewing the boundary
 // below. Adding a row is a deliberate, reviewable act; landing a directory is
 // otherwise the convenient path. It held two until epic memql#4984 retired the
 // portal, and the stale-entry check at the bottom is what made removing that

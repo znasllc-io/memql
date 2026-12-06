@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/znasllc-io/memql/cockpit/internal/worker/kimi"
 	"github.com/znasllc-io/memql/core/airoute"
 )
 
@@ -43,10 +44,8 @@ import (
 //
 // An embedding has to come from the SAME embedder as the index it is
 // written into, or it lands in a vector space nothing else in the cluster
-// shares -- a failure no reader downstream can see. Neither app exposes an
-// embedder at all, so this is not a level an app is bad at; it is one an app
-// cannot be asked for.
-var ErrEmbeddingsLevel = errors.New(`level "embeddings" never runs through an app: an embedding has to come from the embedder of the index it is written into, and neither Claude Code nor Codex exposes one`)
+// shares. The Fleet apps serve text inference and expose no embedder.
+var ErrEmbeddingsLevel = errors.New(`level "embeddings" never runs through an app: an embedding has to come from the embedder of the index it is written into, and the supported Fleet apps do not expose one`)
 
 // Knobs are one app's own settings for a session, in the app's own words.
 //
@@ -109,7 +108,13 @@ func BuiltinLevels(harnessWord string) Table {
 			string(airoute.LevelStrong):    {Model: "sonnet", Effort: "high"},
 			string(airoute.LevelReasoning): {Model: "opus", Effort: "xhigh"},
 		}
-	case HarnessCodexAppServer, HarnessCodexMCP:
+	case HarnessKimiPrint:
+		return Table{
+			string(airoute.LevelFast):      {Model: kimi.ProAlias, Effort: "low"},
+			string(airoute.LevelStrong):    {Model: kimi.ProAlias, Effort: "high"},
+			string(airoute.LevelReasoning): {Model: kimi.ProAlias, Effort: "max"},
+		}
+	case HarnessCodexAppServer:
 		return Table{
 			string(airoute.LevelFast):      {Effort: "low"},
 			string(airoute.LevelStrong):    {Effort: "medium"},
@@ -217,7 +222,11 @@ func CheckKnobs(harnessWord string, k Knobs) error {
 			return fmt.Errorf("effort %q is not one Claude Code takes (it takes %s, and ignores any other word rather than refusing it)",
 				k.Effort, strings.Join(claudeEfforts, ", "))
 		}
-	case HarnessCodexAppServer, HarnessCodexMCP:
+	case HarnessKimiPrint:
+		if !slices.Contains([]string{"low", "high", "max"}, k.Effort) {
+			return fmt.Errorf("K3.1 Pro does not offer effort %q", k.Effort)
+		}
+	case HarnessCodexAppServer:
 		if !knobEffortWord.MatchString(k.Effort) {
 			return fmt.Errorf("effort %q is not an effort word (Codex takes the words its models advertise, such as low, medium, high or xhigh)", k.Effort)
 		}
@@ -255,6 +264,9 @@ func DescribeKnobs(harnessWord string, k Knobs) string {
 	if k.Model == "" && k.Effort == "" {
 		return "the app's own defaults"
 	}
+	if harnessWord == HarnessKimiPrint {
+		return strings.TrimSpace(k.Model + " " + k.Effort)
+	}
 	if harnessWord == HarnessClaudeHeadless {
 		var parts []string
 		if k.Model != "" {
@@ -272,25 +284,6 @@ func DescribeKnobs(harnessWord string, k Knobs) string {
 		return "model " + k.Model + ", at the model's default effort"
 	}
 	return "model " + k.Model + ", model_reasoning_effort=" + k.Effort
-}
-
-// CheckResume refuses knobs a harness cannot apply to a session it RESUMES
-// rather than starts -- an attach.
-//
-// Only the Codex MCP fallback has the problem. Claude Code passes the knobs
-// to every process, --resume included, and the app-server's thread/resume
-// takes the same overrides thread/start does. But an attach through the
-// mcp-server continues with codex-reply from its very first call, and
-// codex-reply declares prompt and threadId and nothing else: the knobs would
-// never be sent, while the session said in its transcript that they had
-// been. That is a level neither translated nor refused, which levels.go
-// promises never to produce -- so it is refused, with the two ways out.
-func CheckResume(harnessWord string, k Knobs) error {
-	if harnessWord == HarnessCodexMCP && k != (Knobs{}) {
-		return errors.New("codex mcp-server cannot set a level on a thread it resumes: codex-reply takes no configuration, " +
-			"so the thread would keep the settings it started with -- attach without a level, or upgrade Codex to a version with `codex app-server`")
-	}
-	return nil
 }
 
 // knobs settles a spec's level into knobs for one harness: the spec's table
@@ -311,11 +304,6 @@ func (s Spec) knobs(harnessWord string) (Knobs, error) {
 	}
 	if err := CheckKnobs(harnessWord, knobs); err != nil {
 		return Knobs{}, err
-	}
-	if strings.TrimSpace(s.ResumeRef) != "" {
-		if err := CheckResume(harnessWord, knobs); err != nil {
-			return Knobs{}, err
-		}
 	}
 	return knobs, nil
 }

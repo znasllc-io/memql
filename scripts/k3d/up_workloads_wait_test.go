@@ -118,18 +118,18 @@ func runWaitForWorkloads(t *testing.T, deployments, unready string) (ready strin
 }
 
 // THE REGRESSION, memql#3585. An overlay holds some Deployments at zero
-// replicas (cloud-entry holds `mcp` there today). Waiting for them meant
+// replicas (cloud-entry holds `utcp` there today). Waiting for them meant
 // clusterUp could not pass on a cluster where every other node was Available.
 func TestWaitForWorkloadsIgnoresDeploymentsScaledToZero(t *testing.T) {
-	deployments := "bff 1\nidentity 1\nmcp 0\nedge 0\n"
-	ready, calls, log := runWaitForWorkloads(t, deployments, "mcp edge")
+	deployments := "bff 1\nidentity 1\nutcp 0\nedge 0\n"
+	ready, calls, log := runWaitForWorkloads(t, deployments, "utcp edge")
 
 	if ready != "true" {
 		t.Fatalf("WORKLOADS_READY = %q, want true -- every Deployment that is meant to be\n"+
 			"running was Available; the two that were not are deliberately at zero replicas\noutput:\n%s",
 			ready, log)
 	}
-	for _, gated := range []string{"deployment.apps/mcp", "deployment.apps/edge"} {
+	for _, gated := range []string{"deployment.apps/utcp", "deployment.apps/edge"} {
 		for _, line := range strings.Split(calls, "\n") {
 			if strings.Contains(line, "wait") && strings.Contains(line, gated) {
 				t.Errorf("the wait was asked to wait for %s, which is scaled to 0:\n  %s", gated, line)
@@ -142,7 +142,7 @@ func TestWaitForWorkloadsIgnoresDeploymentsScaledToZero(t *testing.T) {
 // to be running and is not must still fail the verdict -- that is what
 // workloadsReady was added for (memql#3570).
 func TestWaitForWorkloadsStillFailsWhenSomethingScaledUpIsNotReady(t *testing.T) {
-	deployments := "bff 1\nidentity 1\nmcp 0\n"
+	deployments := "bff 1\nidentity 1\nutcp 0\n"
 	ready, _, log := runWaitForWorkloads(t, deployments, "identity")
 
 	if ready != "false" {
@@ -163,7 +163,7 @@ func TestWaitForWorkloadsReportsAnEmptyNamespaceAsNotReady(t *testing.T) {
 // creates that state today; asserting it keeps the replicas filter from being
 // read as "an empty wait set passes".
 func TestWaitForWorkloadsReportsAllZeroReplicasAsNotReady(t *testing.T) {
-	ready, _, log := runWaitForWorkloads(t, "mcp 0\nedge 0\n", "")
+	ready, _, log := runWaitForWorkloads(t, "utcp 0\nedge 0\n", "")
 	if ready != "false" {
 		t.Fatalf("WORKLOADS_READY = %q, want false -- no workload is running at all\noutput:\n%s", ready, log)
 	}

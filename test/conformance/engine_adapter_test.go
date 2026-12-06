@@ -48,7 +48,7 @@ import (
 
 // ExprEnv is what an expression is lowered or evaluated against.
 //
-// (Not `Env`: that name belongs to the MCP conformance harness in this
+// (Not `Env`: that name belongs to the UTCP conformance harness in this
 // package.)
 type ExprEnv struct {
 	// Row is the row the expression is decided against (evaluate).

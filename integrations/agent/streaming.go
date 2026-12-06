@@ -789,6 +789,10 @@ StreamLoop:
 				return nil, err
 			}
 			result, execErr := r.stamper.ExecuteToolByName(agentToolCallContext(ctx, tc.Name, turnCtx), tc.Name, args)
+			if wait := pendingToolDecision(execErr); wait != nil {
+				sink.ToolResult(tc.ID, "", wait.Error())
+				return nil, wait
+			}
 			if execErr == nil {
 				if wait := feedbackWait(tc.Name, result); wait != nil {
 					sink.ToolResult(tc.ID, result, "")

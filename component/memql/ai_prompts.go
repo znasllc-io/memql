@@ -63,7 +63,7 @@ func (r *PromptRegistry) Get(name string) (*PromptTemplate, bool) {
 }
 
 // List returns every registered prompt template, sorted by name. Used by the
-// MCP prompts/list surface (Phase 6 #1536).
+// UTCP prompts/list surface (Phase 6 #1536).
 func (r *PromptRegistry) List() []*PromptTemplate {
 	if r == nil {
 		return nil
@@ -78,7 +78,7 @@ func (r *PromptRegistry) List() []*PromptTemplate {
 	return out
 }
 
-// Arguments returns the prompt's input-schema fields as MCP prompt argument
+// Arguments returns the prompt's input-schema fields as UTCP prompt argument
 // descriptors ({name, required}), sorted by name. Empty when the prompt declares
 // no input schema. (Phase 6 #1536)
 func (p *PromptTemplate) Arguments() []map[string]any {

@@ -22,6 +22,8 @@ func (d *Dispatcher) dispatchComputerPermission(ctx context.Context, dispatch *m
 		return nil, failure("consent_required", "Enable computer access on this machine before using this permission.")
 	}
 	switch c.GetKind() {
+	case permission.GoalRead, permission.GoalReadDirectory, permission.GoalWrite, permission.GoalRemove, permission.GoalPWD:
+		return d.dispatchGoalMachinePermission(ctx, dispatch, args)
 	case "directory_read":
 		p := argString(args, "path")
 		if !permission.ReadAction(dispatch.GetAction()) || !permission.Within(c.GetDirectory(), p) {

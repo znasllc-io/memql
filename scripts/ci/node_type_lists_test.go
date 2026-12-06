@@ -21,7 +21,7 @@
 // `app/build_default.go` claims every tag combination the named node types do
 // not:
 //
-//	//go:build !agent && !planner && !bff && !identity && !workbench && !mcp && !edge
+//	//go:build !agent && !planner && !bff && !identity && !workbench && !utcp && !edge
 //
 // That is a DENY list of live node types. Deleting `app/build_voice.go` without
 // touching it did not make `-tags voice` an error; it made `voice` a spelling of

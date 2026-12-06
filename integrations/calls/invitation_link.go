@@ -31,6 +31,12 @@ func (s *Service) InvitationLink(ctx context.Context, sess callrules.Session, re
 	if !invitationHostMatches(h, req.Identity) {
 		return none, notHost()
 	}
+	// A PRIVATE CALL HAS NO LINK TO RECOVER, and none is made for it here: recovery would
+	// write a guest alias that opens the call, which is exactly what a private room never
+	// has (private_visit.go's file note). Refused before the gate and before any write.
+	if h.room.private() {
+		return none, privateRefusal()
+	}
 	release, err := s.gates(ctx, roomGate(h.room.ID))
 	if err != nil {
 		return none, err

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -26,6 +27,7 @@ type AskVoiceEvent struct {
 	TurnID   string     `json:"turnId,omitempty"`
 	Text     string     `json:"text,omitempty"`
 	Error    string     `json:"error,omitempty"`
+	ErrorID  string     `json:"errorId,omitempty"`
 	Activity *WorkEvent `json:"activity,omitempty"`
 }
 
@@ -267,7 +269,11 @@ func (e *MemQLEngine) askVoiceTurn(ctx context.Context, room audio.Room, opts As
 		mu.Lock()
 		events = append(events, event)
 		mu.Unlock()
-		_ = room.Event(askVoiceActivityEvent(turnID, event))
+		if event.Error != "" {
+			failure := askPublicFailure(BareShortId(opts.ConversationID)+"/"+turnID, "", errors.New(event.Error))
+			e.logAskFailure(ctx, failure, opts.ConversationID, turnID, "")
+		}
+		_ = room.Event(askVoiceActivityEvent(turnID, askPublicActivity(event, BareShortId(opts.ConversationID)+"/"+turnID)))
 	}
 	audioCtx := airoute.WithObserver(ctx, observe)
 	_ = room.Event(AskVoiceEvent{Type: "transcript", TurnID: turnID, Text: input.text})
@@ -337,7 +343,12 @@ func (e *MemQLEngine) askVoiceTurn(ctx context.Context, room audio.Room, opts As
 		err = saveErr
 	}
 	if err != nil && ctx.Err() == nil {
-		_ = room.Event(AskVoiceEvent{Type: "error", TurnID: turnID, Error: err.Error()})
+		failure := askPublicFailure(BareShortId(opts.ConversationID)+"/"+turnID, "", err)
+		var recorded *AskFailure
+		if !errors.As(err, &recorded) {
+			e.logAskFailure(ctx, failure, opts.ConversationID, turnID, "")
+		}
+		_ = room.Event(AskVoiceEvent{Type: "error", TurnID: turnID, Error: failure.Error(), ErrorID: failure.ErrorID})
 	}
 	_ = room.Event(AskVoiceEvent{Type: "done", TurnID: turnID})
 	if ctx.Err() == nil {
@@ -362,7 +373,9 @@ func (e *MemQLEngine) appendAskActivity(ctx context.Context, conversationID, tur
 	}
 	for i := range transcript.Turns {
 		if transcript.Turns[i].ID == turnID {
-			transcript.Turns[i].Activity = append(transcript.Turns[i].Activity, events...)
+			for _, event := range events {
+				transcript.Turns[i].Activity = append(transcript.Turns[i].Activity, askPublicActivity(event, BareShortId(conversationID)+"/"+turnID))
+			}
 			transcript.Turns[i].VoiceInterrupted = interrupted
 			return e.askSave(ctx, conversationID, fmt.Sprint(row["title"]), transcript)
 		}

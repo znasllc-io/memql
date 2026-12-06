@@ -21,14 +21,14 @@ func TestEnginePortableLanesKeepRequiredCommands(t *testing.T) {
 			t.Errorf("%s must install, typecheck and test in order", name)
 		}
 	}
-	conformance, ok := engineDeclaredStep(spec, "mcp-conformance")
+	conformance, ok := engineDeclaredStep(spec, "utcp-conformance")
 	if !ok || !slices.Contains(portableCommands(conformance.Run), "go test -count=1 -timeout=600s -v ./test/conformance/...") {
 		t.Fatal("conformance no longer runs its real database suite")
 	}
 	if value, found := engineStepExports(conformance.Run, "MEMQL_DIFFERENTIAL_REQUIRED"); !found || value != "1" {
 		t.Error("conformance can report a language differential as a passing warning")
 	}
-	for _, name := range []string{"mcp-conformance", "proving", "test-agent"} {
+	for _, name := range []string{"utcp-conformance", "proving", "test-agent"} {
 		step, ok := engineDeclaredStep(spec, name)
 		if !ok || !slices.Contains(step.Services, "postgres") {
 			t.Fatalf("%s lacks its database", name)
@@ -84,7 +84,7 @@ func TestEnginePortableTagAndIsolationCoverage(t *testing.T) {
 			t.Errorf("%s lost required command %q", name, command)
 		}
 	}
-	for _, tag := range []string{"identity", "mcp", "agent", "planner", "workbench"} {
+	for _, tag := range []string{"identity", "utcp", "agent", "planner", "workbench"} {
 		assertCommand("build-"+tag, "go build -tags "+tag+" github.com/znasllc-io/memql/...")
 		assertCommand("build-"+tag, "go vet -tags "+tag+" github.com/znasllc-io/memql/...")
 	}
@@ -94,7 +94,7 @@ func TestEnginePortableTagAndIsolationCoverage(t *testing.T) {
 		"bff":       "./app/ ./component/server/ ./component/node/",
 		"edge":      "./app/ ./component/server/ ./component/node/",
 		"identity":  "./app/ ./component/node/",
-		"mcp":       "./app/ ./component/mcp/ ./component/node/",
+		"utcp":       "./app/ ./component/utcp/ ./component/node/",
 		"planner":   "./app/ ./component/node/",
 		"workbench": "./app/ ./component/node/",
 	} {

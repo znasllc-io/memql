@@ -134,7 +134,7 @@ func admitAppSession(ctx context.Context, prefs PreferencesReader, logger *slog.
 //     session's workspace, and the session door hands over a whole step that
 //     runs its tools.
 //   - Only on a machine that declares it (needsToolFreeMachine). A Cockpit
-//     that predates the declaration, or the Codex mcp-server harness, would
+//     that predates the declaration would
 //     run the same turn with its tools.
 func toolFreeTurnWaivesDestination(err error, toolFree bool) bool {
 	var required *memqlengine.ExecutionDestinationRequired

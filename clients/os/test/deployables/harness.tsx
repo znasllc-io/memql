@@ -2070,6 +2070,8 @@ export function previewReadinessRow(over: Partial<Row> & { siteId: string }): Ro
     previewStoreHasStorefrontToken: false,
     testingUrl: "https://test--shop.memql.example.com/",
     canPreview: false,
+    sandboxMember: false,
+    canVisitSandbox: false,
     canPromote: false,
     canGoLive: true,
     previewRefusal: {
@@ -2119,7 +2121,7 @@ export function previewGrantRow(over: Partial<Row> & { id: string }): Row {
   } as unknown as Row;
 }
 
-/** What `sitePreviewOpen` answers: the one-time link and what it opens. */
+/** What `sitePreviewOpen` answers: the sandbox address and its observation. */
 export const OPENED_PREVIEW: Row = {
   id: "grant-new",
   grantId: "grant-new",
@@ -2130,7 +2132,7 @@ export const OPENED_PREVIEW: Row = {
   previewStoreDomain: "example-dev.myshopify.com",
   expiresAt: "2099-01-01T00:00:00Z",
   ttlMinutes: 30,
-  url: "https://shop.memql.example.com/_memql/preview?grant=mql_prv_TEST",
+  url: "https://test--shop.memql.example.com/",
 } as unknown as Row;
 
 /**

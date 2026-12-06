@@ -10,7 +10,7 @@ package memql
 // rather than at the executor chokepoint, because handlers see only user
 // requests: node bootstrap (component/node/bootstrap.go, Engine.Execute on a
 // context.Background() with no AccessContext), the authoring promote/demote/
-// rearm paths, the authored scheduler, the planner reactive loop and the MCP
+// rearm paths, the authored scheduler, the planner reactive loop and the UTCP
 // automation runner all reach the engine in-process and never send an
 // ExecuteQueryMsg. Putting the decision at the executor would have needed an
 // enumerated system-bypass list for exactly those callers; putting it at the

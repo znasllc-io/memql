@@ -5,20 +5,6 @@ import (
 	"sync"
 )
 
-// redact.go keeps the session bearer out of the transcript.
-//
-// The transcript is persisted on the engine side and rendered in the
-// portal, so a chunk carrying the credential publishes it to everywhere
-// that record reaches. The app can echo its own configuration for
-// entirely reasonable reasons -- a debug flag, an error message quoting
-// the file it failed to parse, `claude mcp list` -- and none of those are
-// misbehaviour worth blocking. Redacting on the way out is what makes
-// them harmless.
-//
-// Renewal means there is more than one secret to hide: a chunk buffered
-// before a renewal can still carry the previous bearer, so every
-// credential the session has ever held stays in the set.
-
 // redactedMarker replaces a credential in outgoing bytes. It is visible
 // on purpose: a reader should be able to tell that something was removed,
 // rather than seeing a transcript that silently does not match what the

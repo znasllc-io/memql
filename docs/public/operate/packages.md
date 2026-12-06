@@ -367,7 +367,7 @@ One UX, gated by CONTENTS:
   run**, before any build and before anything is staged.
 
 The authoring line is not a second vocabulary: it is exactly `create` x
-`construct`, the capability `auth.CanAuthor` reads, which the MCP `define`
+`construct`, the capability `auth.CanAuthor` reads, which the UTCP `define`
 surface and the two rule-arming gates already use. Deploying a DSL domain IS
 authoring constructs -- a whole domain of them at once -- so it asks the same
 question at a coarser grain. admin is user-management authority and holds only
@@ -410,7 +410,7 @@ because admin holds create/update/delete on `principal` and developer holds
 only read. The effect on a shared terminal pinned at admin (the `class="badge"`
 grant) is that the OWNER is refused a DSL deploy and a lower-ranked DEVELOPER
 is admitted. Recorded rather than fixed: that session can already author
-constructs directly through the MCP `define` surface, which is the same
+constructs directly through the UTCP `define` surface, which is the same
 authority at a finer grain, so the gate is not what is leaking. The ceiling
 mechanism has a known hole on exactly this pair.
 

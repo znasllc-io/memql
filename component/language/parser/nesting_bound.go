@@ -5,7 +5,7 @@ package parser
 // This is the mirror of v1Depth (v1_expr.go), which bounds the edition-2026
 // expression grammar only. The parser's other grammars recurse too: the
 // PROCEDURAL expression grammar -- the internal query form an SDK sends to
-// Execute, what the HTTP gateway builds from a POST body, the MCP `query`
+// Execute, what the HTTP gateway builds from a POST body, the UTCP `query`
 // argument, and what the struct-form rewriter lowers a query and a mutation
 // into -- and the declaration parsers and the statement-block parser beside
 // it. A goroutine's stack is not something Go lets a program run out of
@@ -46,9 +46,9 @@ package parser
 // It is v1MaxDepth, deliberately: one language, one answer to "how deeply may
 // this nest", whichever grammar reads the text. What real input NEEDS was
 // measured by lowering the constant and re-running the gates -- memqllint over
-// dsl/, the conformance corpus, the SDK, the language tree, grpc and mcp:
+// dsl/, the conformance corpus, the SDK, the language tree, grpc and utcp:
 //
-//	bound  memqllint dsl/    conformance   sdk + language + grpc + mcp
+//	bound  memqllint dsl/    conformance   sdk + language + grpc + utcp
 //	  256  clean             pass          pass
 //	   16  clean             pass*         pass
 //	    8  clean             pass*         pass

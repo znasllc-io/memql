@@ -297,7 +297,7 @@ query user usersForSeedSweep {
   shape   userIdRef
 }
 
-// searchUsers backs the searchUsers MCP tool (#1682). The tool
+// searchUsers backs the searchUsers UTCP tool (#1682). The tool
 // declares an optional `active` filter; before this query the handler
 // was a bare `concept==v1:identity:user` scan that silently ignored
 // `active` (and `limit`) and returned every user. The `active` predicate
@@ -326,7 +326,7 @@ query user usersForSeedSweep {
 /// over-eager agent could pull the whole user table.
 ///
 /// A ROLE GATE rather than @serverOnly, because unlike its three siblings this one has a genuine
-/// client caller: the MCP tool. Gating by origin would delete the tool; gating by role keeps it
+/// client caller: the UTCP tool. Gating by origin would delete the tool; gating by role keeps it
 /// working for the administrators it was built for.
 ///
 /// WIDENED FROM owner-or-admin to developer-and-above (memql#4917), which restores what the
@@ -1756,7 +1756,7 @@ query auditEvent recentAuditEvents {
 /// returned userFull and were all reachable from the wire. searchUsers was
 /// the extreme -- its only predicate was `when(args.active) { ... }`, which
 /// dropped when the arg was absent, so calling it with no arguments returned
-/// every user in the cluster, and it is exposed to agents as an MCP tool.
+/// every user in the cluster, and it is exposed to agents as an UTCP tool.
 /// Tracked in memql#2883. All four are gated now: searchUsers by
 /// `@requiresRank("developer")`, the other three by @serverOnly.
 @serverOnly
@@ -1901,7 +1901,7 @@ query user userDisplayById {
 
 /// Get the authenticated caller's own user record. Self-scoped via actor.userId (no args) -- the
 /// caller cannot read another user's row.
-@mcp
+@utcp
 @actor
 query user currentUser {
   filter  row => row.id == actor.userId && isActiveRecord(row)

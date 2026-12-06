@@ -172,7 +172,7 @@ func TestKustomizeSourceBlockImagesOnly(t *testing.T) {
 
 // Every front door the local overlay commits at the default domain follows a
 // custom --domain, and the emitter repoints nothing else. The emitter is a
-// hand-kept list and it drifted (memql#6205): os, mcp, vscode and the edge
+// hand-kept list and it drifted (memql#6205): os, utcp, vscode and the edge
 // sites front door joined the overlay and never the list, so a custom-domain
 // cluster derived its issuer and CORS origins from its own domain while
 // routing MemQL OS and every hosted site at memql.localhost only -- and the

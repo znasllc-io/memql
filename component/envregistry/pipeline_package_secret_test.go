@@ -47,7 +47,7 @@ func TestPipelinePackageReadSecretIsOptionalGlobal(t *testing.T) {
 	if !reflect.DeepEqual(m.InjectableDefaults(), without.InjectableDefaults()) {
 		t.Fatal("registering the credential changed automatic default injection")
 	}
-	for _, node := range []string{"identity", "bff", "agent", "planner", "workbench", "mcp", "edge"} {
+	for _, node := range []string{"identity", "bff", "agent", "planner", "workbench", "utcp", "edge"} {
 		if !reflect.DeepEqual(m.RequiredForNodeType(node), without.RequiredForNodeType(node)) {
 			t.Errorf("registering the credential changed boot requirements for %s", node)
 		}

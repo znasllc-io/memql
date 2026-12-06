@@ -12,6 +12,7 @@ import { rowString, type Row } from "@znasllc-io/memql-sdk-core/client";
 export const CUSTOM_DOMAIN_CONCEPT = "v1:platform:customDomain";
 
 export interface DomainRow {
+  destination?: "sandbox" | "production";
   id: string;
   siteId: string;
   hostname: string;
@@ -31,6 +32,7 @@ export interface DomainRow {
 export function domainFromRow(row: Row): DomainRow {
   return {
     id: rowString(row, "id"),
+    destination: rowString(row,"destination") === "sandbox" ? "sandbox" : "production",
     siteId: rowString(row, "siteId"),
     hostname: rowString(row, "hostname"),
     accountId: rowString(row, "accountId"),

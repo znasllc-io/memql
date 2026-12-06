@@ -37,7 +37,7 @@ func validCommerceRequest(r callrules.AccountRequest) bool {
 	}
 }
 func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
-	c := s.commerceConfig()
+	c := s.commerceConfig(site.SiteID)
 	if !c.enabled() {
 		return callrules.AccountResult{}, accountRefusal("commerce_disabled")
 	}
@@ -158,7 +158,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 		if err = s.commerceCapacity(fresh, c, verificationCost, 0, req.AmountCents, 0); err != nil {
 			return callrules.AccountResult{}, err
 		}
-		if c.Mode == providers.Sandbox {
+		if c.Mode.Hosted() {
 			o.Status = "dispatching"
 			o.DispatchClaimed = true
 		}
@@ -167,7 +167,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 			return callrules.AccountResult{}, err
 		}
 		unlock()
-		if c.Mode == providers.Sandbox {
+		if c.Mode.Hosted() {
 			if err = s.dispatchCommerce(ctx, site, token, h.row.KeyID, operationID, c); err != nil {
 				return callrules.AccountResult{}, err
 			}
@@ -217,7 +217,7 @@ func (s *Service) accountCommerce(ctx context.Context, site callrules.SiteRef, t
 		}
 	}
 	unlock()
-	if c.Mode == providers.Sandbox {
+	if c.Mode.Hosted() {
 		if err = s.refreshCommerce(ctx, site, h.row.KeyID, operationID, c); err != nil {
 			return callrules.AccountResult{}, err
 		}

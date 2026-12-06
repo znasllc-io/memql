@@ -1,13 +1,13 @@
 package memql
 
-// The `SubscriptionApp` provider type: a signed-in Claude Code or Codex on one
+// The `SubscriptionApp` provider type: a signed-in Fleet app on one
 // of the user's own machines, as an INFERENCE DOOR (epic memql#5096, task
 // memql#5100, design D3).
 //
 // THE INVERSION IS THE POINT. Everywhere else in this tree MemQL is the agent
 // and a model is its provider. Here the app is the agent -- it has its own
 // loop, its own tools, its own judgement -- and MemQL is the thing it calls
-// back into over MCP. So this provider serves the surfaces where MemQL hands
+// back into over UTCP. So this provider serves the surfaces where MemQL hands
 // over a prompt and takes back an answer (chat, and structured chat where the
 // harness supports a response schema) and DELIBERATELY NOT MemQL's own
 // tool-calling turns: a tool-calling turn is MemQL driving, and driving an app
@@ -38,6 +38,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/envregistry"
+	"github.com/znasllc-io/memql/core/airoute"
 	"github.com/znasllc-io/memql/core/common"
 	"github.com/znasllc-io/memql/core/costestimate"
 )
@@ -141,7 +142,7 @@ type AppMachine struct {
 	DisplayName    string
 	Online         bool
 	// Harness is how this machine drives the app ("claude-headless",
-	// "codex-app-server", "codex-mcp"), empty when the cockpit reported no
+	// "codex-app-server", "kimi-print"), empty when the cockpit reported no
 	// descriptor.
 	Harness string
 	// StructuredResult and FollowUps come from the machine's descriptor.
@@ -178,6 +179,9 @@ type AppDoor struct {
 // resolved on a replica without the stream would become a session winner that
 // cannot run and, by the park rule, has no remaining chain.
 func (d AppDoor) Runnable() bool {
+	if d.AppId == airoute.AppKimiCode {
+		return false // The Kimi harness only accepts a tool-free model turn.
+	}
 	for _, m := range d.Machines {
 		if m.Online && m.LocalStream {
 			return true
@@ -215,6 +219,10 @@ func (d AppDoor) SupportsStructured() bool {
 	return false
 }
 
+// SupportsVisionInput reports whether a reachable app for this pin or wildcard
+// can handle the staged file used by a vision turn.
+func (p *appProvider) SupportsVisionInput() bool { return p.supportsVision }
+
 // AppDoorPin says how an app door was reached, for the app gate on the agent
 // side (integrations/agent/worker/app_gate.go).
 //
@@ -239,8 +247,16 @@ type AppDoorPin struct {
 	By string
 }
 
+// AllowsAppTurn excludes text-only harnesses before selecting a machine for a
+// step handover or staging files for a vision turn.
+func (req AppCallRequest) AllowsAppTurn(appID string) bool {
+	return appID != airoute.AppKimiCode || (!req.handover && len(req.Inputs) == 0 && len(req.Images) == 0)
+}
+
 // AppCallRequest is one turn handed to an app.
 type AppCallRequest struct {
+	// handover is set only by the local step delegate during app selection.
+	handover bool
 	// OnContent receives only public answer deltas, in order, before Call returns.
 	// It must honor the call context when applying backpressure.
 	OnContent func(string) `json:"-"`
@@ -521,8 +537,11 @@ func (r *ProviderRegistry) appEntry(ctx context.Context, actingUserId, appId, mo
 		}
 		if d.Reachable() {
 			entry.Available = true
-			return entry, true
+			client.supportsVision = client.supportsVision || d.AppId != airoute.AppKimiCode
 		}
+	}
+	if entry.Available {
+		return entry, true
 	}
 	if wildcard {
 		entry.err = fmt.Errorf("no app is allowed, signed in and online on a machine this node can reach")
@@ -546,6 +565,9 @@ func (r *ProviderRegistry) appEntry(ctx context.Context, actingUserId, appId, mo
 //
 // The wildcard answers for ANY app.
 func (r *ProviderRegistry) AppSessionRefusalHere(ctx context.Context, actingUserId, appId string) string {
+	if appId == airoute.AppKimiCode {
+		return "Kimi Code only supports tool-free text and structured inference"
+	}
 	if r == nil {
 		return appSourcesNotOnThisNode()
 	}
@@ -578,9 +600,10 @@ type appProvider struct {
 	// model is the model a policy PINNED with `app:<id>:<model>` (design D8).
 	// EMPTY IS NO PIN, and the app runs at its own default -- which is every
 	// call that came through `app:*` or a bare `app:<id>`.
-	model        string
-	actingUserId string
-	wildcard     bool
+	model          string
+	actingUserId   string
+	wildcard       bool
+	supportsVision bool
 
 	// level is the call's LEVEL, bound per RESOLUTION rather than held on the
 	// registry entry (epic memql#5391, design D8). The entry is per (user,
@@ -738,11 +761,7 @@ func (p *appProvider) call(ctx context.Context, req AppCallRequest) (AppCallResu
 			return res, err
 		}
 	}
-	vendor := "openai"
-	if req.AppId == "claude-code" {
-		vendor = "anthropic"
-	}
-	common.ReportProviderUsage(ctx, common.ProviderUsage{Model: res.Model, Vendor: vendor, Usage: costestimate.Usage{Input: res.Usage.InputTokens, Output: res.Usage.OutputTokens, Known: res.Usage.Known, Aggregate: true}})
+	common.ReportProviderUsage(ctx, common.ProviderUsage{Model: res.Model, Vendor: airoute.AppVendor(req.AppId), Usage: costestimate.Usage{Input: res.Usage.InputTokens, Output: res.Usage.OutputTokens, Known: res.Usage.Known, Aggregate: true}})
 	p.lastMu.Lock()
 	p.lastSurface = res.ExecutionSurface
 	p.lastUsage = res.Usage
@@ -796,14 +815,15 @@ func (p *appProvider) WithAppDoorPin(pin AppDoorPin) any {
 // per-call bookkeeping.
 func (p *appProvider) rebound() *appProvider {
 	return &appProvider{
-		registry:     p.registry,
-		appId:        p.appId,
-		model:        p.model,
-		actingUserId: p.actingUserId,
-		wildcard:     p.wildcard,
-		level:        p.level,
-		effort:       p.effort,
-		pin:          p.pin,
+		registry:       p.registry,
+		appId:          p.appId,
+		model:          p.model,
+		actingUserId:   p.actingUserId,
+		wildcard:       p.wildcard,
+		supportsVision: p.supportsVision,
+		level:          p.level,
+		effort:         p.effort,
+		pin:            p.pin,
 	}
 }
 
@@ -861,6 +881,8 @@ func (p *appProvider) resolveWildcard(ctx context.Context, a AppInference, req A
 	considered := map[string]string{}
 	for _, d := range orderDoors(doors, order) {
 		switch {
+		case !req.AllowsAppTurn(d.AppId):
+			considered[d.AppId] = "its harness only supports tool-free text and structured inference"
 		case !d.Reachable():
 			considered[d.AppId] = "not allowed, signed in and online on a machine this node can reach"
 		case req.Schema != nil && !d.SupportsStructured():
@@ -1054,7 +1076,7 @@ func (p *appProvider) CallVision(ctx context.Context, prompt string, images []co
 // enforced by the router: resolveChain skips a chain entry that does not
 // implement the modality it needs, so a tool turn walks past every app door
 // without a special case. See the file header for why -- the app is the agent
-// on this path, and MemQL is its tool provider over MCP.
+// on this path, and MemQL is its tool provider over UTCP.
 var (
 	_ AIProvider                    = (*appProvider)(nil)
 	_ common.ChatAIProvider         = (*appProvider)(nil)

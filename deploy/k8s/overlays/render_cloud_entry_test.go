@@ -1,7 +1,7 @@
 // Render gates on the cloud-entry overlay (memql#4203).
 //
 // overlays/cloud stays top + mesh 2. This overlay is the entry / client
-// instance: entry CNPG, mesh 1, mcp held at replicas 0. A second
+// instance: entry CNPG, mesh 1, UTCP available to Meli. A second
 // Application next to deploy/argocd/apps/memql.yaml would be the staging
 // split epic memql#3943 removed -- ZNAS Argo lives in its own cluster and
 // points at this path.
@@ -24,13 +24,8 @@ const (
 )
 
 var entryMeshOn = []string{
-	"identity", "bff", "agent", "planner", "workbench", "edge",
+	"identity", "bff", "agent", "planner", "workbench", "utcp", "edge",
 }
-
-// entryHeldOff are the Deployments this overlay holds at replicas 0 -- a
-// module that is not enabled on an entry install. Held rather than deleted, so
-// enabling it is a values change on the tenant's own overlay.
-var entryHeldOff = []string{"mcp"}
 
 // TestCloudEntryLandsWhollyInOneNamespace is TestTheCloudOverlayLandsWhollyInOneNamespace
 // for the entry overlay: everything in memql, set by the overlay's unsetOnly
@@ -55,24 +50,6 @@ func TestCloudEntryMeshReplicasAreOne(t *testing.T) {
 		}
 		if *r.Spec.Replicas != entryReplicas {
 			t.Errorf("%s has %d replicas, want %d", node, *r.Spec.Replicas, entryReplicas)
-		}
-	}
-}
-
-func TestCloudEntryHeldOffIsReplicasZero(t *testing.T) {
-	byName := deploymentsByName(t, render(t, entryOverlay))
-	for _, node := range entryHeldOff {
-		r, ok := byName[node]
-		if !ok {
-			t.Errorf("%s does not render; a held-off module is replicas 0, not a missing Deployment", node)
-			continue
-		}
-		if r.Spec.Replicas == nil {
-			t.Errorf("%s declares no replica count", node)
-			continue
-		}
-		if *r.Spec.Replicas != 0 {
-			t.Errorf("%s has %d replicas, want 0 (held off)", node, *r.Spec.Replicas)
 		}
 	}
 }
@@ -152,7 +129,7 @@ func deploymentsByName(t *testing.T, rendered string) map[string]resource {
 // portal.memql.localhost on an install that set a real domain.
 var entryRematerialize = []string{
 	"identity", "bff", "agent", "planner",
-	"workbench", "mcp", "edge",
+	"workbench", "utcp", "edge",
 }
 
 func TestCloudEntryRematerializingDeploymentsMountMemqlDomain(t *testing.T) {

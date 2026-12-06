@@ -2,6 +2,7 @@ package work
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -87,7 +88,10 @@ func (i *Integration) permissionRun(ctx context.Context, req permission.Request,
 	if rc, present := common.RunFromContext(ctx); present && (!samePermissionID(rc.RunId, req.RunID) || !samePermissionID(rc.OwnerUserId, req.OwnerID)) {
 		return fmt.Errorf("computer permission must belong to the originating work run")
 	}
-	if !samePermissionID(callerUserId(ctx), req.OwnerID) || req.AgentID == "" || req.RunID == "" {
+	if _, _, err := computerPermissionAgentIDs(req.AgentID); err != nil {
+		return err
+	}
+	if !samePermissionID(callerUserId(ctx), req.OwnerID) || req.RunID == "" {
 		return fmt.Errorf("computer permission requires the current owner, agent and run")
 	}
 	rows, err := i.store().query(memql.ContextWithFreshRead(ctx), "query "+call("workRunForOwner", map[string]any{"runId": req.RunID}))
@@ -110,6 +114,28 @@ func (i *Integration) Find(ctx context.Context, req permission.Request) (*permis
 	if err := i.permissionRun(ctx, req, false); err != nil {
 		return nil, err
 	}
+	plan, approvalID, err := i.approvedGoalPlan(ctx, req.OwnerID, req.RunID)
+	if errors.Is(err, ErrGoalPlanNeedsReview) {
+		return nil, permission.ErrGoalReviewRequired
+	}
+	if err != nil {
+		return nil, err
+	}
+	if plan != nil {
+		if grant, err := goalMachineGrant(plan, approvalID, req); err == nil {
+			return grant, nil
+		}
+		if !planAllowsSupplement(plan, req, "", req.MachineID) {
+			return nil, permission.ErrGoalReviewRequired
+		}
+		switch permission.SupplementalKind(req) {
+		case "exact_command": // Search for a separately reviewed exact invocation.
+		case "desktop", "http", "file_write":
+			return nil, permission.ErrGoalSupplementalRequired
+		default:
+			return nil, permission.ErrGoalReviewRequired
+		}
+	}
 	canonical, short, err := computerPermissionAgentIDs(req.AgentID)
 	if err != nil {
 		return nil, err
@@ -120,10 +146,16 @@ func (i *Integration) Find(ctx context.Context, req permission.Request) (*permis
 			return nil, err
 		}
 		for _, row := range rows {
+			if plan != nil && !supplementsGoal(row, approvalID, req) {
+				continue
+			}
 			if grant := permissionFromRow(row, req, i.clock()); grant != nil {
 				return grant, nil
 			}
 		}
+	}
+	if plan != nil {
+		return nil, permission.ErrGoalSupplementalRequired
 	}
 	return nil, nil
 }
@@ -131,6 +163,16 @@ func (i *Integration) Find(ctx context.Context, req permission.Request) (*permis
 func (i *Integration) Claim(ctx context.Context, id string, req permission.Request, registrationID, machineID string) (*permission.Scope, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	plan, planID, err := i.approvedGoalPlan(ctx, req.OwnerID, req.RunID)
+	if err != nil {
+		return nil, err
+	}
+	if plan != nil && samePermissionID(planID, id) {
+		return i.claimGoalMachine(ctx, id, req, registrationID, machineID)
+	}
+	if plan != nil && (permission.SupplementalKind(req) != "exact_command" || !planAllowsSupplement(plan, req, registrationID, machineID)) {
+		return nil, permission.ErrGoalReviewRequired
 	}
 	pool, err := i.gatePool()
 	if err != nil {
@@ -141,6 +183,16 @@ func (i *Integration) Claim(ctx context.Context, id string, req permission.Reque
 		return nil, err
 	}
 	defer hold.Release()
+	if plan != nil {
+		// The receipt lock may have waited through a replacement goal review.
+		_, current, err := i.approvedGoalPlan(memql.ContextWithFreshRead(ctx), req.OwnerID, req.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if !samePermissionID(planID, current) {
+			return nil, permission.ErrGoalReviewRequired
+		}
+	}
 	if err := i.permissionRun(ctx, req, true); err != nil {
 		return nil, err
 	}
@@ -152,8 +204,11 @@ func (i *Integration) Claim(ctx context.Context, id string, req permission.Reque
 		return nil, fmt.Errorf("computer permission is unavailable")
 	}
 	row := rows[0]
+	if plan != nil && !supplementsGoal(row, planID, req) {
+		return nil, permission.ErrGoalSupplementalRequired
+	}
 	grant := permissionFromRow(row, req, i.clock())
-	if grant == nil || !samePermissionID(grant.Scope.RegistrationID, registrationID) || grant.Scope.MachineID != machineID {
+	if grant == nil || !permission.SameRegistrationID(grant.Scope.RegistrationID, registrationID) || grant.Scope.MachineID != machineID {
 		return nil, fmt.Errorf("computer permission no longer covers this action on this machine")
 	}
 	if err := ctx.Err(); err != nil {
