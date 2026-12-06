@@ -12,7 +12,7 @@ import (
 
 // The capacity ledger's store (design 2026-11-30-calls-capacity.md, "The
 // reservation ledger"): SQL side tables created by migration
-// 20261201000000_calls_capacity, never "MemoryNodes". Holds are read with direct
+// 20261206000000_calls_capacity, never "MemoryNodes". Holds are read with direct
 // SQL, not through the engine, because their one question is a time range.
 // Callers write a hold BEFORE the row it covers and remove it AFTER that row
 // says it is gone, so a crash leaves a hold that expires, never a row that

@@ -67,7 +67,7 @@ its plan `docs/plans/2026-11-30-capacity-and-transcription-server-plan.md`.
 | --- | --- |
 | `component/calls/capacity.go` (new) | Load, capacity, holds, windows, the sweep, near term, alternatives |
 | `component/calls/types.go`, `schedule.go` | Refusal fields, reason codes, `Policy.CapacityNearTerm` |
-| `component/database/memory-nodes/migrations/20261201000000_calls_capacity.{up,down}.sql` (new) | `calls_capacity_holds`, `calls_capacity_events`, `calls_processing_workers` |
+| `component/database/memory-nodes/migrations/20261206000000_calls_capacity.{up,down}.sql` (new) | `calls_capacity_holds`, `calls_capacity_events`, `calls_processing_workers` |
 | `integrations/calls/capacity_store.go` (new) | SQL reads and writes of holds, events and worker reports |
 | `integrations/calls/capacity.go` (new) | Capacity from configuration; reservation checks; refusals with alternatives |
 | `integrations/calls/capacity_reconcile.go` (new) | Orphans, extension, trimming, the daily audit, operator reads |
@@ -161,7 +161,7 @@ func TestBookingHoldWindowOpensTenMinutesEarly(t *testing.T) {}
 
 ### Task E2: The ledger tables and store
 
-**Files:** Create `component/database/memory-nodes/migrations/20261201000000_calls_capacity.up.sql`
+**Files:** Create `component/database/memory-nodes/migrations/20261206000000_calls_capacity.up.sql`
 and `.down.sql`, `integrations/calls/capacity_store.go`, `integrations/calls/capacity_store_db_test.go`.
 Modify `integrations/calls/plugin.go` (hand the store the plug-in's bun DB).
 
