@@ -16,6 +16,7 @@ import (
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/database"
 	"github.com/znasllc-io/memql/core/id"
+	"github.com/znasllc-io/memql/integrations/calls/providers"
 )
 
 // capacity_booking_db_test.go -- reservations in booking and moving (capacity.go
@@ -433,4 +434,79 @@ func TestADrainingServerStillCountsForBookings(t *testing.T) {
 	_, err = cw.bookAt(sess, base.Add(3*time.Hour), 60)
 	refusal := requireCapacityRefusal(t, err, "seats")
 	require.Empty(t, refusal.Alternatives)
+}
+
+// liveEnvelope is a complete, fresh commerce envelope: a mock site with limits well above
+// the world's 50 media seats.
+func liveEnvelope(cw *callWorld) CommerceConfig {
+	return CommerceConfig{Mode: providers.Mock, ValidUntil: cw.clock.Now().Add(time.Hour), AvailableCashCents: 1000000, ProtectedCents: 10000, FixedCents: 10000, VerificationUnitCents: 100, VerificationBudgetCents: 10000, ProviderCreditCents: 10000, CallBudgetCents: 100000, FulfillmentReserveBPS: 5000, MaxAccounts: 900, MaxPendingVerifications: 50, MaxVerificationAttempts: 3, MaxOpenCalls: 20, MaxParticipants: 1000}
+}
+
+// TestCapacityOnRefusesToDecideOnAnInvalidEnvelope: a site whose commerce is on and whose
+// envelope is invalid or refuses admission gets the envelope's own refusal from
+// capacityOn, never zero limits read as none (a missing MAX_OPEN_CALLS would otherwise
+// lift the call limit while every opening is refused). A site whose commerce is off keeps
+// the media seats alone, whatever its envelope says (engine ledger Ruling 20).
+func TestCapacityOnRefusesToDecideOnAnInvalidEnvelope(t *testing.T) {
+	cw := newCallWorld(t, "capinvalid", worldSeats)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	off, err := cw.svc.capacityOn(ctx, cw.site)
+	require.NoError(t, err)
+	require.Equal(t, worldSeats, off.Seats)
+	require.Zero(t, off.Calls)
+
+	env := liveEnvelope(cw)
+	cw.svc.commerce = func() CommerceConfig { return env }
+	on, err := cw.svc.capacityOn(ctx, cw.site)
+	require.NoError(t, err)
+	require.Equal(t, worldSeats, on.Seats)
+	require.Equal(t, 20, on.Calls)
+
+	for name, broken := range map[string]struct {
+		change func(*CommerceConfig)
+		reason string
+	}{
+		"no call limit":          {func(c *CommerceConfig) { c.MaxOpenCalls = 0 }, "admission_unavailable"},
+		"no participant limit":   {func(c *CommerceConfig) { c.MaxParticipants = 0 }, "admission_unavailable"},
+		"an unparsable envelope": {func(c *CommerceConfig) { c.Invalid = true }, "admission_unavailable"},
+		"a stale envelope":       {func(c *CommerceConfig) { c.ValidUntil = cw.clock.Now().Add(-time.Minute) }, "admission_stale"},
+	} {
+		env = liveEnvelope(cw)
+		broken.change(&env)
+		_, err := cw.svc.capacityOn(ctx, cw.site)
+		require.Equal(t, broken.reason, callrules.ReasonOf(err), "%s: %v", name, err)
+	}
+	// Commerce off for the site: an invalid envelope decides nothing.
+	env = CommerceConfig{Mode: providers.Disabled, Invalid: true}
+	off, err = cw.svc.capacityOn(ctx, cw.site)
+	require.NoError(t, err)
+	require.Equal(t, worldSeats, off.Seats)
+	require.Zero(t, off.Calls)
+}
+
+// TestConfiguredBookingIsRefusedWhileTheEnvelopeIsInvalid: a configured booking with no
+// Insights or Resources asks the envelope as the booking page does, in the quote and in
+// the booking, whatever the capacity rule does.
+func TestConfiguredBookingIsRefusedWhileTheEnvelopeIsInvalid(t *testing.T) {
+	cw, k, env := commerceFixture(t, "capinvalid-configured")
+	if cw == nil {
+		return
+	}
+	commerceVerified(t, cw, k)
+	host := *k.result.Session
+	ctx := context.Background()
+	quote := meteredQuote(t, cw, k, 2, 60)
+	_, err := cw.svc.Schedule(ctx, host, callrules.ScheduleRequest{Start: cw.clock.Now().Add(2 * time.Hour), Minutes: 60, QuoteID: quote.QuoteID, IdempotencyKey: "invalid-env-book-0001", Title: "Valid"})
+	require.NoError(t, err, "a booking under a complete envelope")
+
+	env.MaxOpenCalls = 0
+	_, err = cw.svc.Account(ctx, cw.ref, host.Token, &callrules.AccountRequest{Action: "quote_call", AccountID: k.result.Account.KeyID, ParticipantLimit: 2, DurationMinutes: 60})
+	require.Equal(t, "admission_unavailable", callrules.ReasonOf(err), "a quote under an invalid envelope: %v", err)
+	before := len(cw.rowsOf(scheduledCallConcept))
+	_, err = cw.svc.Schedule(ctx, host, callrules.ScheduleRequest{Start: cw.clock.Now().Add(4 * time.Hour), Minutes: 60, QuoteID: quote.QuoteID, IdempotencyKey: "invalid-env-book-0002", Title: "Invalid"})
+	require.Equal(t, "admission_unavailable", callrules.ReasonOf(err), "a booking under an invalid envelope: %v", err)
+	require.Len(t, cw.rowsOf(scheduledCallConcept), before)
 }

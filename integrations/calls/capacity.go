@@ -112,7 +112,22 @@ func capacityFrom(seats, talkLoad int, commerce CommerceConfig) callrules.Capaci
 // are one installation-wide pool. A decision for a site applies that site's envelope
 // to the whole pool, which is what commerceCapacity does with open rooms: it counts
 // every open room and applies the limits only when the deciding site's commerce is on.
+//
+// NO DECISION ON AN INVALID ENVELOPE. When the site's commerce is on and its envelope
+// refuses admission (an envelope that does not parse, the production destination without
+// live mode, a missing MAX_OPEN_CALLS or MAX_PARTICIPANTS, a stale one), capacityOn
+// returns the refusal admission(now) gives. capacityFrom would otherwise read the zero
+// limits such an envelope carries as NO limit (Shortfall treats Calls = 0 as unlimited),
+// so bookings would be judged against no call limit while every opening is refused
+// admission_unavailable. A site with commerce off keeps the media seats alone (Ruling
+// 20). Regression test: TestCapacityOnRefusesToDecideOnAnInvalidEnvelope.
 func (s *Service) capacityOn(ctx context.Context, siteID string) (callrules.Capacity, error) {
+	commerce := s.commerceConfig(siteID)
+	if commerce.enabled() {
+		if err := commerce.admission(s.now()); err != nil {
+			return callrules.Capacity{}, err
+		}
+	}
 	servers, err := s.store.MediaServersNotRemoved(ctx)
 	if err != nil {
 		return callrules.Capacity{}, err
@@ -121,7 +136,7 @@ func (s *Service) capacityOn(ctx context.Context, siteID string) (callrules.Capa
 	for _, server := range servers {
 		seats += server.Seats
 	}
-	return capacityFrom(seats, s.talkLoad, s.commerceConfig(siteID)), nil
+	return capacityFrom(seats, s.talkLoad, commerce), nil
 }
 
 // ---------------------------------------------------------------------------

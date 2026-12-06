@@ -120,6 +120,16 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err = configuredPolicyAllows(p, c); err != nil {
 		return none, err
 	}
+	// A configured booking asks the envelope whether or not it uses Insights or
+	// Resources, as the booking page and public bookings do (public_scheduled_call.go):
+	// commerce on and an envelope that refuses admission is refused with the envelope's own
+	// refusal, not judged against zero limits (engine ledger Ruling 22, G5; quoteCall asks
+	// too, and capacityOn refuses again under the gates for the capacity decision).
+	if commerce := s.commerceConfig(h.site.SiteID); commerce.enabled() {
+		if err = commerce.admission(now); err != nil {
+			return none, err
+		}
+	}
 	p.MaxScheduledMinutes = 1440
 	want, err := checkBooking(req)
 	if err != nil {

@@ -475,6 +475,17 @@ time with `transcription: false`. A refusal that carries a retry wait sends it a
 counted as a `booking_refused` capacity event. Not verified here: the agent (UTCP) route's
 copy of these fields.
 
+**A site whose commerce is on and whose envelope is invalid decides nothing.** When the
+deciding site's commerce envelope does not parse, is stale, is the production destination
+without live mode, or lacks `MAX_OPEN_CALLS` or `MAX_PARTICIPANTS`, every capacity decision
+for that site (a booking, a move, the slot list) answers the envelope's own refusal
+(`admission_unavailable` or `admission_stale`), never zero limits read as "no limit" while
+every opening is refused. A configured booking and its quote, with or without Insights or
+Resources, ask the envelope the same way the booking page and public bookings do. A site
+with commerce off keeps the media seats and talk load alone. Regression tests:
+`TestCapacityOnRefusesToDecideOnAnInvalidEnvelope`,
+`TestConfiguredBookingIsRefusedWhileTheEnvelopeIsInvalid`.
+
 **A booking page's slot list offers only what a booking would accept.** In the near term a
 slot is left out when its hold window (which opens 10 minutes before the start) would not
 fit beside the holds already there, judged exactly as a booking of that slot is, against the
@@ -1828,6 +1839,12 @@ server-catalog `plan`: `day` costs 150 cents for 24 hours and three room-hours;
 `month` costs 800 cents for thirty days, twenty room-hours total and three per
 UTC day. Both allow eight total participants, including the host and AI guests.
 No recurring billing, overage, referral award or discount is simulated.
+
+A pass is paid from the AVAILABLE balance (the balance less what open metered rooms and
+upcoming bookings have set aside), so activating one never spends money a booking holds
+and a booked call still opens. A pass the available balance does not cover is refused
+`insufficient_balance`, the refusal an unfunded pass gets. Regression test:
+`TestPassActivationLeavesTheBookingsReservesAlone` (two replicas).
 
 Added credit preserves the current pass and its deadlines. Activation debits once
 and refuses an unexpired pass or any still-open hosted room. One immutable,

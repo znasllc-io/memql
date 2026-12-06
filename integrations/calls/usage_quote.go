@@ -30,8 +30,18 @@ func validQuoteRequest(r callrules.AccountRequest) bool {
 	return r.AccountID != "" && len(r.AccountID) <= 128 && r.Key == "" && r.ChallengeID == "" && len(r.Credential) == 0 && r.CredentialID == "" && r.Label == "" && r.AmountCents == 0 && r.Plan == "" && r.IdempotencyKey == "" && r.ParticipantLimit >= 1 && r.ParticipantLimit <= 100 && (r.DurationMinutes == 10 || r.DurationMinutes >= 15 && r.DurationMinutes <= 1440 && r.DurationMinutes%15 == 0)
 }
 func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
-	if (req.Insights || req.Resources) && s.commerceConfig(site.SiteID).admission(s.now()) != nil {
+	commerce := s.commerceConfig(site.SiteID)
+	if (req.Insights || req.Resources) && commerce.admission(s.now()) != nil {
 		return callrules.AccountResult{}, callrules.Refuse(callrules.ErrInvalid, "insights_unavailable", "Insights guidance requires a fresh funded service envelope")
+	}
+	// A configured call without Insights or Resources asks the envelope too, as the
+	// booking page and public bookings do (public_scheduled_call.go): a site whose
+	// commerce is on and whose envelope refuses admission quotes nothing, with the
+	// envelope's own refusal (engine ledger Ruling 22, G5).
+	if commerce.enabled() {
+		if err := commerce.admission(s.now()); err != nil {
+			return callrules.AccountResult{}, err
+		}
 	}
 	h, err := s.fundingHolder(ctx, site, token, req.AccountID)
 	if err != nil {

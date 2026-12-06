@@ -1084,3 +1084,26 @@ func TestAPrivateRoomAdmitsOnlyItsApprovedAgent(t *testing.T) {
 	_, err = delegationTestAgent(t, pw.callWorld, pw.replica, ctx, pw.ref, credential, callrules.AgentRequest{Action: "join", PrivateRoomID: room.ID, Name: "Scout", IdempotencyKey: "private-agent-join-0004"})
 	require.Error(t, err, "a revoked agent opened or re-entered a closed room")
 }
+
+// TestPrivateVisitIsCheckedAgainstTheBookingsReserves: a visit opens through the shared
+// configuredFunding, so (engine ledger Ruling 17) it needs the AVAILABLE balance to cover
+// its own reserve like any ad hoc opening, and cannot take money an upcoming booking
+// holds. Cancelling the booking returns the money and the same visit opens. This stands
+// as a regression test of a rule the shared path already gives.
+func TestPrivateVisitIsCheckedAgainstTheBookingsReserves(t *testing.T) {
+	pw := newPrivateWorld(t, "private-visit-reserves", true)
+	if pw == nil {
+		return
+	}
+	plain := pw.saved("Study") // a 45-cent hour
+	lowerBalanceTo(t, pw.callWorld, pw.k.result.Account.KeyID, 100)
+	booked, err := reserveBook(t, pw.callWorld, pw.svc, pw.k, pw.first, 4, 60, 3, "visit")
+	require.NoError(t, err)
+	require.Equal(t, amounts{100, 60, 40}, accountAmounts(t, pw.callWorld, pw.first))
+	_, err = pw.enter(pw.replica, pw.first, plain.ID)
+	require.Equal(t, "insufficient_balance", callrules.ReasonOf(err), "a visit took money a booking holds: %v", err)
+	require.NoError(t, pw.svc.Cancel(context.Background(), pw.first, booked.ID))
+	start, err := pw.enter(pw.replica, pw.first, plain.ID)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, start.Join.Outcome)
+}

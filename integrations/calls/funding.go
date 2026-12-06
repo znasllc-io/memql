@@ -65,7 +65,11 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
-	release, err := s.gates(ctx, accountGate(h.row.KeyID), keyGate(h.row.KeyID))
+	// commerceGlobalGate joins the set because the activation reads the AVAILABLE balance
+	// below: every decision that does holds the payer's account gate and this one
+	// (booking_reserve.go, "WHICH GATES"), so a booking of this payer on another replica
+	// cannot set money aside between that read and this debit.
+	release, err := s.gates(ctx, accountGate(h.row.KeyID), keyGate(h.row.KeyID), commerceGlobalGate)
 	if err != nil {
 		return callrules.AccountResult{}, err
 	}
@@ -125,7 +129,18 @@ func (s *Service) accountFunding(ctx context.Context, site callrules.SiteRef, to
 	if pass == nil {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
-	if entry.BalanceCents < cost {
+	// A PASS SPENDS ONLY THE AVAILABLE BALANCE. Upcoming bookings have set money aside
+	// (usageReservedCents), and a pass paid from the whole balance could spend it, so the
+	// booked call would then be refused insufficient_balance when it opens, against owner
+	// decision 11 ("a booked call always opens"). The refusal is the one an unfunded pass
+	// gets, so nothing new reaches a client. The balance check stays: the available
+	// balance is never above it, and it guards a wallet with no entry at all. Regression
+	// test: TestPassActivationLeavesTheBookingsReservesAlone.
+	available, err := s.availableCents(fresh, site, h.row.KeyID)
+	if err != nil {
+		return callrules.AccountResult{}, err
+	}
+	if entry.BalanceCents < cost || available < cost {
 		return callrules.AccountResult{}, fundingConflict("insufficient_balance")
 	}
 	entry.Kind, entry.DebitedCents, entry.Plan, entry.Pass = "activation", cost, req.Plan, pass
