@@ -43,8 +43,18 @@
 /// prior version's status, which the engine publishes on every update for exactly this; a prior
 /// version with no status reads as unset, and unset is not `succeeded`, so a first write still
 /// fires.
+///
+/// A MEMQL OS RUN ONLY. Work is kept apart by destination (MemQL OS, and each installed deployable),
+/// and a learned procedure is not Work: it is a construct in the person's catalog, it carries no
+/// destination, and compile serves it to a goal with the same signature wherever that goal is.
+/// Lifted from a deployable's recordings it would carry what they repeat into MemQL OS and into
+/// every other deployable, so the pipeline learns from MemQL OS work only and declines for any caller
+/// acting in a deployable (integrations/procedure, runPipeline). `workScope` is the destination the
+/// engine stamped on the run, absent in MemQL OS. The filter is what keeps every run that succeeds in
+/// a deployable from starting a run of this automation that could only be refused: the trigger fires
+/// with no destination, and from there a deployable's run reads as a run that does not exist.
 @trigger(event="node.updated", concept="v1:work:run")
-@filter(row => row.status == "succeeded" && args.oldStatus != "succeeded" && row.ownerUserId != "" && row.goalSignature != "")
+@filter(row => row.status == "succeeded" && args.oldStatus != "succeeded" && row.ownerUserId != "" && row.goalSignature != "" && row.workScope == nil)
 automation learnFromSucceededRun {
   args {
     id           any
@@ -72,8 +82,13 @@ automation learnFromSucceededRun {
 /// requires a goal and a compiled draft (templateConstructId), since only a draft compiled for a goal
 /// holds sections -- a goal served whole from the catalog, and every automation's own run, are
 /// dropped before any handler runs.
+///
+/// A MEMQL OS RUN ONLY, for learnFromSucceededRun's reason: a catalogued section is a construct with
+/// no destination, served to a later goal by its signature wherever that goal is, so the catalog is
+/// filled from MemQL OS work only. The handler reads the run as its owner in MemQL OS, where a
+/// deployable's run does not exist, and would be refused; the filter drops the run first.
 @trigger(event="node.updated", concept="v1:work:run")
-@filter(row => row.status == "succeeded" && args.oldStatus != "succeeded" && row.ownerUserId != "" && row.goalId != "" && row.templateConstructId != "")
+@filter(row => row.status == "succeeded" && args.oldStatus != "succeeded" && row.ownerUserId != "" && row.goalId != "" && row.templateConstructId != "" && row.workScope == nil)
 automation catalogSucceededSections {
   args {
     id           any

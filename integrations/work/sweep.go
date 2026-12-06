@@ -993,11 +993,14 @@ func (i *Integration) scanAdmitted(ctx context.Context, db bun.IDB, concept, que
 }
 
 // Scheduled recovery and retention visit all journals. Apply the ordinary
-// row gate in each stored destination only for these two engine principals.
-// A person invoking the same handler keeps their signed destination.
+// row gate in each stored destination only for these two engine principals,
+// and for the kill switch's list of one person's running runs, which the
+// cluster marks when it makes that call itself (everyDestinationKey: turning
+// computer use off is about all of a person's work). A person invoking the
+// same handler keeps their signed destination.
 func (i *Integration) admitSweepRow(ctx context.Context, node memorynodes.MemoryNode) bool {
 	ac, _ := auth.AccessFromContext(ctx)
-	if auth.IsMaintenancePrincipalOf(ac, "sweepWaitingWorkRuns") || auth.IsMaintenancePrincipalOf(ac, "workJournalRetentionSweep") {
+	if ac != nil && (auth.IsMaintenancePrincipalOf(ac, "sweepWaitingWorkRuns") || auth.IsMaintenancePrincipalOf(ac, "workJournalRetentionSweep") || readsEveryDestination(ctx)) {
 		var fields struct {
 			Scope string `json:"workScope"`
 		}

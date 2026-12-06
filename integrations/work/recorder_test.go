@@ -50,6 +50,9 @@ type recordedCall struct {
 	Actor string
 	// Role is the AccessContext's role.
 	Role string
+	// Destination is the Work destination the call's actor acts in: "" is
+	// MemQL OS, anything else names an installed deployable.
+	Destination string
 }
 
 // Construct returns the construct the call names: `mutation createWorkGoal`,
@@ -166,6 +169,7 @@ func (e *recordingEngine) Execute(ctx context.Context, query string) (*memqlengi
 	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
 		call.Actor = ac.UserId
 		call.Role = string(ac.Role)
+		call.Destination = ac.WorkScope
 	}
 	e.mu.Lock()
 	e.calls = append(e.calls, call)

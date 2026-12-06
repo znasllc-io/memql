@@ -113,6 +113,21 @@ const killSwitchActor = "system:kill-switch:computerUse"
 const killSwitchReason = "Stopped because computer use was switched off for this account. " +
 	"Turn it back on in your preferences, then start the work again."
 
+// everyDestinationKey marks the kill switch's list of one person's running
+// runs as reaching every Work destination: under it the running-runs read puts
+// each run to the row gate in the destination it is stored in (admitSweepRow),
+// instead of the one the borrowed owner stands in.
+//
+// The mark is set in exactly one place, inline in CancelComputerUseRuns, for
+// the cluster's own call and for that one list. Nothing here returns a marked
+// context (TestNoMethodReturnsAContext), so no later frame can inherit it.
+type everyDestinationKey struct{}
+
+func readsEveryDestination(ctx context.Context) bool {
+	marked, _ := ctx.Value(everyDestinationKey{}).(bool)
+	return marked
+}
+
 // CancelComputerUseRuns asks every in-flight run of one owner that has
 // actually dispatched to one of their machines to stop.
 //
@@ -132,10 +147,29 @@ func (i *Integration) CancelComputerUseRuns(ctx context.Context, ownerUserId str
 	// else's id on an open surface.
 	as := ownerActor(ctx, owner)
 
+	// IN EVERY WORK DESTINATION, for the cluster's own call. Work is kept
+	// apart by destination (MemQL OS, and each installed deployable), and the
+	// trigger this runs from carries none, which is MemQL OS. Turning computer
+	// use off is the person's decision about all their work, so the list
+	// reaches every destination (everyDestinationKey, admitted per row by
+	// admitSweepRow), and each run is then checked and asked to stop from the
+	// destination it is kept in: a run is written from nowhere else, and under
+	// MemQL OS's actor a deployable's run was neither found nor stopped.
+	//
+	// A PERSON calling this keeps the destination they are acting in, for the
+	// list and for every write. No row moves them.
+	//
+	// Tests: work_destination_trigger_test.go.
+	everywhere := clusterActs(ctx)
+	list := as
+	if everywhere {
+		list = context.WithValue(as, everyDestinationKey{}, true)
+	}
+
 	if i.runningRuns == nil {
 		return 0, 0, fmt.Errorf("work: no running-runs read is wired; the kill switch cannot tell what to stop")
 	}
-	runs, err := i.runningRuns(as, owner)
+	runs, err := i.runningRuns(list, owner)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -145,7 +179,11 @@ func (i *Integration) CancelComputerUseRuns(ctx context.Context, ownerUserId str
 			continue
 		}
 		checked++
-		used, checkErr := st.runUsedAWorker(as, runId)
+		at := as
+		if everywhere {
+			at = inWorkDestination(as, rowString(run, "workScope"))
+		}
+		used, checkErr := st.runUsedAWorker(at, runId)
 		if checkErr != nil {
 			// A run whose invocation history cannot be read is LEFT ALONE. The
 			// opposite default -- "cannot tell, so stop it" -- would turn a
@@ -160,7 +198,7 @@ func (i *Integration) CancelComputerUseRuns(ctx context.Context, ownerUserId str
 		if !used {
 			continue
 		}
-		if updErr := st.updateRun(as, runId, map[string]any{
+		if updErr := st.updateRun(at, runId, map[string]any{
 			"cancelRequested": true,
 			"cancelledBy":     killSwitchActor,
 			"errorMessage":    killSwitchReason,

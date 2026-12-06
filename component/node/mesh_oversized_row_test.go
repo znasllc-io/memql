@@ -252,6 +252,48 @@ func TestARowOfManySmallFieldsStillLeavesWithItsIdentity(t *testing.T) {
 	}
 }
 
+// The Work destination travels with a row event's identity. Work is kept apart
+// by destination (MemQL OS, and each installed deployable), and the row gate on
+// the far node decides from the event which views may hear of the row. Every
+// other field that gate reads denies when it is missing. The destination does
+// not: a row with no stamp IS a MemQL OS row. A thinned copy that lost it would
+// be announced, by id, to its owner's MemQL OS views and withheld from the
+// deployable's own. Fields leave largest first, so the stamp goes only when
+// almost everything has; this row is built so that it would go first.
+func TestAThinnedRowEventKeepsItsWorkDestination(t *testing.T) {
+	eb := newBridgeFor(t, "origin", NodeTypeAgent)
+	peer := attachAcceptedPeer(t, eb.peerManager, "peer", NodeTypeBFF)
+
+	const destination = "site:canvas:production"
+	row := map[string]any{"status": "done", "workScope": destination}
+	for i := range 20000 {
+		// Each smaller than the stamp, which makes the stamp the largest
+		// field of the row.
+		row[fmt.Sprintf("f%05d", i)] = "x"
+	}
+	payload := map[string]any{"id": "v1:work:step:s", "nodeId": "v1:work:step:s", "concept": "v1:work:step", "payload": row}
+	for k, v := range row {
+		payload[k] = v
+	}
+	eb.onLocalEvent(events.Event{Topic: stepUpdatedTopic, Kind: events.KindNodeUpdated, Timestamp: time.Now(), Payload: payload})
+
+	got := onlyCopy(t, peer)
+	if size := proto.Size(got.GetPayload()); size > meshMaxEventBytes {
+		t.Fatalf("the copy is %d bytes, over the %d limit", size, meshMaxEventBytes)
+	}
+	fields := got.GetPayload().GetFields()
+	if _, thinned := fields[events.PayloadOmittedFieldsKey]; !thinned {
+		t.Fatal("the row crossed whole; this test is about a thinned copy")
+	}
+	if at := fields["workScope"].GetStringValue(); at != destination {
+		t.Errorf("the flat row's destination crossed as %q, want %q: the far node's gate would judge it a MemQL OS row", at, destination)
+	}
+	nested := fields["payload"].GetStructValue().GetFields()
+	if at := nested["workScope"].GetStringValue(); at != destination {
+		t.Errorf("the destination under payload crossed as %q, want %q", at, destination)
+	}
+}
+
 // OVER THE REAL TRANSPORT, IN THE CLOUD'S TOPOLOGY. The hop is the point: what
 // the writer's bus holds and what a replica five links away holds are different
 // events, and each must be the right one. Run the same thing with the thinning
