@@ -319,6 +319,51 @@ does.
 - [ ] **Step 4: Run.** Expected: PASS. `make concept-snapshot`.
 - [ ] **Step 5: Commit** (body names `reservedCents` now including bookings).
 
+### Task L1: Late fixes before the openings
+
+Added 2026-12-06 (engine ledger Ruling 22): E6's late finding and the merge analysis's gaps G5 and
+G6. Runs after E5 and before E7, which builds on all three.
+
+**Files:** Modify `funding.go` (pass activation), `capacity.go` (`capacityOn`, `capacityFrom`),
+`usage_quote.go` (`quoteCall`), `usage_schedule.go` (`configuredSchedule`),
+`docs/public/operate/calls.md`; tests in `funding_db_test.go`, `capacity_booking_db_test.go` and
+beside the private-visit and camera-watch db tests.
+
+Rules:
+1. **A pass spends only the available balance.** Pass activation compares its cost with the
+   balance (`funding.go`, `entry.BalanceCents < cost`), so it can spend money that upcoming
+   bookings set aside, and the booked call is then refused `insufficient_balance` when it opens,
+   against owner decision 11 ("a booked call always opens"). It compares with the available balance
+   (E6's `availableCents` / `availableExcept`) instead, under the gates every decision that reads
+   the available balance holds (`booking_reserve.go`, "WHICH GATES"). A pass the available balance
+   does not cover gets the refusal an unfunded pass gets today.
+2. **No capacity decision on an invalid envelope (G5).** The production destination without live
+   mode answers `{Mode: live, Invalid: true}` with zero limits (`commerce_config.go`); a live
+   envelope that does not parse gives the same, and one missing `MAX_OPEN_CALLS` or
+   `MAX_PARTICIPANTS` lifts that limit alone. `capacityFrom` asks only `enabled()`, and
+   `Shortfall` reads `Calls = 0` as no limit, so bookings are judged against no call limit while
+   every opening is refused `admission_unavailable`. When the deciding site's commerce is on and its
+   envelope is invalid or refuses admission, `capacityOn(ctx, siteID)` refuses to decide with the
+   refusal the envelope gives (`admission(now)`), never zero limits read as none. A site whose
+   commerce is off keeps the media seats and talk load alone (Ruling 20). A configured booking
+   without Insights or Resources, by the key or its agent, asks the envelope as the booking page
+   and public bookings do (`public_scheduled_call.go`), in `quoteCall` and `configuredSchedule`.
+3. **Ruling 17 for the new openers (G6).** A private visit and an agent's camera watch open through
+   the shared `configuredFunding` and need the available balance to cover their own reserve, as an
+   ad hoc opening does. Tests only, unless they fail.
+
+- [ ] **Step 1: Failing db tests:** `TestPassActivationLeavesTheBookingsReservesAlone` (a pass the
+  balance covers and the available balance does not is refused, and the booked call then opens);
+  `TestCapacityOnRefusesToDecideOnAnInvalidEnvelope`; `TestConfiguredBookingIsRefusedWhileTheEnvelopeIsInvalid`;
+  `TestPrivateVisitIsCheckedAgainstTheBookingsReserves` and its camera-watch twin.
+- [ ] **Step 2: Run.** Expected: FAIL (a G6 test that already passes stands as a regression test;
+  say so in the report).
+- [ ] **Step 3: Implement**, with the rationale beside the code and in calls.md.
+- [ ] **Step 4: Run** the new tests and `-run 'Pass|Reserve|Capacity|Private|Watch|Schedule|Booking'`.
+  Expected: PASS.
+- [ ] **Step 5: Commit** (body names what a person can now be refused: a pass while bookings hold
+  the money; a configured booking while the envelope is invalid).
+
 ### Task E7: Openings, instant starts and the line
 
 **Files:** Modify `service.go` (`openRoom`, `Start`, `startGated`, `Queue` and its admission),
@@ -355,6 +400,49 @@ room row; stopping transcription sets its talk load to 0.
 - [ ] **Step 4: Run** the new tests and the existing `-run 'Commerce|Queue|Start|Booked'` tests. Expected: PASS.
 - [ ] **Step 5: Commit** (body names `capacity_reserved` and `resource`).
 
+**Amendments (2026-12-06: the merge analysis, ledger Rulings 21 and 23, owner decisions 1 and 2
+of 2026-12-06).** Main's private rooms and the agent's camera watch open through `startGated` too.
+These join the rules and Step 1 above:
+- **Where the decision sits.** The ledger decision goes after `privateOpeningAllowed` in `openRoom`
+  and after `startPrivate`'s ungated rule, so a stranger naming a private room on a full
+  installation still gets the one 404 (`TestAStrangerNamingAPrivateRoomOnAFullInstallationLearnsNothing`).
+- **No seats from the hold.** `holdOpening` writes no seats: `private_seat_writers_test.go` pins
+  exactly three `createSeat` callers (`openRoom`, `joinGated`, `startResource`). A visit holds its
+  full size, `ParticipantLimit` seats and one call (code-guest places, the agent place and the
+  camera seat, used or not; private rooms record, "Known limits this design keeps").
+- **Joins wait with the opener (Ruling 21, G2).** While a call's opener waits for capacity, nobody
+  else enters it (an instant call's guest link, a private visit's code guest, its approved agent):
+  `privateCodeJoinAllowed` counts a waiting owner as present (`private_codes.go`), and `joinGated`
+  admits anyone past the lock while the media server has a free seat. Each waits until the opener
+  is admitted and the hold is written (`TestNobodyEntersACallWhoseOpenerWaitsForCapacity`).
+- **The answer lives in the poll (G3).** `startConfigured` and `startPrivate` discard
+  `startGated`'s answer and reply from `Queue`, so the ledger admission, `resource` and
+  `retryAfter` live in `pollGated` / `answerWaiting`, not only in `openRoom`'s first answer
+  (`TestConfiguredAndPrivateStartsWaitingForCapacityAnswerTheResource`). The waiting-start test of
+  Step 1 uses a configured start and a private visit, not only an unconfigured one.
+- **A waited-for call runs its whole length (G4).** The deadline is `admitted + duration`
+  wherever it is pinned to the opening: `configuredFunding`, `fundingRoomAllowed`
+  (`funding_allowance.go`, which processing eligibility asks too), `messages.go` and
+  `observations.go` (`OpenedAt + 24h`), `messages_store.go` and `questions.go` (`OpenedAt + 25h`),
+  and `family.go`'s invitation cap. Otherwise a waited-for call is refused `allowance_unavailable`
+  and a 1,440-minute call loses messages before its end
+  (`TestADayLongCallAdmittedAfterAWaitRunsItsWholeLength`, configured and private).
+- **A private visit or an agent's watch that fits now but not for its whole length** is refused like
+  any other start (owner decision 1): `capacity_reserved` with `FitsNowMinutes` and the next times
+  the whole visit fits. The remedy is the room's own visit length (a setting the owner can shorten
+  before entering again), not a re-quote, so the answer offers no shorter configuration.
+- **An agent's camera watch with nothing free now is refused, never queued** (owner decision 2):
+  `RetryAfter`, nothing opens and nothing is set aside, and the rule that closes a private room
+  whose owner is away is unchanged (`TestAgentWatchOpeningOnAFullInstallationLeavesNoClosedVisitBehind`:
+  two services, fill the ledger, agent start, a reconcile pass, no room and no reserve left). An
+  owner entering a private visit waits in the line as any opener does (private rooms record: the
+  media server's line "still applies to the people entitled to enter").
+- **What stays elsewhere.** After E7, `commerceCapacity` keeps the money checks and per-site
+  admission, and `capacityOn` per site (Ruling 20) is the only call and participant limit. An
+  agent's capacity refusal lands after `reserveDelegated`; the grant op it keeps for a same-key
+  retry is what `RetryAfter` frees. Camera places stay first come, first served: no hold of a
+  camera place (owner decision 3).
+
 ### Task E8: Repair, audit and operator reads
 
 **Files:** Create `integrations/calls/capacity_reconcile.go`, `capacity_reconcile_db_test.go`. Modify
@@ -375,6 +463,11 @@ room row; stopping transcription sets its talk load to 0.
   reads refuse runs and anyone but a cluster owner.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit.**
+
+**Amendment (2026-12-06, Ruling 23).** Visit holds are bounded (at most 1,440 minutes) and never
+extended. The daily audit gives no hold to a call whose opener waits for capacity, private visits
+included (`TestAuditLeavesAWaitingCallWithoutAHold`). `capacityDays` has no site; its brief decides
+which site's envelope it reports (Ruling 20), as E11 does.
 
 ### Task E9: Transcription by talk load
 
@@ -407,6 +500,9 @@ capacity), `processing_publish.go` (dropped ranges), `dsl/calls/builtins.memql` 
   report's `CredentialID` is the calling credential's id once E10 exists, empty before.
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit** (body names the new lease and rooms arguments for the worker).
+
+**Amendment (2026-12-06, Ruling 23).** A private call is never processed (`processing.go`) and
+carries talk load 0.
 
 ### Task E10: The speech worker credential
 
@@ -464,6 +560,11 @@ interceptors, `CLAUDE.md` (authentication summary).
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit**, then request the security review the controller runs for a new credential class.
 
+**Amendment (2026-12-06, Ruling 23).** The still capture's hidden sampler connection is bound to
+a viewing, not a lease (`media_signal_auth.go`): the lease count and the reconcile exemption keep
+the two apart. Before E10 the controller merges `main` again and reads the mint gate against main's
+account switching.
+
 ### Task E11: Notices by email and Discord
 
 **Files:** Create `integrations/calls/capacity_notices.go`, `capacity_notices_db_test.go`,
@@ -501,6 +602,9 @@ thresholds and wording live in a logic; `component/memql` (export
 - [ ] **Step 4: Run.** Expected: PASS.
 - [ ] **Step 5: Commit.**
 
+**Amendment (2026-12-06, Ruling 23).** Notices report one capacity (Ruling 20) and name which
+destination's envelope it is.
+
 ### Task E12: Agents and documentation
 
 **Files:** Modify `component/calls/utcp*.go` (refusal fields in the agent schemas; manual version up
@@ -515,6 +619,17 @@ the worker credential and talk load; Known limits: one media server, the ledger'
 - [ ] **Step 3: Implement** the schema fields and the docs. Remove "A booking does not reserve time".
 - [ ] **Step 4: Run.** Expected: PASS. Run the docs gates: `go test -count=1 github.com/znasllc-io/memql/docs/...`.
 - [ ] **Step 5: Commit** (body names the UTCP version for the Callkey contract snapshot).
+
+**Amendments (2026-12-06, Ruling 23 and owner decision 3).** The UTCP manual is at 2.14.0, so it
+moves to 2.15.0; it carries only `utcp_version`, `manual_version` and `tools`, and policy lives in
+`AgentPolicyDocument` (`/_memql/calls/agent-policy.json`). The private start and camera watch tools
+(`component/calls/utcp_camera_watch.go`, served from `integrations/calls/utcp_camera_watch.go`)
+carry the same refusal fields. The Callkey client pins the manual version, so engine and client
+release together. calls.md's "Known limits of private rooms" says how a visit holds capacity (its
+full size for its whole visit length; refused, never queued, for an agent's watch), and its camera
+section says camera places are first come, first served: no booking, private visit or watch sets
+one aside. The design record's environment table labels `MEMQL_CALLS_TRANSCRIPTION_TALKERS`
+"(new, bff)"; every node parses it, so the label says so.
 
 ### Task E13: Whole-branch verification
 
