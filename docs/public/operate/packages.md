@@ -439,12 +439,15 @@ deploy, so it can stand before the publish without ever stopping it. A package
 with no `email/` folder never reaches it, and a run enters it only when an
 email file changed.
 
-**A package with no DSL, or whose DSL is byte-identical to what is already
-staged, skips `stage` and `roll` entirely.** Nothing restarts and the deploy
-lands in seconds. The surface draws those skipped stages with their reason
-rather than omitting them, so a fast deploy is legible as a fast deploy -- and
-a person counting missing steps has no way to tell "nothing had to restart"
-from "it stopped here".
+**A package with no DSL skips `stage` and `roll` entirely, and so does every
+run that publishes candidates or that a source's automatic deployment
+started** (either kind stops before building when its DSL would change
+anything). **A package whose DSL is byte-identical to what the cluster already
+runs skips `roll`**: its `stage` writes the same content to the same address
+again. Nothing restarts and the deploy lands in seconds. The surface draws
+those skipped stages with their reason rather than omitting them, so a fast
+deploy is legible as a fast deploy -- and a person counting missing steps has
+no way to tell "nothing had to restart" from "it stopped here".
 
 To install changed MemQL definitions without publishing the package’s websites,
 choose **Skip** for every website in the wizard. **Install MemQL changes** is
