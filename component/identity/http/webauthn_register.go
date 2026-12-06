@@ -620,10 +620,15 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 			ErrorCode: "unauthenticated", Error: "subject claim missing"})
 		return passkeyEnroller{}, false
 	}
-	if class := strings.TrimSpace(caller.Class); class != "" && class != identity.ClassUser {
+	// Only a person's own session enrols a passkey by bearer
+	// (identity.IsPersonsOwnSession): a passkey is a new way into the account,
+	// and a machine credential or a badge grant naming this person must not
+	// become one.
+	if !caller.IsPersonsOwnSession() {
+		class := strings.TrimSpace(caller.Class)
 		s.auditPasskey(r, deniedAction, userId, "", identity.AuditOutcomeBlocked, "caller_class_"+class, nil)
 		writeJSON(w, http.StatusForbidden, WebAuthnRegisterBeginResponse{
-			ErrorCode: "caller_class_rejected",
+			ErrorCode: codeCallerClassRejected,
 			Error:     "passkey enrolment requires a user-class session; got class=" + class})
 		return passkeyEnroller{}, false
 	}

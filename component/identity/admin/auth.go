@@ -36,7 +36,26 @@ type claimsCtxKey struct{}
 //   - No token       -> 302 redirect to /admin/login (HTML clients)
 //     or 401 JSON for XHR requests.
 //   - Invalid token  -> 401 with audit event admin_auth_failed.
+//   - Not a person's own session -> 403 with audit event
+//     admin_auth_forbidden, reason caller_class_<class>.
 //   - Wrong role     -> 403 with audit event admin_auth_forbidden.
+//
+// # Which tokens it admits
+//
+// A person's own signed-in session (identity.IsPersonsOwnSession) whose role
+// claim is owner or admin. The class is decided before the role, and on its
+// own: the machine classes used to be refused here only because none of their
+// mints writes a role claim, which is an accident of the mints and not a
+// decision of the gate, and a class that did carry one was admitted. It
+// matters beyond this gate because handleEstablish, which asks the same
+// question, plants the token as memql_admin, the cookie every /me/* page
+// reads. Measured before the fix: a role-bearing token of an undefined class
+// was admitted here and established there (person_session_class_test.go).
+//
+// Known limitation: this gate does not ask whether the session still stands
+// (component/identity/verifier/standing.go). Behind it is only the 410 that
+// says where the console went, and the /me/* pages that read the cookie
+// handleEstablish sets do ask.
 func (s *AdminServer) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := extractAdminToken(r)
@@ -55,6 +74,20 @@ func (s *AdminServer) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			})
 			s.writeAuthError(w, r, http.StatusUnauthorized,
 				"Your session is invalid or expired. Sign in again to continue.")
+			return
+		}
+
+		if !claims.IsPersonsOwnSession() {
+			s.audit(r, identity.AuditEvent{
+				Category:      identity.AuditCategoryAdmin,
+				Action:        "admin_auth_forbidden",
+				ActorUserId:   claims.Subject,
+				ActorRole:     claims.Role,
+				Outcome:       identity.AuditOutcomeBlocked,
+				FailureReason: "caller_class_" + strings.TrimSpace(claims.Class),
+			})
+			s.writeAuthError(w, r, http.StatusForbidden,
+				"This page needs a person's own signed-in session.")
 			return
 		}
 
@@ -130,14 +163,24 @@ func claimsFromCtx(ctx context.Context) *identity.AccessTokenClaims {
 //
 // Trailing whitespace is trimmed; an empty string means no token.
 func extractAdminToken(r *http.Request) string {
+	if bearer := bearerToken(r); bearer != "" {
+		return bearer
+	}
+	if c, err := r.Cookie(adminCookieName); err == nil {
+		return strings.TrimSpace(c.Value)
+	}
+	return ""
+}
+
+// bearerToken is the token in the Authorization header, or "" when the
+// request carries none. A request that carries one was judged on it and not
+// on its cookie (extractAdminToken prefers it).
+func bearerToken(r *http.Request) string {
 	if v := r.Header.Get("Authorization"); v != "" {
 		parts := strings.Fields(v)
 		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
 			return strings.TrimSpace(parts[1])
 		}
-	}
-	if c, err := r.Cookie(adminCookieName); err == nil {
-		return strings.TrimSpace(c.Value)
 	}
 	return ""
 }
@@ -166,8 +209,14 @@ func (s *AdminServer) writeAuthError(w http.ResponseWriter, r *http.Request, sta
 		_, _ = w.Write([]byte(`{"error":"auth_failed","message":"` + jsonEscape(message) + `"}`))
 		return
 	}
-	// Clear the bad cookie so the operator's next paste isn't shadowed.
-	clearAdminCookie(w)
+	// Clear the bad cookie so the operator's next paste isn't shadowed --
+	// when the cookie is what was refused. A request carrying a Bearer was
+	// judged on that token, and its cookie may be the person's own good
+	// session: clearing it signed the browser out of /me/* and this console
+	// because somebody else's token was refused.
+	if bearerToken(r) == "" {
+		clearAdminCookie(w)
+	}
 	target := "/admin/login?flash=" + urlQueryEscape(message) + "&flash_kind=error"
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }

@@ -126,11 +126,15 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		s.writeBadgeGrantError(w, http.StatusUnauthorized, "unauthenticated", "subject claim missing")
 		return
 	}
-	// Only user-class terminal sessions may exchange. A badge grant
-	// cannot mint from another badge grant (no chaining), and the
-	// machine classes are surface-pinned elsewhere for exactly this
-	// kind of reason.
-	if class := strings.TrimSpace(caller.Class); class != "" && class != identity.ClassUser {
+	// Only a person's own terminal session may exchange
+	// (identity.IsPersonsOwnSession). A badge grant cannot mint from another
+	// badge grant (no chaining), and the machine classes are surface-pinned
+	// elsewhere for exactly this kind of reason. The check is the shared one
+	// so this route and every other person route agree on what a person's
+	// session is; it answers with a code of its own because the station's
+	// screen branches on it.
+	if !caller.IsPersonsOwnSession() {
+		class := strings.TrimSpace(caller.Class)
 		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, "terminal_class_"+class)
 		s.writeBadgeGrantError(w, http.StatusForbidden, "terminal_class_rejected",
 			"badge grants require a user-class terminal session; got class="+class)

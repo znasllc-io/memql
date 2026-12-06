@@ -288,10 +288,22 @@ func (s *Server) requireUser(w http.ResponseWriter, r *http.Request) (*identity.
 			// A token older than the person's last change of role is not a
 			// session somebody signed out of; say what did happen.
 			flash := "That session was signed out"
-			if errors.Is(err, verifier.ErrTokenSuperseded) {
+			switch {
+			case errors.Is(err, verifier.ErrTokenSuperseded):
 				flash = "Your access changed. Sign in again to continue."
+			case errors.Is(err, identity.ErrNotAPersonsSession):
+				// Not a session at all (an app session, a badge grant, a
+				// machine credential): nothing was signed out, so the page
+				// says nothing about one and bounces as it does for a
+				// visitor with no token. The person's own cookie, if it
+				// rode along, is left alone.
+				flash = ""
 			}
-			s.bounceToLoginForMe(w, r, flash, "error")
+			kind := "error"
+			if flash == "" {
+				kind = ""
+			}
+			s.bounceToLoginForMe(w, r, flash, kind)
 			return nil, err
 		}
 		// The rows could not be read. Not a sign-out: the cookie is left
@@ -362,14 +374,32 @@ func (s *Server) bounceToLoginForMe(w http.ResponseWriter, r *http.Request, flas
 //     mints writes its row before the token leaves (createSessionRow), so a
 //     missing row is a session that cannot be shown not to be revoked.
 //
-// Only a person's own session token carries a session. Any other class this
-// node may be shown has no row to read and passes, as it does on every node.
+// # It admits a person's own session and nothing else
+//
+// Every page that calls this acts for the person the token names: it mints
+// a personal access token, registers or revokes a passkey, ends sessions,
+// changes the sign-in policy, approves another device's sign-in, or hands a
+// relying party a single sign-on code. So a token of any other class is
+// refused with identity.ErrNotAPersonsSession before a row is read -- an app
+// session, a badge grant, a service account, a node, and any class nobody
+// has defined yet (identity.IsPersonsOwnSession, which says why an empty class
+// is a person's). The refusal satisfies verifier.StandingRefused, so every
+// caller treats it as it treats a revoked session: requireUser and the device
+// page bounce to sign-in without touching the person's cookie, and the two
+// probes (optionalUser, sessionClaims) report nobody signed in.
+//
+// This used to let every other class through as "no row to read", which is
+// what the other nodes do -- but there each class is pinned to its own
+// surfaces before this question is asked, and here nothing is. Measured on
+// main before the fix: an app session token minted a personal access token
+// on POST /me/tokens, approved a device on /device and got a single sign-on
+// code (person_session_class_test.go).
 func (s *Server) sessionStanding(ctx context.Context, claims *identity.AccessTokenClaims) error {
 	if claims == nil {
 		return verifier.ErrSessionUnknown
 	}
-	if class := strings.TrimSpace(claims.Class); class != "" && class != identity.ClassUser {
-		return nil
+	if !claims.IsPersonsOwnSession() {
+		return identity.ErrNotAPersonsSession
 	}
 	if s == nil || s.Store == nil {
 		return &verifier.StandingUnavailableError{Err: errors.New("no identity store wired")}

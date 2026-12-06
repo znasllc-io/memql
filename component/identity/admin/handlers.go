@@ -26,9 +26,14 @@ func (s *AdminServer) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleEstablish accepts a JWT (form field `token` or Authorization
-// header), validates it, requires role=owner|admin, and sets the
-// admin cookie. On success: redirects to /admin/. On failure: drops
+// header), validates it, requires a person's own session
+// (identity.IsPersonsOwnSession) with role=owner|admin, and sets the
+// admin cookie. On success: redirects to the shell. On failure: drops
 // the operator back to /admin/login with an error flash.
+//
+// The class is asked before the role for the reason requireAdmin gives:
+// the cookie this sets is memql_admin, which every /me/* page reads, so
+// planting a machine credential there would hand it the person's pages.
 func (s *AdminServer) handleEstablish(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Redirect(w, r, "/admin/login?flash=Form+submission+failed&flash_kind=error", http.StatusSeeOther)
@@ -53,6 +58,18 @@ func (s *AdminServer) handleEstablish(w http.ResponseWriter, r *http.Request) {
 			FailureReason: err.Error(),
 		})
 		http.Redirect(w, r, "/admin/login?flash=Token+is+invalid+or+expired&flash_kind=error", http.StatusSeeOther)
+		return
+	}
+	if !claims.IsPersonsOwnSession() {
+		s.audit(r, identity.AuditEvent{
+			Category:      identity.AuditCategoryAdmin,
+			Action:        "admin_establish_forbidden",
+			ActorUserId:   claims.Subject,
+			ActorRole:     claims.Role,
+			Outcome:       identity.AuditOutcomeBlocked,
+			FailureReason: "caller_class_" + strings.TrimSpace(claims.Class),
+		})
+		http.Redirect(w, r, "/admin/login?flash=Token+is+valid+but+is+not+a+signed-in+session&flash_kind=error", http.StatusSeeOther)
 		return
 	}
 	role := strings.ToLower(strings.TrimSpace(claims.Role))
@@ -100,15 +117,20 @@ func (s *AdminServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 // claimsFromRequestToken decodes (without re-validating beyond the
 // signature check) the JWT carried by the request. Used by logout to
-// stamp an audit entry without rejecting the call when the token is
-// already expired.
+// name the person in its audit entry; the sign-out itself clears the
+// browser's cookie whatever is presented.
+//
+// Only a person's own session names its person (identity.IsPersonsOwnSession).
+// An app session or a badge grant carries that person's id as its subject, and
+// recording "admin_logout" against it would put a sign-out the person never
+// made in their trail.
 func claimsFromRequestToken(r *http.Request, issuer *identity.JWTIssuer) *identity.AccessTokenClaims {
 	tok := extractAdminToken(r)
 	if tok == "" || issuer == nil {
 		return nil
 	}
 	claims, err := issuer.VerifyAccessToken(tok, time.Now().UTC())
-	if err != nil {
+	if err != nil || !claims.IsPersonsOwnSession() {
 		return nil
 	}
 	return claims

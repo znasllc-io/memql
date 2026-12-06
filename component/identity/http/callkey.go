@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/callkeylinks"
 	"github.com/znasllc-io/memql/component/identity/webauthn"
@@ -40,7 +39,9 @@ func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request, all
 	if !ok {
 		return nil
 	}
-	if (claims.Class != "" && claims.Class != identity.ClassUser) || auth.IsRoleTestUser(claims.Subject) || !s.browserSessionMatches(r.WithContext(memql.ContextWithFreshRead(r.Context())), claims.SessionId, claims.Subject) {
+	// A person's own session only (identity.IsPersonsOwnSession, which also
+	// refuses a role-test persona), on this browser.
+	if !claims.IsPersonsOwnSession() || !s.browserSessionMatches(r.WithContext(memql.ContextWithFreshRead(r.Context())), claims.SessionId, claims.Subject) {
 		s.writeJSONError(w, http.StatusForbidden, "session_required", "Sign in to your MemQL account to approve this request.")
 		return nil
 	}

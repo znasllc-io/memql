@@ -93,12 +93,12 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `GET /auth/oidc/start` | none | Begin a sign-in through the organization's directory: `303` to the provider. `404` unless a provider is configured ([oidc-federation.md](oidc-federation.md)) |
 | `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
-| `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
+| `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a person's own session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
 | `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
-| `POST /pair/codes` | Bearer JWT of a session that still stands | Mint a worker-pairing code |
+| `POST /pair/codes` | Bearer JWT of a person's own session that still stands | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
-| `POST /auth/badge/grant` | Bearer JWT of a session that still stands | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
+| `POST /auth/badge/grant` | Bearer JWT of a person's own session that still stands | Exchange a registered badge id for a short-lived operator grant (memql#2513) |
 | `POST /node/bootstrap` | `Authorization: Bootstrap <secret>` | Self-mint a `class="node"` JWT. Off unless `MEMQL_NODE_BOOTSTRAP_TOKEN` is set |
 
 Every route above also answers `OPTIONS` for CORS, and every one is wrapped in
@@ -119,12 +119,12 @@ the security-headers middleware.
 | `GET /enroll?code=mql_enr_<...>` | the enrolment token | Redeem an enrolment link and render the passkey registration page. Mounts only when the validator and audit sink are both wired (memql#3408) |
 | `GET /invitation?code=mql_inv_<...>` | the invitation | The invitation page. **Renders only -- writes nothing and sets no cookie**: it offers Continue, offers Accept to the browser that continued, and refuses any other. Mounts only when the invitation flow is wired (memql#4601) |
 | `POST /invitation/accept` | the invitation in the form body, plus the CSRF pair | `intent=continue` binds the invitation to this browser (the `memql_inv` cookie) and returns to the page; no intent accepts, only in that browser, and lands on `/enroll`. See [user-provisioning.md](user-provisioning.md#invitations) |
-| `GET`/`POST /device` | signed-in user, on a session that still stands | RFC 8628 verification page. A signed-out visitor, and one whose session is over, is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
+| `GET`/`POST /device` | a person's own session that still stands | RFC 8628 verification page. A signed-out visitor, and one whose session is over, is bounced through `/login` and returned here with the code. Mounts only when the device flow is wired (memql#3410) |
 | `GET /me/`, `/me/settings`, `/me/devices`, `/me/export`, `/me/deletion-pending` | client-side, plus server-rendered cards | Self-service. `/me/devices` lists **active sessions** (server-rendered from `authSessionsForSelf`, memql#4306) and passkeys; `/me/settings` carries the sign-in-security card and the legal-acceptance card, the versions of the Terms of Service and Privacy Notice the caller accepted by signing in ([legal-pages.md](legal-pages.md)). A handler that needs a signed-in person serves only a session that still stands (below) |
-| `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | Bearer or admin cookie | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
-| `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | Bearer or admin cookie | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
-| `GET`/`POST /me/tokens`, `POST /me/tokens/revoke` | Bearer or admin cookie | PAT issuance and revocation. Mounts only when the PAT adapter is wired |
-| `GET /admin/*` | admin session | The sign-in pages, and an `/admin/` root that answers `410 Gone`; every page moved to the console |
+| `POST /me/devices/sessions/revoke`, `POST /me/devices/revoke-all` | a person's own session that still stands (Bearer or admin cookie) | End one session, or all of them. The target is resolved from the caller's OWN session list, so a caller-supplied id cannot reach another person's row |
+| `POST /me/settings/sign-in-policy`, `POST /me/settings/shared-mailbox` | a person's own session that still stands (Bearer or admin cookie) | The two magic-link hardening controls (memql#4304). Enabling `passkey_only` is refused server-side unless the caller holds an active passkey |
+| `GET`/`POST /me/tokens`, `POST /me/tokens/revoke` | a person's own session that still stands (Bearer or admin cookie) | PAT issuance and revocation. Mounts only when the PAT adapter is wired |
+| `GET /admin/*` | a person's own session with role owner or admin | The sign-in pages, and an `/admin/` root that answers `410 Gone`; every page moved to the console |
 | `GET /static/` | none | Cached UI assets |
 
 ## Required environment variables
@@ -525,6 +525,41 @@ with `503 session_check_unavailable` and `Retry-After`. The device page sends
 a refused session to sign in, as it does a signed-out visitor, and that
 bounce does not spend the page's guess budget. An enrolment token and a
 recovery key are not sessions and are not asked about one.
+
+**Only a person's own session, never another class.** Every route above that
+acts for the person a token names admits a person's own signed-in session
+and nothing else: a token whose `class` claim is absent or `user`. A node
+token, a service-account token, an app-session token, a badge grant, and a
+token of any class nobody has defined yet are refused before a row is read
+(`identity.IsPersonsOwnSession`, `component/identity/person_session.go`).
+The class matters here more than anywhere: identity verifies its own tokens,
+so the interceptors that pin each class to its surfaces on the other nodes
+do not run, and an app session's subject is the person who owns the machine
+and a badge grant's is the operator who tapped. Until 2026-12-06 the session
+check answered "stands" for every other class, and only passkey
+registration, the badge grant and Callkey approvals refused one themselves;
+an app-session token could mint a personal access token on `/me/tokens`,
+approve a device, take a single sign-on code and mint a pairing code. The
+answers:
+
+- a JSON route answers `403 caller_class_rejected`; the badge grant keeps
+  `terminal_class_rejected` and a Callkey approval `session_required`;
+- a `/me/*` page and `/device` send the caller to sign in exactly as they send
+  a visitor with no token, and touch no cookie;
+- the single sign-on fast path and the cards `/me/` draws treat the caller as
+  nobody signed in;
+- the admin gate refuses it (`403` to a JSON caller; a browser is sent back
+  to `/admin/login` with an error) and records `admin_auth_forbidden` with
+  `caller_class_<class>`, and `/admin/establish` sets no cookie. A refusal of
+  a token sent as a Bearer no longer clears the browser's `memql_admin`
+  cookie, which is the person's own session on every `/me/*` page.
+
+An absent class is a person's because every token minted for a person omits
+the claim and every other mint writes its own. It is not trusted on its own:
+the session its `sid` names must still stand, as above, and a token with no
+`sid` is refused. Two places do not read the rows yet: the admin gate (only
+the `410` root is behind it) and the JWT path of the PAT verifier, which no
+caller uses.
 
 `/me/` and `/me/settings` render whether or not there is a caller, and draw
 one or two cards from the caller's own row when there is: the sign-in

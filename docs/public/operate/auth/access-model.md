@@ -447,6 +447,16 @@ role-test token and a PAT have no session row and carry no counter. They pass
 this step untouched and stay bounded by their own lifetimes and their own
 checks, as before.
 
+The identity node is the exception. Nothing in front of its routes pins a
+class to its surfaces, and every route there that asks this question acts for
+the person the token names, so it refuses every other class first, including
+one nobody has defined yet, without reading a row
+(`identity.IsPersonsOwnSession`). A bearer route answers `403`
+(`caller_class_rejected`, or the badge grant's own `terminal_class_rejected`);
+a page sends the caller to sign in as it does a visitor with no token. A token with no `class` claim is a person's, because
+every token minted for a person omits it, and is held to its rows like any
+other ([identity-service.md](identity-service.md#what-ends-a-session-early)).
+
 **What a failed check does.** Three outcomes, and the difference between the
 first two is deliberate:
 
@@ -858,6 +868,7 @@ they suspend.
 | The three sign-out messages, end to end | `component/grpc/revoke_handlers_db_test.go` |
 | The UTCP endpoint | `component/utcp/http_standing_test.go` |
 | Identity's own pages and badge grants | `component/identity/web/session_standing_test.go`, `component/identity/http/badge_grant_test.go` |
+| Identity's own routes admit a person's own session and no other class: the `/me/*` pages, `/device` and single sign-on; the bearer routes; the admin gate; the PAT verifier's JWT path | `person_session_class_test.go` in `component/identity/web`, `component/identity/http`, `component/identity/admin` and `component/identity/pat` |
 | Device approval, pairing codes and passkey registration, and that no route of either package verifies a token without asking | `component/identity/web/device_standing_test.go`, `component/identity/http/routes_standing_test.go` |
 | A live cluster (not run in CI; needs a throwaway session) | `test/clustere2e/session_revocation_test.go` |
 
