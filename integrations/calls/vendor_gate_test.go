@@ -251,6 +251,9 @@ var vendorForeignConstructs = map[string]string{
 	"createAuditEvent": "dsl/identity mutation: records a worker credential's mint, revocation and first use " +
 		"(worker_credential.go workerAudit); no automation triggers on v1:identity:auditEvent's creation (the only one " +
 		"on the concept is its retention sweep, which is scheduled), so a write starts none",
+	"stageOutboundRequestToSecret": "dsl/platform mutation: stages the capacity notices' Discord post, naming the " +
+		"globalSecret CALLS_NOTIFY_DISCORD and never its URL (capacity_notices.go stageDiscord); a stored outbound row is " +
+		"drained by the engine's outbound worker, a Go component, and no automation triggers on v1:platform:outboundRequest",
 	"saveLinkedCalendarEvent": "dsl/calendar mutation: writes a booking's copy into the host's calendar " +
 		"(native_calendar.go); its node.created starts dsl/library's indexCalendarEventOnCreate, which records a " +
 		"Library index row with createArtifact, and no automation triggers on that row's creation",

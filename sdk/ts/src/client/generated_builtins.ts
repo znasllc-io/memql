@@ -819,6 +819,56 @@ QueryClient.prototype.callsCapacityHolds = function (this: QueryClient, args: Ca
   return this.executeNamed("callsCapacityHolds", buildCallsCapacityHolds(args), opts);
 };
 
+/** Send one capacity notice: the notice automations' act, and nobody else's.
+CLAIMS the kind under the gate calls.capacity.notice.<kind>, RELEASES it, sends and records: a second replica, or a retry within 30 minutes of a failed send, finds the claim and sends nothing; a send of the kind in the last 4 minutes is refused as recent. Mails the NAMED PRIMARY OWNER (at most 4 emails in 24 hours besides the monthly report; with no such person the notice is settled with nothing sent) and stages the Discord post with stageOutboundRequestToSecret naming the globalSecret CALLS_NOTIFY_DISCORD, never the URL; mention puts the globalVariable CALLS_NOTIFY_DISCORD_MENTION first. Returns {sent, emailed?, discord?, emailCapped?, reason?}; sent false names why (recent, claimed, send_failed, no_notifier). */
+export interface CallsCapacityNotifyArgs {
+  kind: string;
+  subject: string;
+  body: string;
+  mention?: boolean;
+  level?: number;
+}
+
+export function buildCallsCapacityNotify(args: CallsCapacityNotifyArgs): string {
+  const parts: string[] = [];
+  parts.push("kind: " + renderMemQLValue(args.kind));
+  parts.push("subject: " + renderMemQLValue(args.subject));
+  parts.push("body: " + renderMemQLValue(args.body));
+  if (args.mention !== undefined) parts.push("mention: " + renderMemQLValue(args.mention));
+  if (args.level !== undefined) parts.push("level: " + renderMemQLValue(args.level));
+  return "builtin callsCapacityNotify(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityNotify(args: CallsCapacityNotifyArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityNotify = function (this: QueryClient, args: CallsCapacityNotifyArgs = {} as CallsCapacityNotifyArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityNotify", buildCallsCapacityNotify(args), opts);
+};
+
+/** What the capacity notices decide from: the numbers, never the decision.
+ONLY THE TWO NOTICE AUTOMATIONS (notifyCallsCapacity, reportCallsCapacityMonthly) at internal origin, or a cluster owner outside a run (a diagnosis). Reports the installation-wide pool under the envelope of the default commerce destination (the answer names it, as callsCapacity does): per dimension (seats, calls, talk_load) the load now, the peak within the near term and beyond it with its day, the capacity, the refusals counted since the last at-capacity notice, and how long ago each kind of notice last went; the speech worker's reports and the transcribed calls with no lease; the worker credentials ending within 7 days; the busiest day of each of the next 8 weeks. The thresholds and the words live in dsl/calls/logic.memql. */
+export interface CallsCapacityReportArgs {
+}
+
+export function buildCallsCapacityReport(args: CallsCapacityReportArgs): string {
+  void args;
+  return "builtin callsCapacityReport()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityReport(args?: CallsCapacityReportArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityReport = function (this: QueryClient, args: CallsCapacityReportArgs = {} as CallsCapacityReportArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityReport", buildCallsCapacityReport(args), opts);
+};
+
 /** The media servers rooms are placed on.
 THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it. */
 export interface CallsMediaServersArgs {

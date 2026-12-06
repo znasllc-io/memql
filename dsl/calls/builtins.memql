@@ -398,3 +398,27 @@ builtin callsCapacityHolds {
   from string!
   to string!
 }
+
+/// What the capacity notices decide from: the numbers, never the decision.
+///
+/// ONLY THE TWO NOTICE AUTOMATIONS (notifyCallsCapacity, reportCallsCapacityMonthly) at internal origin, or a cluster owner outside a run (a diagnosis). Reports the installation-wide pool under the envelope of the default commerce destination (the answer names it, as callsCapacity does): per dimension (seats, calls, talk_load) the load now, the peak within the near term and beyond it with its day, the capacity, the refusals counted since the last at-capacity notice, and how long ago each kind of notice last went; the speech worker's reports and the transcribed calls with no lease; the worker credentials ending within 7 days; the busiest day of each of the next 8 weeks. The thresholds and the words live in dsl/calls/logic.memql.
+@sdk
+@executor("integration.calls.capacityReport")
+@requiresCapability("execute", "app:deployables/calls")
+@description("What the owner's capacity notices decide from: per dimension the load now, the peak within the near term and beyond it, capacity, event counts and the age of each kind's last notice; the speech worker's reports; credentials ending within 7 days; the look-ahead. Only the notice automations, or a cluster owner outside a run.")
+builtin callsCapacityReport { }
+
+/// Send one capacity notice: the notice automations' act, and nobody else's.
+///
+/// CLAIMS the kind under the gate calls.capacity.notice.<kind>, RELEASES it, sends and records: a second replica, or a retry within 30 minutes of a failed send, finds the claim and sends nothing; a send of the kind in the last 4 minutes is refused as recent. Mails the NAMED PRIMARY OWNER (at most 4 emails in 24 hours besides the monthly report; with no such person the notice is settled with nothing sent) and stages the Discord post with stageOutboundRequestToSecret naming the globalSecret CALLS_NOTIFY_DISCORD, never the URL; mention puts the globalVariable CALLS_NOTIFY_DISCORD_MENTION first. Returns {sent, emailed?, discord?, emailCapped?, reason?}; sent false names why (recent, claimed, send_failed, no_notifier).
+@sdk
+@executor("integration.calls.capacityNotify")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Send one capacity notice by email to the named primary owner and as a Discord post: claimed once across replicas, at most 4 emails a day besides the monthly report. Only the notice automations run it. Returns {sent, emailed, discord, emailCapped, reason}.")
+builtin callsCapacityNotify {
+  kind string!
+  subject string!
+  body string!
+  mention boolean
+  level int
+}

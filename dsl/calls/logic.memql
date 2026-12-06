@@ -1,0 +1,89 @@
+/// What the owner is told about the installation's call capacity, and when (design
+/// 2026-11-30-calls-capacity.md, plan task E11; docs/public/operate/calls.md, "Capacity notices").
+///
+/// WHY IT IS LOGIC AND NOT GO. The thresholds, the cadences and every word of a notice are policy: the
+/// owner changes them here, in a release of the DSL, and nothing in the Go reads a percentage. Go
+/// supplies numbers (callsCapacityReport: percents already whole, ages already in seconds, so this
+/// reads no clock) and sends what these compose (callsCapacityNotify). No prompt and no model: the
+/// notices are string composition, so the calls no-vendor gates stay as they are.
+///
+/// ONE CAPACITY. The report is the installation's pool under the envelope of the default commerce
+/// destination (callsCapacity's rule); each body names that destination so its limits are never taken
+/// for another's.
+///
+/// CADENCES (each notice kind keeps its own last-sent age, in the report):
+///   running hot ahead      the busiest time ahead is 80%, 90% or 100% full: once at each level it
+///                          reaches, and again after a week while it stays there
+///   over capacity ahead    more is booked ahead than the pool carries: daily
+///   at capacity now        the pool is full right now: hourly per dimension, with the refusals counted
+///                          since the last such notice
+///   transcription          behind (dropped speech or a lagging worker) or unavailable (a transcribed
+///                          call open two minutes with no worker leasing it): hourly each
+///   credential             a speech worker credential ends within 7 days: daily
+/// A level that falls and later rises again waits for the weekly repeat unless it passes the last level
+/// told; that keeps a pool hovering at 80% from sending a notice every time it crosses.
+///
+/// Returns {hot, over, atcap}: each nil, or {kind, subject, body, level, mention}.
+logic capacityDimensionNotices {
+ args {
+  dim any
+  destination string!
+ }
+ d := args.dim
+ level := d.ahead.percent > 100 ? 0 : d.ahead.percent == 100 ? 100 : d.ahead.percent >= 90 ? 90 : d.ahead.percent >= 80 ? 80 : 0
+ hotDue := d.limited && level > 0 && (d.last.hot.ageSeconds < 0 || level > d.last.hot.level || d.last.hot.ageSeconds >= 604800)
+ overDue := d.limited && d.ahead.percent > 100 && (d.last.over.ageSeconds < 0 || d.last.over.ageSeconds >= 86400)
+ atcapDue := d.limited && d.now.load > 0 && d.now.percent >= 100 && (d.last.atcap.ageSeconds < 0 || d.last.atcap.ageSeconds >= 3600)
+ frame := "Capacity is the installation's pool under the envelope of the " + args.destination + " destination: " + d.capacityText + ".\n"
+ ahead := "Busiest time ahead: " + d.ahead.text + " (" + toString(d.ahead.percent) + "%) on " + d.ahead.day + ".\nWithin the next near-term window (bookings must fit): " + d.near.text + " (" + toString(d.near.percent) + "%) on " + d.near.day + ".\nBeyond it (booked freely): " + d.far.text + " (" + toString(d.far.percent) + "%) on " + d.far.day + ".\n"
+ return {
+  hot: hotDue ? {kind: "hot:" + d.dimension, level: level, mention: level >= 100, subject: "Calls capacity: " + d.label + " are " + toString(level) + "% booked ahead", body: frame + ahead + "Running hot ahead: this is the first notice at " + toString(level) + "%, and it repeats after a week or when the level rises."} : nil,
+  over: overDue ? {kind: "over:" + d.dimension, level: d.ahead.percent, mention: true, subject: "Calls capacity: " + d.label + " are over capacity ahead (" + toString(d.ahead.percent) + "%)", body: frame + ahead + "More is reserved than the pool carries. Existing bookings and calls are untouched; new near-term bookings are refused until capacity grows or reservations end."} : nil,
+  atcap: atcapDue ? {kind: "atcap:" + d.dimension, level: d.now.percent, mention: true, subject: "Calls capacity: " + d.label + " are at capacity now", body: frame + "In use now: " + d.now.text + " (" + toString(d.now.percent) + "%).\nSince the last notice of this kind (" + toString(d.events.sinceAge / 60) + " minutes): " + toString(d.events.refused) + " bookings refused, " + toString(d.events.waited) + " calls made to wait, " + toString(d.events.overrun) + " calls kept past their time.\n" + ahead} : nil
+ }
+}
+
+/// Transcription notices. behind: the speech worker dropped speech, or reports its oldest waiting
+/// speech at least a minute old. unavailable: a transcribed call (a hold with a talk load) has been open
+/// two minutes with no live worker lease. Hourly each. A silent transcribed call counts as unserved (the
+/// documented approximation, calls.md). Returns {behind, unavailable}: each nil, or {kind, subject, body,
+/// level, mention}.
+logic capacityTranscriptionNotices {
+ args {
+  transcription any
+  destination string!
+ }
+ t := args.transcription
+ behindDue := t.configured && (t.behindEvents > 0 || t.maxLagSeconds >= 60) && (t.last.behind.ageSeconds < 0 || t.last.behind.ageSeconds >= 3600)
+ unavailDue := t.configured && t.uncoveredRooms > 0 && (t.last.unavailable.ageSeconds < 0 || t.last.unavailable.ageSeconds >= 3600)
+ workers := t.workers.count() == 0 ? "No speech worker has reported in the last two minutes." : toString(t.workers.count()) + " speech worker(s) reported: " + t.workers.reduce("", (text, w) => text + (text == "" ? "" : "; ") + w.managerId + " leased " + toString(w.leased) + " of " + toString(w.capacity) + ", backlog " + toString(w.backlogSeconds) + "s, oldest speech " + toString(w.oldestLagSeconds) + "s old, " + toString(w.dropped) + " dropped") + "."
+ return {
+  behind: behindDue ? {kind: "transcription_behind", level: 0, mention: true, subject: "Calls transcription is behind", body: "Transcription is falling behind: " + toString(t.behindEvents) + " dropped-speech events since the last notice; the oldest waiting speech is " + toString(t.maxLagSeconds) + " seconds old.\n" + workers + "\nNew transcribed calls wait or are offered without transcription while a worker reports dropped speech."} : nil,
+  unavailable: unavailDue ? {kind: "transcription_unavailable", level: 0, mention: true, subject: "Calls transcription is unavailable", body: toString(t.uncoveredRooms) + " transcribed call(s) have been open at least two minutes with no speech worker leasing them (the oldest for " + toString(t.oldestUncoveredSeconds) + " seconds), out of " + toString(t.rooms) + " transcribed call(s) open.\n" + workers + "\nCheck that the speech worker is running and holds a credential that has not expired or been revoked."} : nil
+ }
+}
+
+/// A speech worker credential about to expire: daily. Returns nil or {kind, subject, body, level, mention}.
+logic capacityCredentialNotice {
+ args {
+  credential any
+ }
+ c := args.credential
+ due := c.lastAgeSeconds < 0 || c.lastAgeSeconds >= 86400
+ return due ? {kind: c.kind, level: c.daysLeft, mention: false, subject: "A speech worker credential ends in " + toString(c.daysLeft) + " days", body: "The speech worker credential \"" + c.label + "\" ends at " + c.expiresAt + ". Mint a new one in Deployables and give it to the worker before then; a worker whose credential has ended is refused on its next call and no call is transcribed."} : nil
+}
+
+/// The monthly capacity report, with the look-ahead: the busiest day of each of the next eight weeks and
+/// every dimension's peak now, in the near term and beyond. Returns {subject, body}.
+logic capacityMonthlyReport {
+ args {
+  report any
+ }
+ r := args.report
+ dims := r.dimensions.reduce("", (text, d) => text + d.label + ": capacity " + d.capacityText + (d.limited ? "; now " + toString(d.now.percent) + "%; next " + toString(r.nearTermDays) + " days peak " + d.near.text + " (" + toString(d.near.percent) + "%) on " + d.near.day + "; beyond " + d.far.text + " (" + toString(d.far.percent) + "%) on " + d.far.day : "; no limit") + "\n")
+ weeks := r.lookAhead.reduce("", (text, w) => text + "Week " + toString(w.week) + ": busiest " + w.day + ", " + w.label + " " + w.text + " (" + toString(w.percent) + "%)\n")
+ return {
+  subject: "Calls capacity: monthly report",
+  body: "Capacity is the installation's pool under the envelope of the " + r.destination + " destination.\n\n" + dims + "\nLook-ahead, the busiest day of each of the next eight weeks:\n" + weeks
+ }
+}

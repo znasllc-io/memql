@@ -196,6 +196,102 @@ func BootstrapClusterBuild(args BootstrapClusterArgs) string {
 	return b.String()
 }
 
+// CapacityCredentialNotice -- A speech worker credential about to expire: daily. Returns nil or {kind, subject, body, level, mention}.
+type CapacityCredentialNoticeArgs struct {
+	Credential any
+}
+
+// CapacityCredentialNotice calls the engine logic capacityCredentialNotice.
+func (qc *QueryClient) CapacityCredentialNotice(ctx context.Context, args CapacityCredentialNoticeArgs) (*Result, error) {
+	call := CapacityCredentialNoticeBuild(args)
+	return qc.executeNamed(ctx, "capacityCredentialNotice", call)
+}
+
+func CapacityCredentialNoticeBuild(args CapacityCredentialNoticeArgs) string {
+	var b strings.Builder
+	b.WriteString("logic capacityCredentialNotice(")
+	b.WriteString("credential: ")
+	b.WriteString(renderMemQLValue(args.Credential))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CapacityDimensionNotices -- What the owner is told about the installation's call capacity, and when (design 2026-11-30-calls-capacity.md, plan task E11; docs/public/operate/calls.md, "Capacity notices").
+// WHY IT IS LOGIC AND NOT GO. The thresholds, the cadences and every word of a notice are policy: the owner changes them here, in a release of the DSL, and nothing in the Go reads a percentage. Go supplies numbers (callsCapacityReport: percents already whole, ages already in seconds, so this reads no clock) and sends what these compose (callsCapacityNotify). No prompt and no model: the notices are string composition, so the calls no-vendor gates stay as they are.
+// ONE CAPACITY. The report is the installation's pool under the envelope of the default commerce destination (callsCapacity's rule); each body names that destination so its limits are never taken for another's.
+// CADENCES (each notice kind keeps its own last-sent age, in the report):   running hot ahead      the busiest time ahead is 80%, 90% or 100% full: once at each level it                          reaches, and again after a week while it stays there   over capacity ahead    more is booked ahead than the pool carries: daily   at capacity now        the pool is full right now: hourly per dimension, with the refusals counted                          since the last such notice   transcription          behind (dropped speech or a lagging worker) or unavailable (a transcribed                          call open two minutes with no worker leasing it): hourly each   credential             a speech worker credential ends within 7 days: daily A level that falls and later rises again waits for the weekly repeat unless it passes the last level told; that keeps a pool hovering at 80% from sending a notice every time it crosses.
+// Returns {hot, over, atcap}: each nil, or {kind, subject, body, level, mention}.
+type CapacityDimensionNoticesArgs struct {
+	Dim         any
+	Destination string
+}
+
+// CapacityDimensionNotices calls the engine logic capacityDimensionNotices.
+func (qc *QueryClient) CapacityDimensionNotices(ctx context.Context, args CapacityDimensionNoticesArgs) (*Result, error) {
+	call := CapacityDimensionNoticesBuild(args)
+	return qc.executeNamed(ctx, "capacityDimensionNotices", call)
+}
+
+func CapacityDimensionNoticesBuild(args CapacityDimensionNoticesArgs) string {
+	var b strings.Builder
+	b.WriteString("logic capacityDimensionNotices(")
+	b.WriteString("dim: ")
+	b.WriteString(renderMemQLValue(args.Dim))
+	if b.Len() > 31 {
+		b.WriteString(", ")
+	}
+	b.WriteString("destination: ")
+	b.WriteString(quoteMemQL(args.Destination))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CapacityMonthlyReport -- The monthly capacity report, with the look-ahead: the busiest day of each of the next eight weeks and every dimension's peak now, in the near term and beyond. Returns {subject, body}.
+type CapacityMonthlyReportArgs struct {
+	Report any
+}
+
+// CapacityMonthlyReport calls the engine logic capacityMonthlyReport.
+func (qc *QueryClient) CapacityMonthlyReport(ctx context.Context, args CapacityMonthlyReportArgs) (*Result, error) {
+	call := CapacityMonthlyReportBuild(args)
+	return qc.executeNamed(ctx, "capacityMonthlyReport", call)
+}
+
+func CapacityMonthlyReportBuild(args CapacityMonthlyReportArgs) string {
+	var b strings.Builder
+	b.WriteString("logic capacityMonthlyReport(")
+	b.WriteString("report: ")
+	b.WriteString(renderMemQLValue(args.Report))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CapacityTranscriptionNotices -- Transcription notices. behind: the speech worker dropped speech, or reports its oldest waiting speech at least a minute old. unavailable: a transcribed call (a hold with a talk load) has been open two minutes with no live worker lease. Hourly each. A silent transcribed call counts as unserved (the documented approximation, calls.md). Returns {behind, unavailable}: each nil, or {kind, subject, body, level, mention}.
+type CapacityTranscriptionNoticesArgs struct {
+	Transcription any
+	Destination   string
+}
+
+// CapacityTranscriptionNotices calls the engine logic capacityTranscriptionNotices.
+func (qc *QueryClient) CapacityTranscriptionNotices(ctx context.Context, args CapacityTranscriptionNoticesArgs) (*Result, error) {
+	call := CapacityTranscriptionNoticesBuild(args)
+	return qc.executeNamed(ctx, "capacityTranscriptionNotices", call)
+}
+
+func CapacityTranscriptionNoticesBuild(args CapacityTranscriptionNoticesArgs) string {
+	var b strings.Builder
+	b.WriteString("logic capacityTranscriptionNotices(")
+	b.WriteString("transcription: ")
+	b.WriteString(renderMemQLValue(args.Transcription))
+	if b.Len() > 35 {
+		b.WriteString(", ")
+	}
+	b.WriteString("destination: ")
+	b.WriteString(quoteMemQL(args.Destination))
+	b.WriteString(")")
+	return b.String()
+}
+
 // ClusterInfraRefresh -- True on a bff node's startup, whether or not the cluster already exists.
 // THE SECOND DECISION, SPLIT OUT OF THE FIRST (memql#4766). `bootstrapCluster` answers "should the cluster row be CREATED", which is a once-per-lifetime question and rightly gated on `existing.empty()`. The database and identity-provider rows ask something different: "what is true about this cluster's infrastructure right now".
 // Those two were the same gate, and that is the whole defect the issue is named for -- the rows were written once, at first boot, and no later start could complete or correct them. An engine upgrade never moved `engineVersion`; a new extension never appeared; a cluster that predated a field kept the gap forever.

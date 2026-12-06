@@ -449,6 +449,57 @@ rows (`integrations/calls/capacity_reconcile.go`):
   restores their holds**, so right after a release an operator can run `callsCapacityAudit`
   once instead of waiting for 04:50 (and check the result with `callsCapacity`).
 
+### Capacity notices
+
+The owner hears about capacity by email and Discord instead of finding out from a refusal
+(plan task E11). Two engine automations, placed on one bff replica each behind a cluster
+lease, do it: `notifyCallsCapacity` every five minutes (lease `calls-capacity-notices`) and
+`reportCallsCapacityMonthly` at 15:00 UTC on the 20th (lease `calls-capacity-monthly`).
+
+**One capacity, named.** The report is the installation-wide pool under the envelope of the
+installation's default commerce destination, as `callsCapacity` is (Ruling 32); every notice
+says "default destination" so its limits are not taken for the production destination's.
+
+**Go reads and sends, the DSL decides.** `callsCapacityReport` answers numbers: per dimension
+(seats, calls, talk load) the load now, the peak within the near term (14 days) and beyond it
+with its day, the capacity, the refusals counted since the last at-capacity notice, and how
+many seconds ago each kind of notice last went; the speech worker's reports; transcribed calls
+with no lease; worker credentials ending within 7 days; the busiest day of each of the next 8
+weeks. The thresholds, cadences and wording are in `dsl/calls/logic.memql` and use no prompt
+and no model:
+
+| Notice | When | Repeats |
+|---|---|---|
+| running hot ahead (`hot:<dim>`) | busiest time ahead at 80%, 90% or 100% | when the level rises, or after a week |
+| over capacity ahead (`over:<dim>`) | more than 100% reserved ahead | daily |
+| at capacity now (`atcap:<dim>`) | the pool is full right now; counts the refusals, waits and overruns since the last one | hourly per dimension |
+| transcription behind / unavailable | a worker dropped speech or its oldest speech is a minute old; a transcribed call open two minutes with no live lease | hourly each |
+| credential ending (`credential:<id>`) | a worker credential ends within 7 days | daily |
+| monthly report (`monthly_report`) | the 20th, with the look-ahead | monthly |
+
+A level that falls and rises again waits for the weekly repeat unless it passes the last level
+told, so a pool hovering at 80% is not told on every crossing. **Known approximation:**
+"unavailable" counts a transcribed call (a hold with a talk load) with no live lease; a
+transcribed call nobody speaks in has the same hold, so a silent one can read as unserved and
+cost one hourly notice.
+
+**Sending (`callsCapacityNotify`).** The kind is claimed under the gate
+`calls.capacity.notice.<kind>` and the gate is released before sending (a mail takes seconds).
+A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
+any real cadence), and sends nothing. A failed send records nothing and is tried again after 30
+minutes. Mail goes to the person the primary account names as its owner, an active user holding
+the owner role (`MemQLEngine.NamedPrimaryOwner`), and nobody else; with none, or no address,
+the notice is settled (recorded, nothing sent) so it is not asked about again. At most 4 emails
+go in any 24 hours besides the monthly report: a notice past the cap still goes to Discord and
+is recorded. The Discord post is a `v1:platform:outboundRequest` staged with
+`stageOutboundRequestToSecret` naming the globalSecret `CALLS_NOTIFY_DISCORD` (the row never
+holds the URL), and nothing is staged while that secret does not exist. The globalVariable
+`CALLS_NOTIFY_DISCORD_MENTION` leads the post when the notice asks for a mention (over capacity,
+at capacity now, transcription trouble, a full pool). The notice log and claims are the
+`calls_capacity_notice_log` and `calls_capacity_notice_claims` tables (migration
+`20261206030000`). Not verified in production: no real webhook or mailbox was configured.
+Tests: `integrations/calls/capacity_notices_db_test.go`, `app/calls_capacity_notices_wiring_test.go`.
+
 What the repair reads, and why (Ruling 34). A room's hold is judged on every 30-second pass,
 from the open rooms the reconcile pass already read (a room that is not among them is read by
 id), because a room ends, waits or changes within a pass. A **booking's** hold is judged at

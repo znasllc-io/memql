@@ -71,13 +71,14 @@ func init() {
 			return nil, err
 		}
 		integration := New(Deps{
-			TranscriptionTalkers: talkers,
-			Engine:               engineAdapter{pctx.Engine},
-			GateDB:               pctx.GateDB,
-			BunDB:                pctx.BunDB,
-			ResolveSystemSecret:  pctx.ResolveSystemSecret,
-			Logger:               pctx.Logger,
-			MailSender:           mailSenderFor(pctx.Engine),
+			TranscriptionTalkers:  talkers,
+			Engine:                engineAdapter{pctx.Engine},
+			GateDB:                pctx.GateDB,
+			BunDB:                 pctx.BunDB,
+			ResolveSystemSecret:   pctx.ResolveSystemSecret,
+			ResolveSystemVariable: pctx.ResolveSystemVariable,
+			Logger:                pctx.Logger,
+			MailSender:            mailSenderFor(pctx.Engine),
 		})
 		if !present {
 			return integration, nil
@@ -143,11 +144,13 @@ type Deps struct {
 	// BunDB is the capacity ledger's database (PluginContext.BunDB); nil means none.
 	BunDB               func() *bun.DB
 	ResolveSystemSecret func(ctx context.Context, name string) (string, error)
-	Logger              *slog.Logger
-	Random              io.Reader
-	Now                 func() time.Time
-	NewMediaBackend     func(server MediaServer, credential MediaCredential) (MediaBackend, error)
-	MailSender          func() email.Sender
+	// ResolveSystemVariable reads a global variable: the capacity notices' Discord mention.
+	ResolveSystemVariable func(ctx context.Context, name string) (string, error)
+	Logger                *slog.Logger
+	Random                io.Reader
+	Now                   func() time.Time
+	NewMediaBackend       func(server MediaServer, credential MediaCredential) (MediaBackend, error)
+	MailSender            func() email.Sender
 	// TranscriptionTalkers is the speech worker's capacity in hundredths of a talker
 	// (TranscriptionTalkersFromEnv); 0 is none.
 	TranscriptionTalkers int
@@ -228,6 +231,11 @@ type Integration struct {
 	// between reading a credential's row and stamping its first use, so a test can make a
 	// revocation land in exactly that window (TestRevocationRacingTheFirstOpenIsNotAdmitted).
 	afterWorkerRead func()
+
+	// noticeSend is what mails a capacity notice (SetCapacityNotifier); resolveVariable reads
+	// the Discord mention variable (Deps.ResolveSystemVariable). Both may be absent.
+	noticeSend      notifierHolder
+	resolveVariable func(ctx context.Context, name string) (string, error)
 }
 
 // New builds the integration, and the calls service over the same store, gate pool,
@@ -239,6 +247,8 @@ func New(d Deps) *Integration {
 		logger: d.Logger,
 		random: d.Random,
 		clock:  d.Now,
+
+		resolveVariable: d.ResolveSystemVariable,
 	}
 	i.store.platformDB = d.GateDB
 	i.store.ledgerDB = d.BunDB
@@ -372,6 +382,20 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			ArgsSchema: map[string]string{
 				"from": "string (required) -- RFC 3339, the start of the window.",
 				"to":   "string (required) -- RFC 3339, the end of the window, at most 62 days after from.",
+			},
+		},
+		{
+			Name:        "capacityReport",
+			Description: "What the capacity notices decide from: the installation's pool under the default destination's envelope, peaks now, in the near term and beyond, event counts, the speech worker's reports, credentials about to expire, the look-ahead, and how long ago each kind of notice last went. Only the notice automations, or a cluster owner outside a run.",
+			Handler:     i.handleCapacityReport,
+		},
+		{
+			Name:        "capacityNotify",
+			Description: "Send one capacity notice: claim its kind under a gate, mail the named primary owner (at most 4 a day besides the monthly report) and stage the Discord post, then record it. Only the notice automations run it.",
+			Handler:     i.handleCapacityNotify,
+			ArgsSchema: map[string]string{
+				"kind": "string (required)", "subject": "string (required)", "body": "string (required)",
+				"mention": "boolean optional", "level": "integer optional -- the level a hot notice reached.",
 			},
 		},
 		{

@@ -963,6 +963,73 @@ func CallsCapacityHoldsBuild(args CallsCapacityHoldsArgs) string {
 	return b.String()
 }
 
+// CallsCapacityNotify -- Send one capacity notice: the notice automations' act, and nobody else's.
+// CLAIMS the kind under the gate calls.capacity.notice.<kind>, RELEASES it, sends and records: a second replica, or a retry within 30 minutes of a failed send, finds the claim and sends nothing; a send of the kind in the last 4 minutes is refused as recent. Mails the NAMED PRIMARY OWNER (at most 4 emails in 24 hours besides the monthly report; with no such person the notice is settled with nothing sent) and stages the Discord post with stageOutboundRequestToSecret naming the globalSecret CALLS_NOTIFY_DISCORD, never the URL; mention puts the globalVariable CALLS_NOTIFY_DISCORD_MENTION first. Returns {sent, emailed?, discord?, emailCapped?, reason?}; sent false names why (recent, claimed, send_failed, no_notifier).
+type CallsCapacityNotifyArgs struct {
+	Kind       string
+	Subject    string
+	Body       string
+	Mention    bool
+	MentionSet bool // set true to send mention; required because zero-value bool is ambiguous
+	Level      int
+	LevelSet   bool // set true to send an explicit zero; nonzero values are always sent
+}
+
+// CallsCapacityNotify calls the engine builtin callsCapacityNotify.
+func (qc *QueryClient) CallsCapacityNotify(ctx context.Context, args CallsCapacityNotifyArgs) (*Result, error) {
+	call := CallsCapacityNotifyBuild(args)
+	return qc.executeNamed(ctx, "callsCapacityNotify", call)
+}
+
+func CallsCapacityNotifyBuild(args CallsCapacityNotifyArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsCapacityNotify(")
+	b.WriteString("kind: ")
+	b.WriteString(quoteMemQL(args.Kind))
+	if b.Len() > 28 {
+		b.WriteString(", ")
+	}
+	b.WriteString("subject: ")
+	b.WriteString(quoteMemQL(args.Subject))
+	if b.Len() > 28 {
+		b.WriteString(", ")
+	}
+	b.WriteString("body: ")
+	b.WriteString(quoteMemQL(args.Body))
+	if args.MentionSet {
+		if b.Len() > 28 {
+			b.WriteString(", ")
+		}
+		b.WriteString("mention: ")
+		b.WriteString(fmt.Sprintf("%v", args.Mention))
+	}
+	if args.LevelSet || args.Level != 0 {
+		if b.Len() > 28 {
+			b.WriteString(", ")
+		}
+		b.WriteString("level: ")
+		b.WriteString(fmt.Sprintf("%v", args.Level))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsCapacityReport -- What the capacity notices decide from: the numbers, never the decision.
+// ONLY THE TWO NOTICE AUTOMATIONS (notifyCallsCapacity, reportCallsCapacityMonthly) at internal origin, or a cluster owner outside a run (a diagnosis). Reports the installation-wide pool under the envelope of the default commerce destination (the answer names it, as callsCapacity does): per dimension (seats, calls, talk_load) the load now, the peak within the near term and beyond it with its day, the capacity, the refusals counted since the last at-capacity notice, and how long ago each kind of notice last went; the speech worker's reports and the transcribed calls with no lease; the worker credentials ending within 7 days; the busiest day of each of the next 8 weeks. The thresholds and the words live in dsl/calls/logic.memql.
+type CallsCapacityReportArgs struct {
+}
+
+// CallsCapacityReport calls the engine builtin callsCapacityReport.
+func (qc *QueryClient) CallsCapacityReport(ctx context.Context, args CallsCapacityReportArgs) (*Result, error) {
+	call := CallsCapacityReportBuild(args)
+	return qc.executeNamed(ctx, "callsCapacityReport", call)
+}
+
+func CallsCapacityReportBuild(args CallsCapacityReportArgs) string {
+	_ = args
+	return "builtin callsCapacityReport()"
+}
+
 // CallsMediaServers -- The media servers rooms are placed on.
 // THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it.
 type CallsMediaServersArgs struct {
