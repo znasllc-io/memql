@@ -119,6 +119,10 @@ func TestABoundClientSignsInOnlyToItsOwnDeployable(t *testing.T) {
 		{"a sandbox-form name of no deployable", callbackOf("test--nothing." + workDomain), "", true},
 		{"a loopback callback", "http://127.0.0.1/callback", "", true},
 		{"a callback that is not https", "http://studio." + workDomain + "/auth/callback", "", true},
+		// The catalog knows the next two addresses, so nothing but the rule
+		// about the callback's own form refuses them.
+		{"the deployable's own address over plain http", "http://studio-app." + workDomain + "/auth/callback", "", true},
+		{"the deployable's own address behind a user name", "https://os." + workDomain + "@studio-app." + workDomain + "/auth/callback", "", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := workConfig([]string{test.uri}, nil)
@@ -197,6 +201,10 @@ func TestAnUnboundClientIsPlacedByTheCatalog(t *testing.T) {
 		// is not the OS. The catalog answered, so this is a refusal and not a
 		// failure to find out: trying again changes nothing.
 		{"a name under the installation's domain that is nobody's", "office", callbackOf("unclaimed." + workDomain), "", true},
+		// The scheme and a user name in front do not change who answers at an
+		// address. Both used to answer the empty destination.
+		{"a deployable's address over plain http", "office", "http://office." + workDomain + "/auth/callback", officeProduction, false},
+		{"a deployable's address behind a user name", "office", "https://os." + workDomain + "@office." + workDomain + "/auth/callback", officeProduction, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := workConfig(nil, []string{test.uri})
@@ -207,6 +215,19 @@ func TestAnUnboundClientIsPlacedByTheCatalog(t *testing.T) {
 		})
 	}
 
+	// THE CONFIGURATION VOUCHES FOR A CALLBACK, NOT FOR A CLIENT. A listed
+	// client presenting a deployable's address it has not registered is
+	// refused there like a client nobody listed. A native client's loopback
+	// callback is registered without a port and presented with the one it was
+	// given, and needs no vouching: it is no deployable's address.
+	native := workConfig(nil, []string{"http://127.0.0.1/callback"})
+	if scope, err := WorkScopeForCallback(ctx, native, installedSites(), "office", callbackOf("office."+workDomain)); scope != "" || !errors.Is(err, ErrWorkHost) {
+		t.Fatalf("a callback the client has not registered resolved to %q, %v", scope, err)
+	}
+	if scope, err := WorkScopeForCallback(ctx, native, installedSites(), "office", "http://127.0.0.1:53211/callback"); scope != "" || err != nil {
+		t.Fatalf("a native client's callback on its own port resolved to %q, %v", scope, err)
+	}
+
 	needs, err := ClientNeedsWorkCallback(ctx, workConfig(nil, []string{"http://127.0.0.1/callback"}), installedSites(), "office")
 	if err != nil || needs {
 		t.Fatalf("a native client was held to a deployable's callback: %v, %v", needs, err)
@@ -214,6 +235,87 @@ func TestAnUnboundClientIsPlacedByTheCatalog(t *testing.T) {
 	needs, err = ClientNeedsWorkCallback(ctx, workConfig(nil, []string{callbackOf("office." + workDomain)}), installedSites(), "office")
 	if err != nil || !needs {
 		t.Fatalf("a deployable's client was let past its callback: %v, %v", needs, err)
+	}
+}
+
+// A CLIENT THE CONFIGURATION DOES NOT LIST IS PLACED BY THE CATALOG TOO. A
+// client that registered itself (dynamic registration) and a built-in one are
+// not in the configuration. Answering the empty destination for every
+// callback of theirs handed a page at a deployable's address a MemQL OS
+// session: anybody may register a client whose callback is that address
+// (review finding I4). The address decides, whoever registered the client and
+// whether the callback is https or the http that the front door upgrades.
+// A CLIENT THE CONFIGURATION DOES NOT LIST HAS NO SESSION AT A DEPLOYABLE'S
+// ADDRESS. A client that registered itself and a client the engine ships are
+// in no operator's list, and every callback of theirs used to answer the
+// empty destination, which is MemQL OS: a page a deployable serves could
+// register a client, take the code at its own address and hold a MemQL OS
+// session (review finding I4).
+//
+// The callback's address decides now, for every client. Where a deployable
+// answers, only a client the configuration lists with exactly that callback
+// is given the deployable's destination, and anybody else is refused. The
+// empty destination is left for the addresses that are MemQL OS's, a native
+// client's, or outside the installation and nobody's. An address that cannot
+// be read is refused: a browser and this server do not read every malformed
+// address the same way, so "could not tell" is never answered as MemQL OS.
+func TestAClientTheConfigurationDoesNotListHasNoSessionAtADeployablesAddress(t *testing.T) {
+	ctx := context.Background()
+	office := "office." + workDomain
+	for _, test := range []struct {
+		name, uri string
+		refused   bool
+	}{
+		{"a deployable's own address", callbackOf(office), true},
+		{"a deployable's sandbox", callbackOf("test--" + office), true},
+		{"a deployable's live custom domain", callbackOf("public.example"), true},
+		{"a custom domain bound to a deployable's sandbox", callbackOf("preview.example"), true},
+		{"a deployable's address over plain http", "http://" + office + "/auth/callback", true},
+		{"a deployable's address behind a user name", "https://os." + workDomain + "@" + office + "/auth/callback", true},
+		{"a deployable's address with the scheme left to the browser", "//" + office + "/auth/callback", true},
+		{"a deployable's address in capitals, with a final dot and a port", "https://OFFICE." + workDomain + ".:8443/auth/callback", true},
+		{"a name under the installation's domain that is nobody's", callbackOf("unclaimed." + workDomain), true},
+		// A browser reads the next two as the deployable's address. This
+		// server reads no host in the first and cannot read the second.
+		{"a web address this server reads no host in", "https:/" + office + "/auth/callback", true},
+		{"an address this server cannot read", "https://" + office + "\\@elsewhere.example/auth/callback", true},
+		{"MemQL OS", callbackOf("os." + workDomain), false},
+		{"the platform's editor page", callbackOf("vscode." + workDomain), false},
+		{"a native client's loopback callback", "http://127.0.0.1:53211/callback", false},
+		{"a native client's loopback callback by name", "http://localhost:53211/callback", false},
+		{"a native client's loopback callback over IPv6", "http://[::1]:53211/callback", false},
+		{"a native client's own scheme", "vscode://memql.memql/callback", false},
+		{"a native client's own scheme, whatever follows it", "notes://" + office + "/auth/callback", false},
+		{"a name outside the installation that is nobody's", callbackOf("elsewhere.example"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, client := range []string{"registered-itself", BuiltinClientVSCode} {
+				scope, err := WorkScopeForCallback(ctx, workConfig(nil, nil), installedSites(), client, test.uri)
+				if scope != "" || (err != nil) != test.refused || errors.Is(err, ErrWorkHost) != test.refused {
+					t.Fatalf("%s: scope = %q, error = %v", client, scope, err)
+				}
+			}
+		})
+	}
+
+	// THE CATALOG IS ASKED ONLY WHERE IT COULD CHANGE THE ANSWER, AND WITH NONE
+	// TO ASK THE ANSWER IS AN ERROR. A native client's callback and MemQL OS's
+	// own are decided without it. An address that could be a deployable's is
+	// not answered as MemQL OS there, and it is not a refusal either: nothing
+	// was found out, so the caller is told to try again.
+	for _, uri := range []string{
+		"http://127.0.0.1:53211/callback", "http://localhost:53211/callback", "http://[::1]:53211/callback",
+		"vscode://memql.memql/callback", callbackOf("os." + workDomain),
+	} {
+		if scope, err := WorkScopeForCallback(ctx, workConfig(nil, nil), nil, "registered-itself", uri); scope != "" || err != nil {
+			t.Fatalf("with no catalog %q resolved to %q, %v", uri, scope, err)
+		}
+	}
+	for _, uri := range []string{callbackOf(office), callbackOf("elsewhere.example")} {
+		scope, err := WorkScopeForCallback(ctx, workConfig(nil, nil), nil, "registered-itself", uri)
+		if scope != "" || err == nil || errors.Is(err, ErrWorkHost) {
+			t.Fatalf("with no catalog %q resolved to %q, %v", uri, scope, err)
+		}
 	}
 }
 

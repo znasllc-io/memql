@@ -222,36 +222,71 @@ func callbackHosts(client *RegisteredClient) []string {
 // ErrWorkHost: a callback that is not registered exactly, is not https or is
 // a loopback never falls through to the empty destination, which is MemQL OS.
 //
-// EVERY OTHER CLIENT is placed by the catalog alone. A native client's
-// loopback callback, MemQL OS's own callback and an account door's are the
-// empty destination. A name under the installation's domain that the catalog
-// gives to nobody is refused. A name outside it that the catalog does not
-// know is the empty destination, as it was before destinations existed: an
-// operator registered that callback for a relying party of their own. That
-// is why a product's client declares its deployable: without the declaration
-// the engine cannot tell a deployable's custom domain that is not live yet
-// from somebody else's website.
+// EVERY OTHER CLIENT IS PLACED BY THE ADDRESS THE CODE IS SENT TO, whoever
+// the client is: one the configuration lists, one the engine ships, one that
+// registered itself. The empty destination is MemQL OS, so it is given only
+// where the address is known to be one of these:
 //
-// Self-registered and built-in clients are not in cfg and resolve to the
-// empty destination here.
+//   - a native client's: a scheme of its own (no page on the web receives
+//     that), a loopback name or an address;
+//   - MemQL OS's own callback, an account door's, or a site the platform
+//     ships;
+//   - a name outside the installation that the catalog gives to nobody, as it
+//     was before destinations existed: somebody registered that callback for
+//     a relying party of their own. That is why a product's client declares
+//     its deployable: without the declaration the engine cannot tell a
+//     deployable's custom domain that is not live yet from somebody else's
+//     website.
+//
+// A name under the installation's domain that the catalog gives to nobody is
+// refused. AN ADDRESS THAT CANNOT BE READ IS REFUSED, and so is a web address
+// with no host: a browser and this server do not read every malformed
+// address the same way (a browser reads `https:/name/` and a backslash after
+// the scheme as a host), so "could not tell" is never answered as MemQL OS.
+// The scheme and a user name in front do not change who answers at an
+// address, and neither does leaving the scheme out.
+//
+// WHERE A DEPLOYABLE ANSWERS, THE CONFIGURATION MUST LIST THE CLIENT WITH
+// EXACTLY THAT CALLBACK. Then the destination is the deployable's. Anybody
+// else is refused there. This function used to answer the empty destination
+// for every client the configuration does not list, before it looked at the
+// address: a page a deployable serves could register a client (registration
+// asks for no sign-in), take the code at its own address and hold a MemQL OS
+// session (review finding I4).
+//
+// The alternative is to give such a client the deployable's own destination.
+// It is not built: a refresh from an address a deployable answers at is
+// already refused unless a listed client has a callback there
+// (WorkScopeForRefresh), so that session would end at its first refresh, and
+// which pages are given sessions would stop being the operator's decision.
 // Tests: TestABoundClientSignsInOnlyToItsOwnDeployable,
 // TestAnUnboundClientIsPlacedByTheCatalog,
+// TestAClientTheConfigurationDoesNotListHasNoSessionAtADeployablesAddress,
 // TestAProductNameIsNotSpecialToTheEngine.
 func WorkScopeForCallback(ctx context.Context, cfg Config, sites WorkSiteCatalog, clientID, redirectURI string) (string, error) {
 	client := cfg.FindClient(clientID)
-	bound := client != nil && client.Site != ""
+	listed := client != nil && slices.Contains(client.RedirectURIs, redirectURI)
 	u, err := url.Parse(redirectURI)
-	if client == nil || !slices.Contains(client.RedirectURIs, redirectURI) || err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
-		if bound {
+	domain := workHost(clusterDomainOf(cfg))
+	if client != nil && client.Site != "" {
+		if !listed || err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
 			return "", ErrWorkHost
 		}
-		return "", nil
-	}
-	host, domain := workHost(u.Hostname()), workHost(clusterDomainOf(cfg))
-	if bound {
 		// An installation whose domain is not known gives WorkScopeOfSite an
 		// address with no domain, which it refuses.
-		return WorkScopeOfSite(ctx, sites, client.Site+"."+domain, callbackHosts(client), host)
+		return WorkScopeOfSite(ctx, sites, client.Site+"."+domain, callbackHosts(client), workHost(u.Hostname()))
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: the callback is not an address this server can read", ErrWorkHost)
+	}
+	if u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "" {
+		// A scheme of the client's own. The operating system hands that to
+		// an installed application; no page receives it.
+		return "", nil
+	}
+	host := workHost(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("%w: the callback names no host", ErrWorkHost)
 	}
 	if ip := net.ParseIP(host); ip != nil || host == "localhost" {
 		return "", nil
@@ -259,8 +294,6 @@ func WorkScopeForCallback(ctx context.Context, cfg Config, sites WorkSiteCatalog
 	if (domain != "" && host == frontdoor.OsHost(domain)) || DoorAllowsRedirectURI(ctx, cfg, Doors(), clientID, redirectURI) {
 		return "", nil
 	}
-	// Non-browser static clients (native IDEs, device clients) have no hosted site.
-	// An explicit HTTPS web callback can belong to any site's live custom domain.
 	site, err := workSite(ctx, sites, host)
 	if err != nil {
 		return "", err
@@ -273,7 +306,15 @@ func WorkScopeForCallback(ctx context.Context, cfg Config, sites WorkSiteCatalog
 		}
 		return "", nil
 	}
-	return siteWorkScope(site)
+	scope, err := siteWorkScope(site)
+	if err != nil || scope == "" {
+		// Not a destination, or a site the platform ships, which is MemQL OS.
+		return scope, err
+	}
+	if !listed {
+		return "", fmt.Errorf("%w: a deployable answers at %q, and the configuration lists no client with this callback", ErrWorkHost, host)
+	}
+	return scope, nil
 }
 
 // workPlace is what a host is to this installation, as far as a Work

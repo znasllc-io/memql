@@ -22,7 +22,10 @@ import (
 // issued to, and records every write the exchange makes.
 type exchangeEngine struct {
 	client, redirectURI string
-	writes              []string
+	// selfRegistered: the client is in no operator's list. It registered
+	// itself, with the callback it presents, and the store is what knows it.
+	selfRegistered bool
+	writes         []string
 }
 
 func (e *exchangeEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
@@ -31,6 +34,11 @@ func (e *exchangeEngine) Execute(_ context.Context, q string) (*memqlengine.Exec
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{node}}}, nil
 	}
 	switch {
+	case strings.Contains(q, "oAuthClientByClientId(") && e.selfRegistered:
+		return one(e.client, map[string]*structpb.Value{
+			"clientId":         structpb.NewStringValue(e.client),
+			"redirectURIsJSON": structpb.NewStringValue(`["` + e.redirectURI + `"]`),
+		})
 	case strings.Contains(q, "authCodeByCodeHash("):
 		return one("v1:identity:authCode:code1", map[string]*structpb.Value{
 			"id":                  structpb.NewStringValue("v1:identity:authCode:code1"),
@@ -85,6 +93,9 @@ func TestTheCodeExchangeMintsASessionForItsCallbacksDestination(t *testing.T) {
 	studio := identity.RegisteredClient{ClientId: "studio", Site: "studio-app", RedirectURIs: []string{callback("studio." + destinationDomain)}}
 	office := identity.RegisteredClient{ClientId: "office", RedirectURIs: []string{callback("office." + destinationDomain), callback("unclaimed." + destinationDomain)}}
 	gone := identity.RegisteredClient{ClientId: "gone", Site: "gone-app", RedirectURIs: []string{callback("gone." + destinationDomain)}}
+	// A client that registered itself. Registration asks for no sign-in, and
+	// the configuration below does not list it.
+	unlisted := identity.RegisteredClient{ClientId: "registered-itself"}
 
 	for _, test := range []struct {
 		name          string
@@ -114,10 +125,24 @@ func TestTheCodeExchangeMintsASessionForItsCallbacksDestination(t *testing.T) {
 			http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the deployable for this sign-in.", ""},
 		{"a node with no catalog", office, office.RedirectURIs[0], nil, true,
 			http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the deployable for this sign-in.", ""},
+		// A CLIENT NOBODY LISTED HAS NO SESSION AT A DEPLOYABLE'S ADDRESS, with
+		// deployable Work on or off. It used to be handed a MemQL OS session
+		// there, whatever the address was (review finding I4). Everywhere
+		// else it signs in to MemQL OS as it always did.
+		{"a client nobody listed, at a deployable's address", unlisted, office.RedirectURIs[0], destinations{}, true,
+			http.StatusBadRequest, "invalid_grant", "This address is not a Work destination this sign-in may use.", ""},
+		{"a client nobody listed, at a deployable's address, with deployable Work switched off", unlisted, office.RedirectURIs[0], destinations{}, false,
+			http.StatusBadRequest, "invalid_grant", "This address is not a Work destination this sign-in may use.", ""},
+		{"a client nobody listed, at an address outside the installation", unlisted, callback("connector.example"), destinations{}, false,
+			http.StatusOK, "", "", ""},
+		{"a client nobody listed, on the person's own machine, on a node with no catalog", unlisted, "http://127.0.0.1:53211/callback", nil, false,
+			http.StatusOK, "", "", ""},
+		{"a client nobody listed, at an address outside the installation, on a node with no catalog", unlisted, callback("connector.example"), nil, false,
+			http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the deployable for this sign-in.", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			engine := &exchangeEngine{client: test.client.ClientId, redirectURI: test.callback}
+			engine := &exchangeEngine{client: test.client.ClientId, redirectURI: test.callback, selfRegistered: test.client.ClientId == unlisted.ClientId}
 			server := newSSOTokenServer(t, ssoChallenge)
 			server.Cfg.BaseURL = "https://identity." + destinationDomain
 			server.Cfg.RegisteredClients = []identity.RegisteredClient{shell, studio, office, gone}
