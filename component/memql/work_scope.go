@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
 )
@@ -43,6 +45,9 @@ func WorkScopeForConcept(ctx context.Context, concept string) (string, bool) {
 }
 
 func workScopeAdmitsRow(ctx context.Context, concept string, payload []byte) bool {
+	if concept == conceptLibraryArtifact {
+		return workRecordAdmitsRow(ctx, payload)
+	}
 	if !workScopedConcept(concept) {
 		return true
 	}
@@ -61,12 +66,16 @@ func workScopeAdmitsRow(ctx context.Context, concept string, payload []byte) boo
 // may reach a protected row even when no concept appeared in its syntax.
 func workScopeScan(ctx context.Context, q *bun.SelectQuery, concept string) *bun.SelectQuery {
 	if concept == "" {
-		return q.Where(`(mn.concept NOT IN (?) OR COALESCE(mn.payload->>'workScope','')=?)`, bun.In(workScopedConcepts), currentWorkScope(ctx))
+		q = q.Where(`(mn.concept NOT IN (?) OR COALESCE(mn.payload->>'workScope','')=?)`, bun.In(workScopedConcepts), currentWorkScope(ctx))
+		if currentWorkScope(ctx) != "" {
+			q = q.Where(`(mn.concept <> ? OR NOT (`+workRecordSQL+`))`, conceptLibraryArtifact, workRecordPrefixes())
+		}
+		return q
 	}
 	if workScopedConcept(concept) {
 		return q.Where(`COALESCE(mn.payload->>'workScope','')=?`, currentWorkScope(ctx))
 	}
-	return q
+	return workRecordScan(ctx, q, concept)
 }
 
 var errWorkScope = errors.New("work is unavailable in this scope")
@@ -133,6 +142,125 @@ func (e *MemQLEngine) validateWorkParents(ctx context.Context, concept string, p
 		if parentScope != scope {
 			return errWorkScope
 		}
+	}
+	return nil
+}
+
+// THE LIBRARY'S RECORD OF A WORK ROW FOLLOWS THE ROW.
+//
+// The Library is the person's and is read from every destination. It also
+// keeps an index row (v1:library:artifact) for things that are not files, and
+// the promotion that makes one copies the source's title into it. When the
+// source is a Work row (a calendar event today), that title is Work, and
+// through the Library it was readable from every destination with no
+// capability and no special path.
+//
+// Two rules, and together they need no stamp on the record and no backfill:
+//
+//   - a record whose source is a Work row is MemQL OS's. A session for a
+//     deployable does not read it or change it: workRecordAdmitsRow in the row
+//     gate, which every read, write, subscription and builtin source row
+//     passes, and the same test in SQL (workRecordScan, and the Library's own
+//     owner walk in latest_library_scan.go), because a page is cut in SQL
+//     before the gate runs and a gate-only rule would return short pages that
+//     read as the end of the list;
+//   - the Library keeps no record of a deployable's Work, whoever asks for
+//     one (validateWorkRecord). So every such record that exists is MemQL
+//     OS's, which is what makes the first rule true of every row stored
+//     before destinations existed.
+//
+// What decides is the SOURCE the record names, never its `kind`: a kind is a
+// label its writer chose. A source is a canonical id, `<concept>:<short id>`,
+// so the test is a prefix test, the same one in Go and in SQL.
+//
+// MemQL OS pays nothing: with no destination the gate returns before it reads
+// the payload, and no scan gains a condition
+// (TestTheLibraryRuleAddsNothingToAMemQLOSScan).
+//
+// Known limitation, on purpose: a deployable's calendar events have no
+// Library record, in the deployable or in MemQL OS. Showing them in a
+// deployable's own Library needs the record to carry a destination, which is
+// a field on a concept with stored rows and a rule for every Library reader.
+//
+// Regressions: work_scope_library_record_db_test.go.
+const workRecordSourceField = "sourceConceptRef"
+
+// workRecordSQL is true of a Library record whose source is a Work row. `^@`
+// is starts_with as an operator: a byte prefix test with no pattern language.
+const workRecordSQL = `COALESCE(mn.payload->>'` + workRecordSourceField + `','') ^@ ANY(?::text[])`
+
+func workRecordPrefixes() any {
+	prefixes := make([]string, len(workScopedConcepts))
+	for i, scoped := range workScopedConcepts {
+		prefixes[i] = scoped + ":"
+	}
+	return pq.Array(prefixes)
+}
+
+// workRecordSource names the Work kind a source reference is a row of, or "".
+func workRecordSource(ref string) string {
+	for _, scoped := range workScopedConcepts {
+		if strings.HasPrefix(ref, scoped+":") {
+			return scoped
+		}
+	}
+	return ""
+}
+
+func workRecordAdmitsRow(ctx context.Context, payload []byte) bool {
+	if currentWorkScope(ctx) == "" {
+		return true
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(payload, &fields) != nil || fields == nil {
+		return false
+	}
+	// A source that is not text names no row, of Work or of anything else,
+	// and SQL reads it the same way.
+	var source string
+	_ = json.Unmarshal(fields[workRecordSourceField], &source)
+	return workRecordSource(source) == ""
+}
+
+// workRecordScan is workRecordAdmitsRow in SQL, for a read bound to the
+// Library's index. Only a session with a destination carries it.
+func workRecordScan(ctx context.Context, q *bun.SelectQuery, concept string) *bun.SelectQuery {
+	if concept != conceptLibraryArtifact || currentWorkScope(ctx) == "" {
+		return q
+	}
+	return q.Where(`NOT (`+workRecordSQL+`)`, workRecordPrefixes())
+}
+
+// validateWorkRecord refuses a Library record of a deployable's Work. It
+// judges the row about to be stored, on a create and whenever the source
+// changes; a write that leaves the source alone reads nothing.
+//
+// A source row that does not exist is allowed in MemQL OS, as it was before
+// destinations existed: no row is no deployable's row. The promotion runs
+// after the event is stored, so it always finds one.
+//
+// staged-data: MUST-NOT-GATE -- this read asks which destination the source
+// row is stored in before a record of it is written. It releases nothing of
+// the row to the caller.
+func (e *MemQLEngine) validateWorkRecord(ctx context.Context, prior, final map[string]any) error {
+	ref, _ := final[workRecordSourceField].(string)
+	if workRecordSource(ref) == "" || ref == prior[workRecordSourceField] {
+		return nil
+	}
+	if currentWorkScope(ctx) != "" {
+		return errWorkScope
+	}
+	var stamp string
+	err := e.database().NewSelect().TableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", ref).
+		ColumnExpr("COALESCE(mn.payload->>'workScope','')").Scan(ctx, &stamp)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check the destination of a Library record's source: %w", err)
+	}
+	if stamp != "" {
+		return errWorkScope
 	}
 	return nil
 }

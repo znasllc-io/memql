@@ -1221,6 +1221,13 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 	}
+	// The Library keeps no record of a deployable's Work (work_scope.go).
+	// After the hooks, for the reason the stamp is checked again above.
+	if conceptMeta.Name == conceptLibraryArtifact {
+		if err := e.validateWorkRecord(ctx, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
+	}
 	if conceptMeta.Name == conceptPlatformPackage {
 		if err := e.validatePackageLifecycleWrite(ctx, organizationPrior, payload); err != nil {
 			return nil, meta, err
