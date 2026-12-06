@@ -153,8 +153,9 @@ const AppDeployableWorkReason = "deployable work: an app session acts in MemQL O
 // record are kinds with no destination, so the person reads them from every
 // destination, MemQL OS included. The credential is still minted and sent
 // with every session. On a turn run without tools Cockpit asks the tools
-// endpoint for nothing, and it uses the credential itself to store the
-// session's transcript in the person's Library
+// endpoint for nothing, and it uses the credential itself to store in the
+// person's Library the session's transcript and, when the app leaves files in
+// the session's workspace, those files and a list of them
 // (cockpit/internal/worker/appsession). Decision map: "What a call acting in a
 // deployable does not do" (docs/internal/ops/harness-decisions.md).
 func AppDoorForDeployableWork(ctx context.Context, toolFree bool) (shut, onDeclaredMachine bool) {

@@ -386,8 +386,9 @@ Task), and a chat-door turn that carries a picture or a file, which the app
 opens with a tool. A **tool-free turn** is served: one model call with no
 tools, pictures or files (`AppCallRequest.ToolFree`), started inference-only
 with an empty tool scope, and only on a machine whose live descriptor declares
-that it runs the app without tools. Such a turn uses nothing the credential
-reaches, so nothing of MemQL OS enters the answer.
+that it runs the app without tools. The app is given no MemQL tool on such a
+turn, so nothing of MemQL OS enters the answer. What Cockpit itself does with
+the session's credential is under *What is kept where*.
 
 - *Trigger.* The first product on a deployable makes one model call: a
   structured, tool-free turn pinned to the person's own app, with paid sources
@@ -419,24 +420,40 @@ reaches, so nothing of MemQL OS enters the answer.
   into the doors (`AppMachine.InferenceOnly`, false for a machine that
   reported no descriptor). It is a preference: when no machine says so the
   choice stands and the gate answers with its own sentence. A call in MemQL
-  OS is not ordered by it. Tests:
-  `TestAppSelectionDBGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`,
-  `TestTheDoorsSayWhichMachinesRunTheAppWithoutTools`,
-  `TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`,
-  `TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop`.
+  OS is not ordered by it. What each test covers:
+  `TestAppSelectionDBGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`
+  runs the engine's selector on a database, on one node: machines that node
+  holds, machines the doors mark as held by another replica, and a declaring
+  machine that scores lower than the other.
+  `TestTheDoorsSayWhichMachinesRunTheAppWithoutTools` covers reading a row's
+  declaration into the doors.
+  `TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDeclaresIt`
+  covers the embedded store's order.
+  `TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares` shows that
+  a forwarding node hands the store that chooses what each machine's row
+  declares, with another replica's machines offered for forwarding.
+  `TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop`
+  takes a call through the hop to the declaring machine. Its fixture chooses
+  in the embedded store's order, so the engine's selector and the hop are not
+  exercised together in one test.
   Limits: a row that says so for a machine whose Cockpit no longer does is
   still chosen, refused by the holder and not replaced by another machine;
-  and the older conditions that also need such a machine (an Auto goal's
-  waiver for a tool-free turn, Kimi Code, and the inference-only layout
-  schema) are decided after selection and get no such preference.
+  the older conditions that also need such a machine (an Auto goal's waiver
+  for a tool-free turn, Kimi Code, and the inference-only layout schema) are
+  decided after selection and get no such preference; and when the declaring
+  machine is set aside for a lapsed sign-in, the app client selects again,
+  the call goes to a machine that does not declare, and the caller is given
+  that machine's refusal and not the sign-in one.
 - *The sender and the holder read one destination.* The forwarding node
   applies the rule to the actor on its context, and the holder to the actor
   it builds from the forwarded authority. `ForwardAppCall` refuses before
-  start when the two name different destinations
+  start when the destination the actor stands in is not the one the
+  authority names, an authority that names none (MemQL OS) included
   (`work_destination_mismatch`), so a turn is not admitted under one
-  destination's rule and then run and recorded under another's. No caller
-  is known to separate them; the comparison is there so that one that does
-  fails closed
+  destination's rule and then run and recorded under another's. Nothing is
+  sent, and the walk records the refusal as this node's own and not as the
+  holder's answer. No caller is known to separate the two; the comparison is
+  there so that one that does fails closed
   (`TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination`).
   It is made for the app call. The other forwards were not changed.
 - *What still applies to an admitted turn.* Nobody to act for stays the first
@@ -453,8 +470,12 @@ reaches, so nothing of MemQL OS enters the answer.
   by-products decision under known limitations. The credential is still
   minted and sent to the machine with every session. On a turn run without
   tools Cockpit asks the tools endpoint for nothing, so the app is given no
-  MemQL tool that carries it. Cockpit uses it itself to store the session's
-  transcript in the person's Library (`cockpit/internal/worker/appsession`).
+  MemQL tool that carries it. Cockpit uses it itself to store in the person's
+  Library the session's transcript and, when the app leaves files in the
+  session's workspace, those files and a list of them
+  (`cockpit/internal/worker/appsession`). Cockpit starts Claude Code and
+  Codex for such a turn with their own tools switched off
+  (`cockpit/internal/worker/harness`); that was read in the code and not run.
 - *Consequence, on purpose.* A deployable's steps, and its turns with pictures
   or files, go to the route's next source, which may be a paid vendor account,
   and a route that names only apps fails them with the reason.

@@ -67,6 +67,10 @@ const (
 	// AppForwardHolderUnreachable: the agent the registration names is not a
 	// peer this node can send to. Nothing started.
 	AppForwardHolderUnreachable = "app_holder_unreachable"
+	// AppForwardWorkDestinationMismatch: the call's actor stands in one Work
+	// destination and the authority bound to cross with it names another, or
+	// none. Refused on the sending node; nothing was sent.
+	AppForwardWorkDestinationMismatch = "work_destination_mismatch"
 	// AppForwardHolderGone: the stream the call went out on ended before an
 	// answer came back. The session may have run.
 	AppForwardHolderGone = "app_holder_gone"
@@ -172,8 +176,8 @@ func (r *ForwardRouter) ForwardAppCall(
 			"registration_id", registrationId, "target_node_id", nodeId,
 			"actor_work_scope", standing, "authority_work_scope", authority.WorkScope)
 		return AppForwardOutcome{
-			ErrorCode:          "work_destination_mismatch",
-			ErrorMessage:       "the call acts in one Work destination and its forwarded authority names another",
+			ErrorCode:          AppForwardWorkDestinationMismatch,
+			ErrorMessage:       "the call acts in one Work destination and the authority forwarded with it does not name that destination",
 			RefusedBeforeStart: true,
 		}, nil
 	}
@@ -874,8 +878,10 @@ func appForwardReason(out AppForwardOutcome, err error, holder string) string {
 	switch {
 	case out.ErrorCode == AppForwardHolderUnreachable || errors.Is(err, ErrNoPeerForNode):
 		return "the agent holding its stream (" + holder + ") is not reachable from this node"
-	case out.ErrorCode == "no_forwarded_authority":
-		// Refused HERE, before anything was sent: nobody answered.
+	case out.ErrorCode == "no_forwarded_authority" || out.ErrorCode == AppForwardWorkDestinationMismatch:
+		// Refused HERE, before anything was sent: nobody answered, so the line
+		// must not name the holder as the one that did. Regression for the
+		// second code: TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination.
 		return out.ErrorCode + ": " + out.ErrorMessage
 	case out.ErrorMessage != "" && out.ErrorCode != "" && !strings.HasPrefix(out.ErrorMessage, out.ErrorCode):
 		return out.ErrorCode + ": " + out.ErrorMessage + " (answered by " + holder + ")"

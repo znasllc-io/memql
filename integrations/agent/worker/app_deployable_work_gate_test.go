@@ -749,11 +749,15 @@ func TestSelectionOutsideTheEngineGivesADeployablesToolFreeTurnAMachineThatDecla
 	}
 }
 
-// TWO MACHINES, through the hop. The person's desktop comes first and does not
-// say it runs the app without tools; the laptop does. The deployable's call is
-// answered by the app on the laptop. Chosen in the order the machines come,
-// the desktop is refused by name and the route's next source answers in the
-// laptop's place.
+// TWO MACHINES, through the hop, both held by the same agent. The person's
+// desktop comes first and its Cockpit does not say it runs the app without
+// tools; the laptop's does. A call in MemQL OS opens on the desktop, which is
+// the order the machines come in. The deployable's call is answered by the app
+// on the laptop.
+//
+// The sender here chooses in the order an embedded store keeps
+// (selectAppWithStore). A cluster's nodes choose through the engine, which is
+// handed the same doors: TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares.
 func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t *testing.T) {
 	h := newAppHop(t)
 	desktop := laptopRow()
@@ -762,11 +766,46 @@ func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t 
 	laptop := laptopRow()
 	laptop.AppDescriptors = toolFreeLaptop(true)
 	h.senderStore.machines = []Candidate{desktop, laptop}
+	// The holder holds both streams, so each machine is served or passed over
+	// for what its own Cockpit says, and never for being unknown to the holder.
+	h.holderStore.machines = []Candidate{desktop, laptop}
+	onDesktop := &workerservice.Worker{
+		RegistrationId: "desktop", OwnerUserId: hopOwner, Name: "desktop",
+		Capabilities: []string{workerservice.CapabilityHeadless},
+	}
+	onDesktop.SetApps([]workerservice.AppInfo{{Id: workerservice.AppIdClaudeCode, Version: "2.1.283", Allowed: true, SignedIn: true}})
+	onDesktop.SetAppDescriptors(toolFreeLaptop(false))
+	h.registry.Add(onDesktop)
 	h.laptopDeclares(true)
+	var mu sync.Mutex
+	var opened []string
+	for _, w := range []*workerservice.Worker{onDesktop, h.registry.WorkerById(hopMachine)} {
+		name := w.Name
+		w.SetAppSessionFunc(func(ctx context.Context, req workerservice.AppSessionRequest) (*workerservice.AppSessionHandle, error) {
+			mu.Lock()
+			opened = append(opened, name)
+			mu.Unlock()
+			return h.harness.open(ctx, req)
+		})
+	}
+	where := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), opened...)
+	}
 	rtr, _, backup := h.plannerRouter(t)
+
+	inOS, cancelOS := callerCtx(t, "")
+	defer cancelOS()
+	if _, _, err := triage(t, inOS, rtr, "classify: rename a file"); err != nil {
+		t.Fatalf("the call in MemQL OS failed: %v", err)
+	}
+	if got := where(); len(got) != 1 || got[0] != "desktop" {
+		t.Fatalf("the call in MemQL OS opened on %v, want the desktop: unless it comes first, the deployable's call below shows nothing", got)
+	}
+
 	ctx, cancel := callerCtx(t, "site:canvas:production")
 	defer cancel()
-
 	text, _, err := triage(t, ctx, rtr, "classify: rename a file")
 	if err != nil {
 		t.Fatalf("the deployable's call failed: %v", err)
@@ -774,8 +813,74 @@ func TestADeployablesToolFreeCallIsGivenTheMachineThatDeclaresItThroughTheHop(t 
 	if text != `{"complexity":"trivial"}` || backup.count() != 0 {
 		t.Fatalf("answer = %q after %d call(s) to the route's next source, want the app on the laptop, which declares tool-free turns", text, backup.count())
 	}
-	if sessions, _ := h.harness.sessions(); len(sessions) != 1 || !sessions[0].InferenceOnly {
-		t.Fatalf("the holder must open exactly one session, inference-only: %+v", sessions)
+	if got := where(); len(got) != 2 || got[1] != "laptop" {
+		t.Fatalf("sessions opened on %v, want the deployable's on the laptop", got)
+	}
+	if sessions, _ := h.harness.sessions(); len(sessions) != 2 || !sessions[1].InferenceOnly {
+		t.Fatalf("the deployable's session must open inference-only: %+v", sessions)
+	}
+}
+
+// selectingStore is a fleet store that also chooses, as the engine's store
+// does (EngineStore.SelectAppForCall), and keeps what it was asked.
+type selectingStore struct {
+	*fakeFleet
+	asked     int
+	localOnly bool
+	doors     []memqlengine.AppDoor
+}
+
+func (s *selectingStore) SelectAppForCall(_ context.Context, req memqlengine.AppCallRequest, localOnly bool, _ []string, doors []memqlengine.AppDoor) (memqlengine.AppSelection, error) {
+	s.asked++
+	s.localOnly, s.doors = localOnly, doors
+	return memqlengine.AppSelection{AppId: req.AppId, RegistrationId: hopMachine}, nil
+}
+
+// THE ENGINE'S CHOICE, ON A NODE THAT FORWARDS. Every node of a cluster chooses
+// through the engine's store, which chooses among the doors it is handed. On a
+// node that holds no stream those doors are read off the persisted rows, and
+// every machine on them is one to forward to. What each row says about running
+// the app without tools has to arrive with them: the engine's preference
+// (TestAppSelectionDBGivesADeployablesToolFreeTurnAMachineThatDeclaresIt,
+// which includes machines another replica holds) reads nothing else.
+func TestTheEnginesSelectorIsHandedWhatEachForwardedMachineDeclares(t *testing.T) {
+	h := newAppHop(t)
+	desktop := laptopRow()
+	desktop.RegistrationId, desktop.Name = "desktop", "desktop"
+	desktop.AppDescriptors = toolFreeLaptop(false)
+	laptop := laptopRow()
+	laptop.AppDescriptors = toolFreeLaptop(true)
+	store := &selectingStore{fakeFleet: &fakeFleet{machines: []Candidate{desktop, laptop}, owner: hopOwner}}
+	remote := NewRemoteAppInference(store, nil, h.link.router, hopPlanner, testLogger())
+	remote.clock = fleetNow
+	ctx, cancel := callerCtx(t, "site:canvas:production")
+	defer cancel()
+
+	if _, err := remote.SelectApp(ctx, hopTurn("classify"), false, nil); err != nil {
+		t.Fatalf("selection failed: %v", err)
+	}
+	if store.asked != 1 || store.localOnly {
+		t.Fatalf("the store that chooses was asked %d time(s), local only = %v; want once, with machines on other replicas allowed", store.asked, store.localOnly)
+	}
+	want := map[string]bool{"desktop": false, hopMachine: true}
+	handed := 0
+	for _, door := range store.doors {
+		if door.AppId != workerservice.AppIdClaudeCode {
+			continue
+		}
+		for _, m := range door.Machines {
+			handed++
+			declares, known := want[m.RegistrationId]
+			if !known || m.InferenceOnly != declares {
+				t.Errorf("machine %q was handed to the engine's selector as running the app without tools = %v, want %v", m.RegistrationId, m.InferenceOnly, declares)
+			}
+			if m.LocalStream || !m.Forwardable {
+				t.Errorf("machine %q was handed over as local = %v, forwardable = %v; on this node every machine is reached through its holder", m.RegistrationId, m.LocalStream, m.Forwardable)
+			}
+		}
+	}
+	if handed != len(want) {
+		t.Fatalf("%d of %d machines were handed to the engine's selector, so the rest were not checked", handed, len(want))
 	}
 }
 
@@ -811,6 +916,22 @@ func TestAnAppCallIsNotForwardedWhenItsAuthorityNamesAnotherDestination(t *testi
 			}
 			if text != `{"complexity":"from-the-backup"}` || backup.count() != 1 {
 				t.Fatalf("answer = %q after %d call(s) to the route's next source, want that source to answer once", text, backup.count())
+			}
+			// WHY the laptop was passed over, as the call's record keeps it:
+			// this node's own refusal under its own code, and nobody's answer.
+			// A context that had lost its authority altogether would be stopped
+			// one check earlier and read the same above.
+			_, err = h.remote.Call(ctx, hopTurn("classify: rename a file"))
+			var unavailable *memqlengine.AppUnavailable
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("the call was not refused as unavailable: %v", err)
+			}
+			why := unavailable.Considered[hopMachine]
+			if !strings.HasPrefix(why, "work_destination_mismatch: ") {
+				t.Fatalf("the laptop was passed over for %q, want this node's refusal of a call whose authority does not name where it acts", why)
+			}
+			if strings.Contains(why, "answered by") {
+				t.Fatalf("the record says the holder answered (%q), and nothing was sent to it", why)
 			}
 			if _, envelopes, _ := h.link.sent(); len(envelopes) != 0 {
 				t.Fatalf("%d envelope(s) crossed the hop for a call whose authority names another destination than its actor", len(envelopes))
