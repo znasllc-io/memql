@@ -9,7 +9,7 @@ import { Button, Caption, Notice, useLiveView } from "../../../kit";
 import { ActivityTarget } from "../../../kit/SemanticActivity";
 import { accountNameFrom, type AccountRow } from "../../accounts/rows";
 import { domainFromRow, isListedDomain } from "../domains";
-import { publishedAsCandidate, shortVersion, sourceLabel, type DeploymentRow, type PackageRow } from "../packages/rows";
+import { candidateIsServed, publishedAsCandidate, shortVersion, sourceLabel, updateWaitingFor, type DeploymentRow, type PackageRow } from "../packages/rows";
 import { boundStoreId, previewStoreId, bundleForm, type SiteRow } from "../rows";
 import { kindLabel } from "../targets";
 import { useCustomDomains } from "../useCustomDomains";
@@ -49,7 +49,9 @@ export function DeployableWorkspace({ site, pkg, run, runs, can, accounts, canDo
   // THE ATTEMPT THAT WENT OUT AS THE CANDIDATE (memql#5601) says so in its own
   // words: "Finished" alone would read as a new live version, and the one
   // thing that matters about this attempt is that the live site did not move.
-  const candidateAttempt = run !== null && run.status === "succeeded" && publishedAsCandidate(run, site.packageDeployableName);
+  // ONCE THE CANDIDATE IS PROMOTED it did move, onto this attempt's build, and
+  // "the live site is unchanged" would be false: it reads as finished again.
+  const candidateAttempt = run !== null && run.status === "succeeded" && publishedAsCandidate(run, site.packageDeployableName) && !candidateIsServed(run, site);
   const knownTimeline = timelineState === "live" || timelineState === "ready";
   return <>
     <div className="deployable-workspace-heading"><Caption>{kindLabel(site.kind)}</Caption></div>
@@ -92,7 +94,7 @@ export function DeployableWorkspace({ site, pkg, run, runs, can, accounts, canDo
     </section>
     <section className="deployable-versions" aria-label="Serving version and latest attempt">
       <header><h3>Versions</h3></header>
-      {pkg ? <AvailableVersion key={pkg.id} pkg={pkg} onUpdate={onUpdate} /> : null}
+      {pkg ? <AvailableVersion key={pkg.id} pkg={pkg} update={updateWaitingFor(pkg, site, runs ?? [])} onUpdate={onUpdate} /> : null}
       <Versions site={site} runs={runs ?? []} onOpenVersion={onOpenVersion} />
       {pkg ? <div className="deployable-version-row"><span><Hammer size={14} aria-hidden />Latest attempt</span><div><strong>{run ? candidateAttempt ? "Deployed as candidate" : attemptWord(run.status) : knownTimeline ? "No attempt yet" : "History unavailable"}</strong><small>{run ? [shortVersion(run.sourceVersion), candidateAttempt ? "the live site is unchanged" : build?.reason].filter(Boolean).join(" · ") : timelineState === "loading" || timelineState === "seeding" ? <InlineSkeleton label="Loading deployment history" /> : "Deploy an update to start a new attempt"}</small></div>{run ? <IconButton label="Latest attempt details" onClick={() => onInspect(run.status === "awaiting_confirm" ? "whatItIs" : "build")}><ArrowUpRight size={16} aria-hidden /></IconButton> : null}</div> : null}
       {deployChoice ? <DeployTargetChoice {...deployChoice} /> : null}

@@ -776,8 +776,11 @@ of the Packages half this passage replaces and survived it unchanged.
 - **A CUE AND A STANDING MARK ARE DIFFERENT STATEMENTS, and the update needs
   both.** The arrival ring says "this just changed" and decays on the clock;
   the update chip says "there is a newer version than the one you are running"
-  and stays until somebody deploys. A cue alone would make the news visible
-  only to whoever happened to be looking. A chip alone would make it arrive in
+  and stays until the live site runs it. A deployable's page reads that off the
+  runs it holds (`updateWaitingFor`), because promoting a candidate re-points
+  the site and never moves the source's own `deployedVersion`; the list's
+  source word still reads the source's record. A cue alone would make the news
+  visible only to whoever happened to be looking. A chip alone would make it arrive in
   silence. `updateAvailable` is named in the fingerprint DESPITE being written
   by a ten-minute poll, because the engine's feed only writes it when the
   upstream actually moved -- so a flip is news by construction rather than a

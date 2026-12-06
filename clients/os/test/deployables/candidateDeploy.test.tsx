@@ -10,6 +10,7 @@ import type { Row } from "@znasllc-io/memql-sdk-core/client";
 import { ComposePage } from "../../src/apps/deployables/page/ComposePage";
 import { HistoryView } from "../../src/apps/deployables/page/HistoryView";
 import { DeployablePage } from "../../src/apps/deployables/page/DeployablePage";
+import type { WorkspaceDetail } from "../../src/apps/deployables/page/DeployableWorkspace";
 import { deploymentFromRow as runFromRow, packageFromRow } from "../../src/apps/deployables/packages/rows";
 import { placementsPayload } from "../../src/apps/deployables/packages/calls";
 import {
@@ -347,7 +348,7 @@ const SPA_READINESS = previewReadinessRow({
   previewRefusal: { code: "", message: "", remedy: "" },
 } as never);
 
-function openPage(seed: FakeSeed, opts: { site?: Row; can?: PartsHeld } = {}) {
+function openPage(seed: FakeSeed, opts: { site?: Row; can?: PartsHeld; detail?: WorkspaceDetail } = {}) {
   const row = opts.site ?? WEB_ROW;
   const connection = fakeConnection({
     sites: [row],
@@ -368,6 +369,7 @@ function openPage(seed: FakeSeed, opts: { site?: Row; can?: PartsHeld } = {}) {
         clusterDomain="memql.example.com"
         onBack={vi.fn()}
         onOpenSource={vi.fn()}
+        {...(opts.detail ? { initialDetail: opts.detail } : {})}
       />,
     ),
   );
@@ -470,6 +472,40 @@ describe("after a version went out as the candidate", () => {
     await screen.findByRole("region", { name: "Version v1 for web.memql.example.com" });
     expect(barActs()).toEqual(["Roll back to this version"]);
     expect(within(document.querySelector(".os-actbar") as HTMLElement).getByRole("button", { name: "Roll web.memql.example.com back to v1" })).toBeTruthy();
+  });
+});
+
+// PROMOTING RE-POINTS THE SITE AND NOTHING ELSE (`promoteSiteCandidate`), so
+// the source keeps the version it last served and its `updateAvailable` stays
+// true. Seen in production on 2026-12-06: Callkey's promoted 0eeac10 was live
+// and its page still offered "Deploy the update" and called the attempt that
+// produced it a candidate that left the live site unchanged.
+describe("after the candidate was promoted", () => {
+  const PROMOTED = siteRow({ ...WEB_ROW, id: "site-web", bundleRef: "blob://sites/site-web/v3/" } as never);
+
+  it("offers no update, and stops calling the attempt a candidate", async () => {
+    openPage({ deployments: { "pkg-acme": [CANDIDATE_V3, SERVED_V2] } }, { site: PROMOTED });
+    await waitFor(() => expect(screen.getByText("Finished")).toBeTruthy());
+    expect(barActs()).toEqual(["Take offline", "Redeploy"]);
+    expect(screen.queryByText("Deployed as candidate")).toBeNull();
+    expect(screen.queryByText(/the live site is unchanged/)).toBeNull();
+    // The upstream version is named only while it is waiting to be deployed.
+    expect(screen.getByRole("button", { name: "Available version" })).toBeTruthy();
+  });
+
+  it("says on the Source stop which version is live, and no newer one", async () => {
+    openPage({ deployments: { "pkg-acme": [CANDIDATE_V3, SERVED_V2] } }, { site: PROMOTED, detail: "source" });
+    const deployed = await screen.findByText("Deployed", { selector: "dt" });
+    await waitFor(() => expect(deployed.nextElementSibling?.textContent).toBe("3333333"));
+    expect(screen.queryByText(/newer version upstream/)).toBeNull();
+  });
+
+  it("still offers the update while the candidate waits to be promoted", async () => {
+    // The control: the same runs, the live site still on v2.
+    openPage({ deployments: { "pkg-acme": [CANDIDATE_V3, SERVED_V2] } }, { site: siteRow({ ...WEB_ROW, id: "site-web", candidateRef: "blob://sites/site-web/v3/" } as never) });
+    await waitFor(() => expect(screen.getByText("Deployed as candidate")).toBeTruthy());
+    expect(barActs()).toContain("Deploy the update");
+    expect(screen.getByRole("button", { name: "Available version · 3333333" })).toBeTruthy();
   });
 });
 

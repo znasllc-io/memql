@@ -226,6 +226,87 @@ export function memqlOnlyStaged(run: DeploymentRow | null): boolean {
 }
 
 /**
+ * Whether this run restarts the cluster onto new MemQL: true, false, or null
+ * when its record cannot say.
+ *
+ * THE ENGINE ROLLS ONLY A RUN THAT STAGES MEMQL DIFFERING FROM WHAT THE
+ * CLUSTER RUNS (component/packages/pipeline.go, `stageAndRoll` in stages.go).
+ * A run whose report names no MemQL, a run that publishes candidates (the
+ * engine refuses one that carries a MemQL change) and a run the source's own
+ * switch started never stage; a run whose MemQL is unchanged stages and skips
+ * the roll. So this reads the plan the page already holds -- the report's
+ * `dslDomains` and `dslChanges`, the run's `candidates` and `automatic` -- and
+ * a run AT `rolling` is restarting whatever the plan said, because the engine
+ * enters that stage only once staging found a change.
+ *
+ * NULL IS AN ANSWER, not a no: a run with MemQL whose analysis did not say
+ * whether it changes anything (a report from before `dslChanges`, or a pointer
+ * the analysis could not read), or a run whose report has not landed. A reader
+ * then claims neither. Asserted in test/deployables/acts.test.ts.
+ */
+export function runRestartsTheCluster(run: DeploymentRow): boolean | null {
+  if (run.status === "rolling") return true;
+  if (run.report === null) return null;
+  if ((run.report.dslDomains ?? []).every((domain) => domain.reserved === true)) return false;
+  if (run.automatic || (run.candidates ?? []).length > 0) return false;
+  return run.report.dslChanges ?? null;
+}
+
+/**
+ * The source version this app's live site serves, read off the source's runs
+ * (newest first), or "" when they do not show it.
+ *
+ * NOT `PackageRow.deployedVersion`, which is the SOURCE's and is written only
+ * by a run that publishes a serving version (component/packages/pipeline.go
+ * skips it when `candidatesOnly`). A deploy the OS confirms publishes its web
+ * apps as candidates (memql#5601), and promoting one re-points the site and
+ * nothing else (`promoteSiteCandidate`) -- so after a promotion the source
+ * still records the version before it.
+ *
+ * The site row names the bundle it serves, and each run's outcome names the
+ * bundle it published, as the serving version or as the candidate; the
+ * newest run whose outcome names this site's bundle built what is live. A
+ * bundle older than the runs the page holds, or one no run published (a zip,
+ * a CI upload), answers "" rather than a guess.
+ */
+export function servedSourceVersion(site: { bundleRef: string }, runs: readonly DeploymentRow[]): string {
+  const served = site.bundleRef.trim();
+  if (served === "") return "";
+  const built = runs.find((run) => run.deployables.some((o) => o.bundleRef === served || (o.candidateRef ?? "") === served));
+  return built?.sourceVersion ?? "";
+}
+
+/**
+ * Whether the source has a newer version than the one this app's live site
+ * serves -- the promise "Deploy the update" makes.
+ *
+ * The source's `updateAvailable` is what the poll saw move, and this only
+ * WITHDRAWS it: when the runs show the live site already serving the newest
+ * version, there is nothing to update (a promoted candidate, above). It never
+ * adds an offer the source does not make -- a site serving an older build than
+ * the source's last deploy was rolled back or skipped on purpose, and Redeploy
+ * is the word for deploying the source again. When the runs cannot say what is
+ * served, the source's own flag stands. Asserted in acts.test.ts and in the
+ * promoted-candidate cases of candidateDeploy.test.tsx.
+ */
+export function updateWaitingFor(pkg: PackageRow, site: { bundleRef: string }, runs: readonly DeploymentRow[]): boolean {
+  if (!pkg.updateAvailable) return false;
+  const served = servedSourceVersion(site, runs);
+  return served === "" || served !== pkg.latestKnownVersion;
+}
+
+/**
+ * Whether the live site serves the candidate this run published for its app,
+ * i.e. the candidate was promoted. A promoted candidate's run is no longer
+ * "the live site is unchanged": it built what is live.
+ */
+export function candidateIsServed(run: DeploymentRow | null, site: { bundleRef: string; packageDeployableName: string }): boolean {
+  const served = site.bundleRef.trim();
+  if (run === null || served === "") return false;
+  return run.deployables.some((o) => o.name === site.packageDeployableName && (o.candidateRef ?? "") === served);
+}
+
+/**
  * Is this run about that app?
  *
  * EMPTY MEANS EVERY APP, which is what makes the field safe to read off a
