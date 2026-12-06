@@ -170,3 +170,5 @@ Green after (go test -v -run <the notice, cap, hung, timeout, cancel, abandoned 
 --- PASS: TestAnAbandonedReservationCountsAsFailed (0.55s)
 ok  	github.com/znasllc-io/memql/integrations/calls	25.503s
 ```
+
+Also: embed_inventory_test.go counts were stale from E10 (database +2, dsl +1) and are corrected to the measured 254 and 537; TestEmbeddedFileCountsAreStable passes.
