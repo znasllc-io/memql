@@ -11,6 +11,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
 // Work shares one time-series journal across product installations. A missing
@@ -136,6 +137,13 @@ var workParentReferences = map[string]map[string]string{
 
 // staged-data: MUST-NOT-GATE -- this read checks the immutable parent scope
 // before writing a child. It never releases the parent to the caller.
+//
+// The read is spelled as a model read (Model with ModelTableExpr) and not as a
+// bare TableExpr, here and in validateWorkRecord and storedWorkDestination. The
+// rows are the same. The read-site sweep finds a hand-rolled read by that
+// spelling (staged_read_site_classification_test.go, rule B), and a read it
+// does not find is held to no verdict: the marker above would then be reported
+// as left behind, and the next change to this read would be judged by nobody.
 func (e *MemQLEngine) validateWorkParents(ctx context.Context, concept string, prior, final map[string]any) error {
 	scope := currentWorkScope(ctx)
 	for field, target := range workParentReferences[concept] {
@@ -148,7 +156,8 @@ func (e *MemQLEngine) validateWorkParents(ctx context.Context, concept string, p
 			return errWorkScope
 		}
 		var parentScope string
-		err = e.database().NewSelect().TableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", id).
+		err = e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+			ModelTableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", id).
 			ColumnExpr("COALESCE(mn.payload->>'workScope','')").
 			Where("mn.concept = ?", target).Scan(ctx, &parentScope)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -274,7 +283,8 @@ func (e *MemQLEngine) validateWorkRecord(ctx context.Context, prior, final map[s
 		return errWorkScope
 	}
 	var stamp string
-	err := e.database().NewSelect().TableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", ref).
+	err := e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+		ModelTableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", ref).
 		ColumnExpr("COALESCE(mn.payload->>'workScope','')").Scan(ctx, &stamp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

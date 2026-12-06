@@ -142,15 +142,15 @@ func TestADeployablesSessionDoesNotReadTheLibrarysRecordOfMemQLOSWork(t *testing
 	require.Equal(t, []string{"Shopping list"}, w.titles(w.deployable, byLens),
 		"a deployable's session reads the Library, and not its records of MemQL OS Work")
 	require.Empty(t, w.rows(w.deployable, `query libraryArtifactsByKind(kind:"calendar_event")`))
-	require.Empty(t, w.rows(w.deployable, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, event)))
-	require.Empty(t, w.rows(w.deployable, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, conversation)))
+	require.Empty(t, w.rows(w.deployable, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(event))))
+	require.Empty(t, w.rows(w.deployable, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(conversation))))
 
 	// By its id, which a page could have learned elsewhere.
-	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, event))
+	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(event)))
 	require.Len(t, stored, 1)
 	recordID := fmt.Sprint(stored[0]["id"])
-	require.Len(t, w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%q)`, recordID)), 1)
-	require.Empty(t, w.rows(w.deployable, fmt.Sprintf(`query libraryArtifactById(artifactId:%q)`, recordID)))
+	require.Len(t, w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%s)`, parser.QuoteString(recordID))), 1)
+	require.Empty(t, w.rows(w.deployable, fmt.Sprintf(`query libraryArtifactById(artifactId:%s)`, parser.QuoteString(recordID))))
 
 	// As a live event on an open connection.
 	payload := subPayload(t, map[string]any{"ownerUserId": w.owner, "sourceConceptRef": event, "title": "Dentist at three"})
@@ -167,7 +167,7 @@ func TestADeployablesSessionDoesNotReadTheLibrarysRecordOfMemQLOSWork(t *testing
 	require.Error(t, err, "a deployable's session changed MemQL OS's record of an event")
 	require.NotContains(t, err.Error(), "has no row")
 	require.NoError(t, w.change(w.os, recordID, `{"summary":"Seen"}`))
-	changed := w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%q)`, recordID))
+	changed := w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%s)`, parser.QuoteString(recordID)))
 	require.Len(t, changed, 1)
 	require.Equal(t, "Dentist at three", changed[0]["title"])
 }
@@ -195,7 +195,7 @@ func TestTheLibraryKeepsNoRecordOfADeployablesWork(t *testing.T) {
 	// deployable's row.
 	require.NoError(t, w.record(w.os, "v1:calendar:calendarEvent:evt-"+id.NewShortId(), "record", "calendar_event", "Not made yet"))
 
-	require.Empty(t, w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, theirs)),
+	require.Empty(t, w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(theirs))),
 		"MemQL OS's Library holds a record of a deployable's event")
 
 	// A deployable's session still files what is not Work. A note it wrote
@@ -203,13 +203,13 @@ func TestTheLibraryKeepsNoRecordOfADeployablesWork(t *testing.T) {
 	written := w.note()
 	require.NoError(t, w.record(w.deployable, written, "record", "note", "Written in the deployable"))
 	for _, session := range []context.Context{w.os, w.deployable} {
-		require.Len(t, w.rows(session, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, written)), 1)
+		require.Len(t, w.rows(session, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(written))), 1)
 	}
 
 	// An existing record cannot be pointed at a deployable's Work afterwards.
 	note := w.note()
 	require.NoError(t, w.record(w.os, note, "record", "note", "Shopping list"))
-	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, note))
+	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(note)))
 	require.Len(t, stored, 1)
 	require.ErrorContains(t, w.change(auth.ContextWithInternalOrigin(w.os), fmt.Sprint(stored[0]["id"]),
 		fmt.Sprintf(`{"sourceConceptRef":%q,"title":"Launch review"}`, theirs)), errWorkScope.Error())
@@ -467,7 +467,7 @@ func TestTheEnginesOwnWriteForADeployableDoesNotChangeARecordOfWork(t *testing.T
 	w := newLibraryRecordWorld(t, e)
 	event := w.event(w.os, "Dentist at three")
 	require.NoError(t, w.record(w.os, event, "record", "calendar_event", "Dentist at three"))
-	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, event))
+	stored := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(event)))
 	require.Len(t, stored, 1)
 	recordID := fmt.Sprint(stored[0]["id"])
 	const byLens = `query libraryArtifactsByLens(lens:"record")`
@@ -485,7 +485,7 @@ func TestTheEnginesOwnWriteForADeployableDoesNotChangeARecordOfWork(t *testing.T
 			require.Empty(t, w.titles(w.deployable, byLens), "the record is readable from the deployable")
 		})
 	}
-	after := w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%q)`, recordID))
+	after := w.rows(w.os, fmt.Sprintf(`query libraryArtifactById(artifactId:%s)`, parser.QuoteString(recordID)))
 	require.Len(t, after, 1)
 	require.Equal(t, event, after[0]["sourceConceptRef"], "the record was changed")
 

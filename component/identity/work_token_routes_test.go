@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/znasllc-io/memql/core/repowalk"
 )
 
 // EVERY BEARER ROUTE OF THE IDENTITY NODE REFUSES A SESSION FOR A DEPLOYABLE,
@@ -42,7 +44,16 @@ func TestEveryIdentityBearerRouteRefusesADeployableSession(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if d.IsDir() {
+			// The one skip list every repository walker shares (memql#3678). A
+			// worktree checked out below this directory is a second copy of the
+			// module, and every caller in it would be found twice.
+			if repowalk.SkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		file, err := parser.ParseFile(fset, path, nil, 0)

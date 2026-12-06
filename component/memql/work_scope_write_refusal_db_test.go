@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/provenance"
 )
 
@@ -37,7 +38,7 @@ func TestWorkDestinationWriteRefusalIsWhatTheWriteReturns(t *testing.T) {
 	require.NoError(t, w.record(w.os, osEvent, "record", "calendar_event", "Dentist at three"))
 	require.NoError(t, w.record(w.os, note, "record", "note", "Shopping list"))
 	recordOf := func(source string) string {
-		rows := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%q)`, source))
+		rows := w.rows(w.os, fmt.Sprintf(`query libraryArtifactBySourceConceptRef(sourceConceptRef:%s)`, parser.QuoteString(source)))
 		require.Len(t, rows, 1)
 		return fmt.Sprint(rows[0]["id"])
 	}

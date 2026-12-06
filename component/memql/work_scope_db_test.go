@@ -43,7 +43,7 @@ func TestWorkScopeSeparatesOneOwnersConversationHistory(t *testing.T) {
 		require.Len(t, history, 1)
 		require.Equal(t, ids[i], history[0]["id"])
 		other := ids[(i+1)%len(ids)]
-		require.Empty(t, call(ctx, fmt.Sprintf(`query askConversationById(conversationId:%q)`, other)))
+		require.Empty(t, call(ctx, fmt.Sprintf(`query askConversationById(conversationId:%s)`, parser.QuoteString(other))))
 		_, _, err := e.executeWrite(ctx, MutationNode{Concept: "v1:os:askConversation", ID: other, PayloadRaw: `{"title":"Another scope"}`}, true)
 		require.ErrorContains(t, err, errWorkScope.Error())
 		require.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(owner, &ac, "v1:os:askConversation", other, subPayload(t, map[string]any{"workScope": scopes[(i+1)%len(ids)], "ownerUserId": ac.UserId})))

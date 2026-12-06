@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/znasllc-io/memql/component/auth"
+	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
 // WorkRunRecoveryScope resolves only a destination for the detached dispatcher.
@@ -69,6 +70,14 @@ func (e *MemQLEngine) WorkRowDestination(ctx context.Context, concept, id, owner
 // storedWorkDestination reads the destination stamp of one row's newest
 // version, held to the kind and the owner the caller named. No row is
 // sql.ErrNoRows.
+//
+// staged-data: GATE -- the read releases one string, the destination, of a row
+// whose id and owner the caller already named, and nothing else of the row.
+// Its two callers above say who may ask. What they read next runs under the
+// ordinary owner and staged-data rules in that destination.
+//
+// Spelled as a model read so the read-site sweep finds it; validateWorkParents
+// (work_scope.go) says why.
 func (e *MemQLEngine) storedWorkDestination(ctx context.Context, concept, rowID, owner string) (string, error) {
 	if BareShortId(owner) == "" {
 		return "", errors.New("a stored Work row's destination is resolved for a named owner")
@@ -78,7 +87,8 @@ func (e *MemQLEngine) storedWorkDestination(ctx context.Context, concept, rowID,
 		return "", err
 	}
 	var scope string
-	err = e.database().NewSelect().TableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", id).
+	err = e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+		ModelTableExpr("public.memql_latest_node(?::text, NULL::timestamptz) AS mn", id).
 		ColumnExpr("COALESCE(mn.payload->>'workScope','')").
 		// A second lock: the id already carries its kind (resolveFullId
 		// refuses another kind's id), and the stored kind is asked as well.

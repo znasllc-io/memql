@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/znasllc-io/memql/component/identity"
+	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
 )
 
@@ -32,12 +33,12 @@ func (s *siteRows) Execute(ctx context.Context, query string) (*memql.ExecuteRes
 
 func (s *siteRows) site(id, host string) {
 	row := map[string]any{"id": "v1:platform:site:" + id, "hostname": host, "kind": "spa", "status": "live"}
-	s.rows[fmt.Sprintf("query siteByHostname(hostname: %q)", host)] = row
-	s.rows[fmt.Sprintf("query siteById(siteId: %q)", id)] = row
+	s.rows[fmt.Sprintf("query siteByHostname(hostname: %s)", langparser.QuoteString(host))] = row
+	s.rows[fmt.Sprintf("query siteById(siteId: %s)", langparser.QuoteString(id))] = row
 }
 
 func (s *siteRows) customDomain(host, siteId, destination string) {
-	s.rows[fmt.Sprintf("query liveCustomDomainByHostname(hostname: %q)", host)] = map[string]any{"siteId": siteId, "destination": destination}
+	s.rows[fmt.Sprintf("query liveCustomDomainByHostname(hostname: %s)", langparser.QuoteString(host))] = map[string]any{"siteId": siteId, "destination": destination}
 }
 
 // The identity node decides which Work destination a sign-in is for from the
