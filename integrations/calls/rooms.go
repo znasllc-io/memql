@@ -111,6 +111,8 @@ func clusterRowsAs(ctx context.Context) (context.Context, error) {
 // readAs is one of a site's reads: roots only, as the site's owner. Every calls query is
 // @cache(0), so it is answered by the database whatever the context says; a caller under
 // a gate marks it fresh as well, which is the rule a reader under a gate keeps.
+// The pre-approval bootstrap read (bootstrap_store.go) is the site row's own work,
+// not a person's wish: its account comes from the surface's stamped SiteRef.
 func (s *Store) readAs(ctx context.Context, owner, siteAccount, what, call string, rendered error) ([]map[string]any, error) {
 	owned, ok := rowsAs(ctx, owner, siteAccount)
 	if !ok {
@@ -120,7 +122,8 @@ func (s *Store) readAs(ctx context.Context, owner, siteAccount, what, call strin
 }
 
 // writeAs is one of a site's writes, as the site's owner, under the fence it is handed:
-// absent for a create, at for an update.
+// absent for a create, at for an update. The pre-approval bootstrap write
+// (bootstrap_store.go) is the site row's own work, not a person's wish.
 func (s *Store) writeAs(ctx context.Context, owner, siteAccount string, fence func(context.Context) (context.Context, error), what, call string, rendered error) error {
 	owned, ok := rowsAs(ctx, owner, siteAccount)
 	if !ok {
