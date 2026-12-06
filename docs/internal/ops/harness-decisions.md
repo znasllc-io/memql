@@ -19,29 +19,611 @@ paths and one task's acceptance criteria must not become routing rules.
 
 ## Work history across installed deployables
 
-The verified OAuth callback selects the stable site ID and its sandbox or
-production destination. The engine stamps that scope on the first journal
-version. Shared TimescaleDB storage keeps its existing time partitions.
-Owner, account, stage and capability checks still apply within the scope.
-An older unstamped row belongs to the original OS history. A deployment
-promotion preserves each destination's site ID and history.
+Work is kept apart by **destination**: MemQL OS, and each installed web
+deployable, separately for what it serves and for its sandbox. A person signed
+in to a deployable reads and writes only the Work started there. Work started
+in MemQL OS stays in MemQL OS, and every row stored before destinations
+existed is MemQL OS's. A destination narrows what a person reads and never
+widens it: owner, account, stage and capability checks still apply inside one.
 
-The native Hive directory and OS browse queries check the current goal and
-run before paging. A detached worker resolves the destination using the
-latest stored run ID and owner before reloading the journal. Only the
-scheduled recovery and retention principals visit multiple scopes. A
-standing investigation rechecks the owner's consent in the destination
-that recorded it before opening work there. See
-`TestDeployableHistoryAcrossOSAndHive`, `TestStageInvestigationStandingScope`
-and `TestWorkScopeSeparatesOneOwnersConversationHistory`.
+A destination is one string. Empty is MemQL OS. `site:<siteId>:production` is
+what a deployable serves and `site:<siteId>:sandbox` is its sandbox
+(`siteWorkScope`, `component/identity/work_scope.go`). The site id does not
+change when a deployable is renamed, given another domain or promoted, so a
+promotion keeps each destination's history. Shared TimescaleDB storage keeps
+its existing time partitions; nothing is partitioned by destination.
 
-Deploy the scope-aware readers and writers with scoped session issuance
-disabled. Keep product routes gated during the rollout. Retire older
-deployable browser sessions, verify both BFF deployments, identity, API,
-workers and the Meli gateway, then enable
-`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` and reopen the product.
-After the first scoped write, a rollback must retain scope-aware readers
-on every node that can serve the shared journal.
+**Status, 2026-12-06: held by the tests named here, and not yet run in a
+cluster.** Issuing a deployable's session is behind
+`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` (default false). No rule below has
+been observed on a deployed installation, local or cloud, and no browser has
+been driven through the sign-in rules: what a browser sends as `Origin` and
+how it reads a malformed address are reasoned from the code and the standards.
+The operator's page is
+[Work in a deployable](../../public/operate/deployables.md#work-in-a-deployable).
+
+### Rows: the stamp and the two gates
+
+**Eleven kinds are kept by destination** (`workScopedConcepts`,
+`component/memql/work_scope.go`): goal, run, step, model call, approval and
+observation, the Ask conversation, the two calendar event kinds, conversation
+evidence and the work acknowledgement. A kind that is not on the list has no
+destination. That is a decision for each one, and the ones not yet decided are
+listed under [limitations](#known-limitations-and-open-decisions).
+
+**The engine stamps the first version, and no later write moves a row**
+(`stampWorkScope`, asked in `executeWrite`). The stamp is the destination of
+the actor on the context. A caller that supplies another value is refused, and
+so is any write to a stored row from another destination, internal origin and
+the operator credential included ("work is unavailable in this scope"). No
+stamp means MemQL OS and is never read as "any".
+
+**A child is created in its parent's destination** (`validateWorkParents`):
+one point read of the parent on a create or a change of parent. MemQL OS still
+accepts a parent that does not exist, as it did before destinations. A
+deployable's child needs a stored parent in the same destination.
+
+**Every read is cut twice.** In SQL, before keyset pagination and the limit
+(`workScopeScan`; a filter bound to no kind gets the same condition by kind),
+and at the row gate (`workScopeAdmitsRow`, the first statement of
+`rowAuthzAdmitsMode`), which reads, writes, a builtin's source rows and
+subscriptions all pass. SQL alone would trust every hand-written reader. The
+gate alone returns short pages that read as the end of a list. The plan-cache
+and result-cache keys carry the destination, and a hand-written reader asks
+`WorkScopeForConcept`. No actor and no origin is exempt.
+
+The personal work directory and the OS browse queries check the current goal
+and run before paging. A worker that picks a run up without the session
+resolves the destination from the latest stored run and its owner before it
+reloads the journal. Only the scheduled recovery and retention principals
+visit more than one destination. A standing pipeline investigation rechecks
+the owner's consent in the destination that recorded it before it opens work
+there.
+
+Tests: `TestWorkScopeSeparatesOneOwnersConversationHistory` and
+`TestWorkScopeChecksChangedWorkParents`
+([database](../../../component/memql/work_scope_db_test.go)),
+`TestDeployableHistoryAcrossMemQLOSAndADeployable`
+([database](../../../integrations/work/deployable_history_db_test.go)),
+`TestStageInvestigationStandingScope`,
+`TestASubscribersDestinationIsItsStreamsOwn`,
+`TestTheTriggerGateInstallsTheWindowsOwnActor`.
+
+### Sign-in: which destination a session is for
+
+**The destination comes from the address the authorization code is sent to**
+(`identity.WorkScopeForCallback`), and the site catalog says who answers at an
+address. Identity declares the catalog it needs (`identity.WorkSiteCatalog`)
+and `app/work_sites.go` adapts the edge's reads to it, because importing
+`component/edge` closed an import cycle with the edge's tests and crossed a
+module boundary (`component/identity` does not require the root module). A
+node with no catalog refuses (`ErrNoWorkSiteCatalog`). It never answers the
+empty destination, because the empty destination is MemQL OS. Two answers are
+kept apart everywhere: a refusal (`ErrWorkHost`: `invalid_grant` at the code
+exchange, `unauthorized_client` for the device grant, with a WARN line naming
+the client and the address) and a catalog that did not answer (503, try
+again). Tests: `TestWorkSitesResolveADeployableThroughTheCatalog`,
+`TestWorkSitesOnANodeWithNoEngineRefuseTheSignIn`,
+`TestWorkIsRefusedWhenTheCatalogCannotBeRead`.
+
+**A client may declare the one deployable it signs in to**: `"site":
+"<label>"` on its entry in `MEMQL_IDENTITY_REGISTERED_CLIENTS` or the extras,
+checked at load (one address label; two different values for one client refuse
+boot). Such a client is placed by `identity.WorkScopeOfSite`, and its order is
+the rule:
+
+1. the deployable must be installed at exactly `<label>.<domain>`;
+2. where the catalog knows the callback's host (the deployable's own name, its
+   sandbox name, a live custom domain), the catalog decides, and it must be
+   the same deployable;
+3. only a name the catalog gives to nobody can be the product's own front
+   address, and only when it is one of the client's registered https
+   callbacks, a sibling label under the installation's domain and not a
+   sandbox-form name.
+
+Every exit is that deployable's destination or a refusal: a declared client is
+never handed a MemQL OS session, by a callback, a refresh or the device grant.
+The engine names no product. This replaced a client id and a hostname compiled
+into the resolver, a rule that existed for one product and for nobody else. A
+product's own server asks the same function about a request that arrived at
+it. Tests: `TestABoundClientSignsInOnlyToItsOwnDeployable`,
+`TestAProductsServerPlacesARequestOnItsOwnDeployable`,
+`TestAProductNameIsNotSpecialToTheEngine`,
+`TestAClientDeclaresTheDeployableItSignsInTo`,
+`TestAClientInBothListsKeepsItsDeployable`.
+
+**Every other client is placed by the address alone, whoever the client is**:
+one the configuration lists, one the engine ships, one that registered itself.
+The empty destination is given only where the address is known to be a native
+client's (a scheme of its own, a loopback name, an IP address), MemQL OS's own
+callback, an account door's, a site the platform ships, or a name outside the
+installation that the catalog gives to nobody. Refused: an address this server
+cannot read, a web address with no host, a name under the installation's
+domain that is nobody's, and an address where a deployable answers, unless the
+configuration lists the client with exactly that callback, in which case the
+destination is the deployable's.
+
+- Trigger: the review of this change found the function answered MemQL OS for
+  every client the configuration does not list, before it looked at the
+  address. Registration asks for no sign-in, so a page a deployable serves
+  could register a client, take the code at its own address and hold a MemQL
+  OS session, with deployable Work on or off. It was reachable where
+  `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` is true (default false; the local
+  cluster seeds it on).
+- Alternative not built: give such a client the deployable's destination. Its
+  session would end at its first refresh (the refresh rule below), and which
+  pages are given sessions would stop being the operator's decision.
+- Registration is unchanged and still accepts such a callback. It is dead at
+  the exchange, the one place every sign-in passes.
+- "Could not tell" is never MemQL OS. A browser and this server do not read
+  every malformed address the same way (a browser reads `https:/name/` and a
+  backslash after the scheme as a host), so an unreadable address is refused.
+- Cost: an exchange whose callback is a web address other than MemQL OS's own
+  asks the catalog (two lookups by name).
+
+Tests: `TestAnUnboundClientIsPlacedByTheCatalog`,
+`TestAClientTheConfigurationDoesNotListHasNoSessionAtADeployablesAddress`
+([component/identity](../../../component/identity/work_scope_test.go)),
+`TestTheCodeExchangeMintsASessionForItsCallbacksDestination`
+([handler](../../../component/identity/http/work_destination_token_test.go)).
+
+**Every site the platform ships is MemQL OS** (`siteWorkScope`, over
+`frontdoor.PlatformSites`: the OS shell and the editor's page), and the
+platform's own names are decided before the catalog is asked (`placeOf`), so a
+MemQL OS connection costs no catalog read and does not fail when one does.
+Only `os` used to answer the empty destination, which made the editor's page a
+deployable no client could sign in to. Test:
+`TestThePlatformsOwnSitesAreMemQLOS`.
+
+**A refresh is bound to the origin it came from, and a credential rotates only
+at the destination it was minted for** (`identity.WorkScopeForRefresh`). An
+origin where the client has a registered callback expects that callback's
+destination. From any other origin the answer is a refusal or the empty
+destination, and the empty one only where MemQL OS could be what is asking.
+Refused: a client that declares its deployable, an address registered to such
+a client, an address a deployable answers at, a name under the domain that is
+neither a role nor a site, and the literal `Origin: null`. A sandboxed frame or
+a page with no referrer sends `null`, which makes it the one value a page can
+choose, so it is refused before the credential is read. A caller that sends no
+`Origin` is not a browser and is held to the destination inside its
+credential. With no catalog the last step is an error, not a pass.
+
+A refresh refused for its destination clears the cookie and its marker, so a
+page does not ask again on every load, and is recorded on the person's sign-in
+activity (`wrong_work_destination`). The session row is left as it is. A
+deployable's refresh credential is stored under a digest with a label of its
+own, so a build from before destinations finds no session and refuses, where
+it would have rotated the credential into a MemQL OS session. MemQL OS
+credentials are digested as before. Tests:
+`TestARefreshIsBoundToTheOriginItCameFrom`,
+`TestARefreshIsRefusedByItsOriginBeforeTheCredentialIsRead`,
+`TestARefreshIsHeldToItsOriginAtBothEndpoints`,
+`TestARefreshCredentialRotatesOnlyAtTheDestinationItWasMintedFor`,
+`TestADeployablesCredentialIsStoredUnderADigestAnOlderBuildCannotCompute`,
+`TestTheDeviceGrantIsNotForAClientOfADeployable`.
+
+**A passkey sign-in hands its result only to a page that may hold it.** Every
+other sign-in sends the browser to the client's registered callback. The
+passkey ceremony answers the page that called it, and that page chose the
+client, the callback and the PKCE challenge. A sign-in asserted on one of the
+issuer's own pages (`Ceremony.IssuersOwnPage`: identity's origin, MemQL OS and
+an account door's `app.` host, an allow list on purpose) is for whichever
+client the page names. Asserted on any other page it gets a code for a
+callback on that page's own origin and nothing else: a callback elsewhere is
+refused (`callback_elsewhere`), the ceremony that mints no code is refused
+(`first_party_elsewhere`), and identity's browser session is not started. The
+page is read from the assertion the authenticator signed, not from the
+request's `Origin`, which a server can type. Identity's passkey window answers
+MemQL OS only.
+
+- Not built: dropping a product's page from the passkey clients (it would
+  change which pages may prompt, which the installation decided); requiring an
+  `Origin` header at begin, finish or the exchange (a server types any
+  header); refusing at begin (nothing is verified there).
+- Operator text: [sign-in paths](../../public/operate/auth/sign-in-paths.md#passkey).
+
+Tests: `TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt`,
+`TestTheSessionOnlyCeremonyIsForIdentitysOwnPages`,
+`TestASignInAssertedInsideTheEmbeddedPlanButtonIsRefused`,
+`TestThePasskeyWindowDoesNotAnswerAProductsPage`,
+`TestTheIssuersOwnPagesAreItsOriginAndItsShell`.
+
+### The session: a token of its own kind
+
+**A deployable's token names an audience of its own**, the installation's with
+`:work` (`auth.WorkAudience`), beside the `work_scope` claim.
+
+- Evidence: a session for a deployable was an ordinary access token with one
+  more claim, so everything never taught the claim read it as the person's
+  MemQL OS session: identity's bearer routes, the tools endpoint, every place
+  that rebuilds an actor from "who, with which role", and any engine from
+  before destinations.
+- Chosen path: the JWT library checks the audience before a claim is read, in
+  every build that exists, so a replica that was rolled back or not yet rolled
+  forward refuses the token.
+- Alternative not built: a new token class. A class is a claim each surface
+  reads for itself after the token has verified, and a build from before this
+  passes an unknown class through.
+- Invariant: the audience and the claim say the same thing or the token is
+  refused (`auth.SessionDestination`). Inside identity `VerifyAccessToken` is
+  a MemQL OS session and nothing else, and `VerifyWorkAccessToken` a
+  deployable's and nothing else. The verifier every other node uses accepts
+  either and says which. A MemQL OS token is unchanged.
+
+Tests: `TestADeployableSessionIsItsOwnKindOfToken`,
+`TestATokenWhoseAudienceAndDestinationDisagreeIsRefused`,
+`TestADestinationClaimThatIsNotADestinationIsRefused`,
+`TestEveryIdentityBearerRouteRefusesADeployableSession`,
+`TestIdentitysBearerRoutesRefuseADeployableSession`.
+
+**Identity's routes take a MemQL OS session, with one exception.** A product
+shows a goal's plan inside its own page, and that page holds the deployable's
+session. The three plan approval routes
+(`/auth/webauthn/goal-plan/{review,begin,finish}`) ask which destination the
+request's `Origin` is, by the decision a refresh already makes, and admit
+exactly the session for it: MemQL OS from a MemQL OS page, the deployable's
+own from its page, nothing across. An origin nobody decided is refused. Two
+gates hold the shape: `TestOnlyThePlanApprovalRoutesTakeADeployablesSession`
+and `TestOnlyThePlanApprovalRoutesVerifyADeployablesToken`. Behaviour:
+`TestAPlanApprovalIsMadeOnTheSessionOfThePageThatAsks`,
+`TestAnApprovalMadeInMemQLOSIsRefusedFromADeployablesPage`.
+
+**A connection is held to the address it arrived at**
+(`identity.WebsocketAdmitsWork`). Where a site answers, the session must be
+for that site and that destination exactly. At a name under the domain that is
+neither a role nor a site, which is a product's own front address, a MemQL OS
+session is refused and any other is admitted, because the bff has no row
+saying which deployable the name fronts (the declaration is on the identity
+node). Everywhere else the bearer alone decides. This is not a boundary
+against the person who holds the token: the API host admits every session.
+What it stops is a page at one destination running on a session minted for
+another, which is what a session from before destinations is. A token rotated
+in an open stream must be for the stream's destination
+(`work_scope_reconnect_required`). Tests:
+`TestAnOSSessionOpensAConnectionOnlyOnThePlatformsOwnNames`,
+`TestASignedInUpgradeIsHeldToTheWorkDestinationDecision`.
+
+**The tools endpoint states the session's destination on the actor it builds**
+(`Config.ActingWorkScope`, `component/utcp`), so what a session does through
+it is written where the session acts. Tests:
+`TestADeployableSessionActsInItsOwnDestinationOverUTCP`,
+`TestTheEndpointCarriesTheSessionsDestinationItself`.
+
+### The actor: where a call acts
+
+**An actor rebuilt for the person who already acts in a destination keeps it**
+(`auth.ContextWithAccess`). The actor on the context decides first, then the
+verified sign-in the request carries. It gives nothing to another principal
+and does nothing in MemQL OS, and both spellings of one person's id are one
+person. Trigger: many call sites rebuild an actor from "who, with which role",
+and each would have dropped a deployable's call into MemQL OS.
+
+**Code that has decided where to act says so**
+(`auth.ContextWithAccessAsGiven`, the empty destination included). Its call
+sites, each with its reason beside it: a forwarded call acts where its
+assertion says; a recovered run where its stored row says; the sweep in the
+destination each journal is stored in; a pipeline's investigation once per
+destination its rules name; a subscription under its stream's own actor; the
+authored-trigger gate under the window's own actor; the cluster's own work on
+a stored row where the row is kept (below). A new call site is a decision and
+needs its reason. Tests:
+[component/auth](../../../component/auth/work_destination_actor_test.go),
+`TestWorkScopeSurvivesTrustedOwnerPropagation`.
+
+### Across nodes
+
+The destination never travels implicitly.
+
+- **A forwarded call carries it** (`ForwardedAuthority.work_scope`, field 17)
+  under a second contract version, so an engine that predates it refuses the
+  hop instead of serving MemQL OS's journal. A call with no destination keeps
+  the version every engine accepts.
+- **A run records it in its execution authority**, and the replica that
+  executes or recovers the run restores it from the row.
+- **A subscription asks the row gate under its stream's own actor**, so a run
+  written on one replica reaches only the streams opened from its destination
+  on another.
+- **A row event thinned for the mesh keeps its destination**
+  (`meshIdentityFields`). Absence is an answer, MemQL OS, so a thinned copy of
+  a deployable's row must not arrive without it.
+
+Tests: `TestWorkScopeSurvivesWireHop`, `TestWorkScopeLostOnTheWireFailsClosed`,
+`TestWorkScopeHopIsRefusedByAnEngineThatPredatesIt`,
+`TestUnscopedHopKeepsTheEarlierContract`
+([wire](../../../component/node/work_scope_authority_test.go)),
+`TestExecutionHopCarriesTheWorkDestinationToTheModelReceiver`,
+`TestWorkEventsReachOnlyTheirDestinationAfterAMeshForward`,
+`TestAThinnedRowEventKeepsItsWorkDestination`,
+`TestARecoveredRunActsWhereItsRowSays`,
+`TestTheSweepAdmitsEachJournalWhereItIsStored`.
+
+### The cluster's own work on a stored row
+
+The engine's triggers start from an event, on a context with no destination,
+which is MemQL OS. A row kept in a deployable is unreadable and unwritable
+from there, so before this rule the answer check failed on every succeeded run
+of a deployable and the memory triggers on every update of one.
+
+**The engine answers where one stored run or conversation is kept**
+(`MemQLEngine.WorkRowDestination`), to the cluster acting for itself only: a
+context with no actor, or a synthetic one. A person is refused, borrowed or
+not, because where a person acts was decided at sign-in. It grants no row
+access: one string, about a row whose id and owner the caller already named,
+and the read that follows runs under the ordinary owner rules in that
+destination. A row that is not found is an error and never "", because "" is
+an answer. Its callers:
+
+- the answer check borrows the run's owner in the run's destination, for the
+  read, the model call and the write;
+- the two memory triggers index a source where it is kept, so the evidence is
+  recalled from there and from nowhere else;
+- the computer-use kill switch is the person's decision about all their work:
+  the cluster's own call lists the person's running runs in every destination
+  and stops each from the destination it is kept in.
+
+A person calling any of these keeps the destination they are acting in. Cost:
+one read of one row's newest version per answer check and per indexing, on the
+cluster's own path only. The answer check now runs for a deployable's
+succeeded goal run, one bounded model call where there was none. Tests:
+[handlers](../../../integrations/work/work_destination_trigger_test.go),
+[lookup](../../../component/memql/work_row_destination_db_test.go),
+[memory](../../../component/memql/work_memory_index_destination_db_test.go),
+`TestRunningRunsForOwnerReachEveryDestinationOnlyWhenMarked`.
+
+### What a call acting in a deployable does not do
+
+Each of these is a refusal that says where to go, and each has an alternative
+that is recorded and not built.
+
+**No app door opens** (`AppDoorShutToDeployableWork`,
+`component/memql/app_provider.go`). An app session runs on the person's own
+machine under a back-channel credential whose subject is that person and which
+names no destination. Everything the app reads and writes through it is the
+person's MemQL OS work, and the tools it calls back with would be refused as
+coming from another destination. One predicate, asked in five places: the
+provider registry (the entry resolves unavailable with the reason, so the
+chain walk records why and moves on), the refusal detail, the app client, the
+session door, and the agent's app gate under its own code
+(`app_deployable_work`), where a forwarded call stops. Nobody to act for stays
+the first answer, and a pin changes nothing: a pin says which source serves a
+call, not where the work is kept. Consequence, on purpose: a deployable's
+calls go to the route's next source, which may be a paid vendor account, and a
+route that names only apps fails with the reason. Lifting it needs the
+destination carried through the session's credential, the worker stream, the
+tools endpoint and the recording. Tests:
+[engine](../../../component/memql/app_provider_deployable_work_test.go),
+[router](../../../component/router/app_deployable_work_test.go),
+[agent gate and hop](../../../integrations/agent/worker/app_deployable_work_gate_test.go),
+`TestTheExecutionDestinationCheckFindsARunOnlyWhereItIsKept`.
+
+**No person-only act, and no Accounts call.** `auth.RequirePersonSession`
+refuses a session for a deployable. Every act it gates administers the
+installation or the person's own account (placing people, exporting an
+account, moving rows between accounts, client approval, testing a role, a
+person's vendor keys, letting a browser into a sandbox), and each reaches past
+the deployable the session is for. Three things can say a session is a
+deployable's and any one is enough: the actor stands in one, the sign-in names
+one, the forwarded assertion names one. It is asked last, so a machine
+credential or a borrow standing in a deployable is told what it is, not where
+it is. Every call of the Accounts plug-in is refused too, reads and previews
+included (`inMemQLOSOnly`, put on over the finished capability list so a call
+added later is behind it): its reads ask only for a part and would show a
+deployable's page another destination's work. From MemQL OS the account tools
+do cover a deployable's work, which is what administering an account means: an
+export carries every destination with its stamp, and a move changes whose a
+row is and never where its work is kept. Tests:
+[gate](../../../component/auth/person_session_work_destination_test.go),
+[Accounts](../../../integrations/accounts/deployable_session_test.go),
+`TestExportRunCarriesWorkFromEveryDestinationWithItsStamp`,
+`TestAccountMoveChangesTheAccountAndLeavesTheWorkDestination`.
+
+**No stored job is set up, changed or stopped** (`StoredJobRefusal`,
+`guardStoredJobWrite`, `component/memql/work_stored_jobs.go`). A stored job
+has no sign-in to go by: it fires later, from an event or a schedule, as its
+owner, on a context that names no destination, which is MemQL OS. Set up from
+a deployable's page it would run in the person's MemQL OS work. Three kinds:
+an authored automation (arming and retiring), a responsibility, and an email
+rule, whose row is read again every time it fires, so a change to the row is a
+change to what an armed rule does. Asked before the store is read, and for the
+two row kinds in `executeWrite` before the stored row is read, so a refused
+write reads nothing. Alternative not built: record where a job was set up and
+stand its later runs there, which makes the planner's sweep and the authored
+scheduler destination-aware. Not a stored job: a row the engine does work for
+on its own schedule with words the engine chose (a knowledge domain's refresh,
+the Library's reading of a file, a pipeline's run). Tests:
+[arming](../../../component/memql/work_stored_jobs_test.go),
+[retiring](../../../component/memql/work_stored_jobs_retire_test.go),
+[stored rows](../../../component/memql/work_stored_jobs_db_test.go),
+[email rules](../../../component/emailrules/deployable_session_test.go).
+
+**No transfer of a leaver's rows is run, and a transfer leaves a deployable's
+Work where it is.** `transferRowOwnership` lists a person's rows in every
+destination and writes each through the engine, and a stored Work row is
+changed only from its own destination. So the transfer asks the engine before
+it writes (`WorkDestinationWriteRefusal`, the function the write's own guard
+asks) and leaves such a row with the reason `work_destination`. A transfer
+from a deployable's session is refused before anything is read. A leaver's
+Work in a deployable therefore stays theirs. Alternative not built: write each
+such row under its stored destination with an actor built for it; whether an
+heir should find that Work in the deployable is the owner's decision. Tests:
+[transfer](../../../integrations/identity/ownership_transfer_destination_db_test.go),
+`TestWorkDestinationWriteRefusalIsWhatTheWriteReturns`. Operator text:
+[per-row audit](../../public/operate/auth/per-row-authz-audit.md).
+
+**Nothing is learned from a deployable's runs, and a replay is held to its
+goal's destination.** A learned procedure and a catalogued section have no
+destination: they are offered to the person's goals wherever they are made. So
+what one is learned from must not be a deployable's work, or what a person did
+in one deployable would be replayed into another and into MemQL OS. The two
+learning triggers fire for a MemQL OS run only and the pipeline declines in a
+deployable for every caller. A deployable's goal can still be served by a
+procedure learned in MemQL OS, with that procedure's recorded constants, and
+it reads and writes Work in the goal's destination only. Tests:
+[learning](../../../integrations/procedure/learn_destination_test.go),
+`TestProceduresAreLearnedFromMemQLOSRunsOnly`,
+`TestAServedReplayActsInItsGoalsDestination`,
+`TestAReplayedUTCPToolReadsInTheDestinationItWasDispatchedIn`.
+
+**The Library keeps no record of a deployable's Work, and a deployable's
+session does not read MemQL OS's.** The Library is the person's and is read
+from every destination, and its index row copies the source's title. So a
+record whose source is a Work row is MemQL OS's (`workRecordAdmitsRow` at the
+row gate, `workRecordScan` and the Library's own owner walk in SQL), and no
+record of a deployable's Work is made, whoever asks (`validateWorkRecord`),
+which is what makes the first rule true of every row stored before
+destinations with no stamp and no backfill. What decides is the source the
+record names, never its `kind`. The engine's own write on a deployable
+session's behalf is held to the same rule in `executeWrite`. The calendar
+promotion fires for a MemQL OS event only. Tests:
+[stored rows](../../../component/memql/work_scope_library_record_db_test.go),
+`TestWhichLibraryRecordsADestinationAdmits`,
+`TestTheLibraryIndexesAMemQLOSCalendarEventOnly`.
+
+### What MemQL OS pays
+
+Measured on the local test database with no deployable in use. These are the
+costs the review of this change found and removed, and the ones that remain.
+
+- **The owner's run feed.** The feed is walked newest first and the walk cuts
+  the page, so the destination is decided inside it, through a `CASE` after
+  the newer-version probe has said the version is the latest
+  (`component/memql/latest_scan_walk.go`). Beside the probe, the condition read
+  the payload of every version the walk passed (pages 1, 2 and 12 of a MemQL
+  OS feed: 2,578, 3,218 and 3,973 buffers, against 1,774, 2,218 and 2,623
+  before destinations) and took the planner's estimate of the walk to its
+  floor, the kind of estimate that once made production sort an owner's
+  343,250 versions. Tests:
+  [feed](../../../component/memql/work_run_goal_lookup_db_test.go),
+  [walk text](../../../component/memql/latest_scan_walk_test.go).
+- **A write to a stored Work row is one insert with no lock**, as before
+  destinations. The first form put nine more kinds behind the row version
+  fence: a run's update went from 3 statements to 9 (14.9 ms against 8.2 ms),
+  and two writers of one row began to fail each other, which nothing that
+  writes a run handles (the journal's heartbeat rewrites the run every 15 to
+  20 seconds beside a person's cancel). It is not needed: a stored destination
+  never changes, and an insert with no id is addressed by its content, which
+  includes the destination. The fence covers a goal again and no other Work
+  kind. Tests:
+  [fence](../../../component/memql/work_scope_write_fence_db_test.go).
+- **One point read of the parent** on the create of a Work child (23 buffers
+  on the 17 chunks of the test database). Still paid.
+- **The Library rule adds nothing**: with no destination the gate returns
+  before it reads the payload and no scan gains a condition
+  (`TestTheLibraryRuleAddsNothingToAMemQLOSScan`).
+
+### Known limitations and open decisions
+
+Decided, and a limit on purpose:
+
+- A deployable's work is never served by a person's local app, has no standing
+  work, automations or email rules of its own, cannot be administered from its
+  own page, and has nothing learned from it. Its calendar events have no
+  Library record.
+- A leaver's Work in a deployable is not transferred.
+- A client nobody listed has no session at a deployable's address.
+- Sessions cannot be retired per deployable: the session row records neither
+  its client nor its destination. Revoking everybody is the only wholesale
+  tool. It is not needed for the separation, because a session from before the
+  switch is a MemQL OS session, and at a deployable's address its refresh and
+  its connection are refused.
+- No oversight of a deployable's Work exists except through the Accounts tools
+  in MemQL OS, which show an owner or developer holding the move part the
+  display fields of an account's Work rows in every destination. The row gate
+  itself exempts nobody: the operator credential and a cluster owner in MemQL
+  OS read none of a deployable's Work.
+
+Not decided, the owner's to decide before the switch is turned on where it
+matters:
+
+- **By-products with no destination.** A run's worker invocations
+  (`v1:worker:invocation`, with `runId` and up to 1,024 characters of output),
+  app session rows, files and generated outputs in the Library, and router
+  decision records (`v1:router:call`) are the person's and are read from every
+  destination. Stamp them as children of a run, or record that they are
+  shared.
+- **Vector search ranks before the destination is applied**
+  (`integrations/harnessrecall`, the similarity operator, the training
+  corpus). No content crosses, but another destination's rows can fill the
+  top-k window, so a search can come back short or empty. The fix is the
+  destination condition inside the ranking SQL for the kinds kept by
+  destination. Do it before the switch is on where a deployable will hold much
+  of a person's work.
+- **A deployable's page reads the owner's versions in every destination to
+  reach its own run feed.** For a person whose Work is nearly all in MemQL OS
+  that is their whole history: the fixture's deployable page, at nine MemQL OS
+  runs to one, costs 18,604 buffers. Bounding it needs the destination in the
+  lookup table (`memorynodes.LookupKeys`).
+- **Two destinations creating one caller-chosen id in the same instant** are
+  not fenced. Both read "absent", both insert, and the later version decides
+  whose the id is, as for two owners racing on any owned kind. Nothing is
+  disclosed by it; closing it needs every create to take the lock, MemQL OS's
+  included.
+- **The plan proof is keyed by owner, approval and artifact, not by
+  destination.** The decision that spends it reads the run under the caller's
+  session, which is.
+- **One plan acknowledgement flag per owner** is shared across destinations
+  (`memql_goal_plan_acks`).
+- **An existence check with no destination** remains in
+  `component/memql/pipeline_artifact_collection.go` (it proves existence only),
+  and a write to an id held in another destination is refused with a sentence
+  an unused id does not get, which tells a caller who already knows an id that
+  it exists.
+- **A child whose parent does not exist** is still accepted in MemQL OS. If
+  that id is later created in a deployable, an unstamped child names a parent
+  kept elsewhere. No read crosses.
+- **An unlisted client's callback on a custom domain that is no longer bound**
+  answers MemQL OS, like any outside name nobody answers at. A product's
+  client declares `site`; remove a callback when its domain is unbound.
+- **The derived `app` client** has a callback at `app.<domain>`, which is
+  refused unless a deployable is installed at that name.
+
+Found beside this change, older than it, and not changed by it:
+
+- Identity's own person routes do not check a token's class
+  (`VerifyAccessToken`; the standing check passes any class that is not a
+  person's). An `app_session` token, whose subject is the person who owns the
+  machine, is read there as that person's signed-in session. Confirmed by
+  reading only.
+- Where client self-registration is on, any website can register a client and
+  be sent a code for a visitor who is already signed in, with no consent step.
+- An emailed sign-in link can be requested by anybody for any client and
+  completes on the device that asked once the person approves it from their
+  mailbox. `signInPolicy=passkey_only` closes it for an account.
+- The AI response caches are keyed by neither owner nor destination.
+
+Not reviewed for this change: stream handlers that mint credentials from a
+deployable's stream (worker tokens, badges, identity administration), the
+shopper, access-code and calls surfaces, calendar sync writers, reads at a
+past timestamp beyond the shared SQL path, and the non-graph event kinds.
+
+### Switching it on, and going back
+
+A deploy of this build with the switch off is not the earlier behaviour for an
+installation whose deployable already signs people in. From that deploy on, a
+sign-in whose callback is a deployable's address answers 503 until the switch
+is on, a MemQL OS session is refused on a connection at a deployable's
+address, and a plan approval from a product's page needs the deployable's own
+session. Plan the two steps together.
+
+1. Before the deploy, add `"site": "<label>"` to the registered client of any
+   product that fronts its deployable with a server of its own. Without it the
+   client is an ordinary one and its front address is refused.
+2. Deploy every node. An engine from before this change refuses a forwarded
+   call that carries a destination, and an older verifier refuses a
+   deployable's token, so a mixed fleet fails closed, not open.
+3. Turn `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` on only after every identity
+   replica runs this build. An older identity replica signs a deployable's
+   page in with a MemQL OS session.
+4. People sign in again at the deployable. Work they made from its page before
+   the change is stored with no stamp, which is MemQL OS's, so the deployable
+   opens with an empty history and the earlier work is in MemQL OS.
+
+Going back: turn the switch off. Deployable sessions stop being issued and
+refreshed, an access token already issued stands until it expires, and stored
+rows stay where they are, unread from MemQL OS. Do not
+roll the engine back past this change once a stamped row exists. An older
+engine has no gate, so it would show a deployable's Work in MemQL OS, and its
+schema does not declare the stamp, so it would refuse to update those rows.
 
 ## Pipeline security findings
 

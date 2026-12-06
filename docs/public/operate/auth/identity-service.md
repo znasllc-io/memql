@@ -140,7 +140,8 @@ Identity-tagged binary:
 | `MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY`     | dev / single-node only    | Opt into per-pod ephemeral file keys (no shared seed). Default `false`. Only safe for one replica or a shared key volume. |
 | `MEMQL_IDENTITY_KEY_DIR`                 | recommended               | Where the on-disk Ed25519 key files live (file-key mode). Default `var/identity/keys`. |
 | `MEMQL_IDENTITY_KEY_ENCRYPTION_KEY`      | yes in non-localhost prod | Master secret (>=16 bytes) wrapping the on-disk private key (file-key mode).            |
-| `MEMQL_IDENTITY_REGISTERED_CLIENTS`      | yes for production        | JSON array of `{clientId, redirectURIs[]}` -- explicit, no wildcards.                  |
+| `MEMQL_IDENTITY_REGISTERED_CLIENTS`      | yes for production        | JSON array of `{clientId, redirectURIs[]}` -- explicit, no wildcards. A product's client may add `"site": "<label>"`, the one deployable it signs in to ([sign-in-paths.md](sign-in-paths.md#which-work-destination-a-sign-in-gets)); two different values for one client refuse boot. |
+| `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` | no (`false`)              | Lets identity issue and renew a session for an installed deployable, whose Work is kept apart from MemQL OS. Turn it on only after every node runs a version that knows about destinations ([Work in a deployable](../deployables.md#work-in-a-deployable)). |
 | `MEMQL_IDENTITY_REGISTRATION_MODE`       | recommended               | `open` / `domain_restricted` / `invite_only` / `waitlist`. Default `open`.             |
 | `MEMQL_IDENTITY_INTERNAL_DOMAINS`        | recommended               | Comma-separated. Matches assign `internal=true` + `INTERNAL_DEFAULT_ROLE`.             |
 | `MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE`   | recommended               | `owner` / `admin` / `developer` / `writer` / `reader`. Default `writer`.                |

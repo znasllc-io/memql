@@ -1614,6 +1614,119 @@ written to the audit log, never with the code.
 
 ---
 
+## Work in a deployable
+
+A product built on a deployable can sign a person in and let them work there:
+ask, plan and run goals, keep a calendar. That Work is kept apart by
+**destination**. MemQL OS is one destination. Each installed web deployable is
+two more: what it serves, and its sandbox. A person signed in to a deployable
+reads and writes only the Work started in that destination, and Work started in
+MemQL OS stays in MemQL OS. Publishing a sandbox build keeps both histories
+where they are.
+
+The separation is between places, not between people. Inside a destination the
+ordinary owner, account and capability rules decide, as they do in MemQL OS.
+
+**It is off until you turn it on.** Identity issues a deployable's session only
+when `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` is true on the identity node
+(default false). While it is off, a sign-in whose callback is a deployable's
+address answers `503 temporarily_unavailable` and nothing is issued.
+
+### Which sign-ins get a deployable's session
+
+The destination comes from the address a sign-in's code is sent to, and the
+site catalog says which deployable answers there: its own hostname, its
+sandbox hostname, or a custom domain that is live. The full rule, with every
+refusal, is under
+[Which Work destination a sign-in gets](auth/sign-in-paths.md#which-work-destination-a-sign-in-gets).
+For a deployable there are two cases:
+
+- **The product's pages are served at the deployable's own address.** List its
+  client in `MEMQL_IDENTITY_REGISTERED_CLIENTS` with a callback at that
+  address, and one at the sandbox address if people sign in to the sandbox.
+  Nothing else is needed.
+- **The product puts a server of its own in front of the deployable**, at an
+  address the site catalog has no row for. Declare the deployable on the
+  client: `"site": "<label>"`, the deployable's hostname label, beside
+  `clientId` and `redirectURIs`. A client that declares one is only ever
+  signed in to that deployable, and its front address must be one of its
+  registered `https` callbacks, one label under this cluster's domain.
+
+A client that the configuration does not list, one that registered itself
+included, is never given a session at a deployable's address.
+
+### Turning it on
+
+1. Add `"site"` to the client of any product that fronts its deployable with a
+   server of its own.
+2. Upgrade every node. Nodes from before this feature refuse a deployable's
+   session and a forwarded call that carries a destination, so a cluster part
+   way through an upgrade refuses that work and never files it under MemQL OS.
+3. Set `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED=true` on the identity node once
+   every identity replica runs the new version.
+4. People sign in again at the deployable.
+
+**Plan the upgrade and the switch together.** An upgraded cluster with the
+switch off does not behave as it did before for a deployable that already
+signed people in: its sign-in answers `503`, and a MemQL OS session is refused
+on a connection opened at the deployable's address.
+
+**Work made from a deployable's page before the switch is MemQL OS's.** It was
+stored with no destination. The deployable opens with an empty history, and
+the earlier work is in MemQL OS, where it was always readable.
+
+**Going back is the switch, not the version.** Turn the switch off: sessions
+for deployables stop being issued and renewed, and what was stored stays where
+it is. Do not move the engine back to a version from before this feature once
+anybody has worked in a deployable: the older version has no rule that keeps
+that Work out of MemQL OS, and it cannot update those rows.
+
+### What a deployable's session does not do
+
+Each of these answers with a sentence that says where to go.
+
+- **A goal is not handed to an app on the person's machine.** An app session
+  acts in MemQL OS, so no app door opens for work in a deployable
+  ([Local apps](local-apps.md)). The call goes to the route's next source,
+  which may be a paid vendor account, and a route that names only apps fails
+  with the reason (`app_deployable_work` on the decision record).
+- **Standing work, authored automations and email rules are not set up,
+  changed or stopped.** They fire later with no sign-in to go by, which is
+  MemQL OS. Manage them in MemQL OS.
+- **Accounts are not administered.** Export, moving rows between accounts,
+  placing people, client approval, testing a role and a person's API keys are
+  done from MemQL OS, where they cover a deployable's work too: an export
+  carries the Work of every destination, and a move changes whose a row is and
+  never where its work is kept.
+- **A leaver's rows are not transferred**, and a transfer run from MemQL OS
+  leaves the leaver's Work in a deployable with them
+  ([row ownership](auth/per-row-authz-audit.md)).
+- **Nothing is learned from it.** Learned procedures come from MemQL OS runs
+  only. A goal in a deployable can still be served by one, and then reads and
+  writes Work in its own destination only.
+- **Its calendar events have no Library record.**
+
+Signing in to MemQL OS is how a person does any of these.
+
+### What is not kept apart
+
+A destination separates Work: goals, runs and their steps, model calls,
+approvals and observations, Ask conversations, calendar events, and what the
+memory remembers of them. Kinds that are the person's are the same from every
+destination: the Library and its files, the record of what ran on the person's
+machines, and the record of which model answered a call. A by-product of a run
+that lives in one of those, such as a file the run produced or the first
+thousand characters of a command's output, is readable from the person's other
+destinations.
+
+Two more limits: a memory search made from a deployable can return fewer
+results than exist there, because rows are ranked before the destination is
+applied; and nobody administers a deployable's Work from outside it except
+through the Accounts tools in MemQL OS. A cluster owner signed in to MemQL OS
+does not read it.
+
+---
+
 ## Where the surface is
 
 **MemQL OS, the Deployables app**, in four sections: **Overview** (what serves

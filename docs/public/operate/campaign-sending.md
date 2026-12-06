@@ -1136,6 +1136,14 @@ same row within about an hour count as one, on a single node too. Each replica
 counts failures on its own, so a failing rule can fail up to five times on each
 replica before it stops everywhere.
 
+An email rule is written, turned on and turned off from MemQL OS only. A rule
+fires later as its author with no sign-in to go by, which is MemQL OS, and its
+row is read again each time it fires, so a session signed in to an installed
+deployable is refused every write to one
+([Work in a deployable](deployables.md#work-in-a-deployable);
+`TestAnEmailRuleIsWrittenFromMemQLOSOnly`,
+`TestACallActingInADeployableNeitherArmsNorRetiresARule`).
+
 Other automations that call `campaignSendToRecipient` should supply a stable
 `requestId` for each intended message, such as one signup event's welcome.
 Keep that identifier unchanged when retrying the same event. The recipient,

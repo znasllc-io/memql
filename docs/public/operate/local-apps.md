@@ -163,6 +163,16 @@ Codex names its reset in the machine's time zone without saying which, so the
 engine reads the earliest time it could mean. An app can come back up to a day
 before its real reset; the next call then costs one more refusal and no tokens.
 
+### Work in a deployable is not delegated
+
+A call acting in an installed deployable's Work destination finds every app
+door shut, chat door or session door, pinned or not, and the decision record
+says why (`app_deployable_work`). An app session acts as the person who owns
+the machine, and its credential names no destination, so everything it reads
+and writes is that person's MemQL OS work. The call moves to the route's next
+source, and a route that names only apps fails with the reason
+([Work in a deployable](deployables.md#work-in-a-deployable)).
+
 ### Signing in from Fleet
 
 A machine's Apps page in Fleet offers **Sign in** when an app reads as signed out. It

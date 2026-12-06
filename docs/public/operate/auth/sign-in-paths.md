@@ -518,6 +518,88 @@ platform authenticator only.
 
 ---
 
+## Which Work destination a sign-in gets
+
+Work is kept apart by destination: MemQL OS, and each installed web
+deployable, separately for what it serves and for its sandbox
+([Work in a deployable](../deployables.md#work-in-a-deployable)). Every
+session is for exactly one destination. Identity decides which when the
+sign-in's code is exchanged, from the address the code was sent to, and the
+site catalog says which deployable answers at an address. Issuing a
+deployable's session is behind `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED`
+(default false); the refusals below apply with the switch on or off.
+
+**A client that declares its deployable** (`"site": "<label>"` on its entry in
+`MEMQL_IDENTITY_REGISTERED_CLIENTS`) is signed in to that deployable and to
+nothing else. The deployable must be installed at `<label>.<domain>`. A
+callback at the deployable's own address, its sandbox address or a live custom
+domain is placed by the site catalog, which must name the same deployable. A
+registered `https` callback at a sibling name the catalog gives to nobody is
+the product's own front address and gets what the deployable serves. Anything
+else is refused: such a client is never handed a MemQL OS session, by a
+callback, a refresh or the device grant.
+
+**Every other client is placed by the address the code is sent to**, whether
+the configuration lists it, the engine ships it, or it registered itself:
+
+| The code is sent to | The session is for |
+|---|---|
+| a scheme of the client's own, a loopback name or an IP address (a native client) | MemQL OS |
+| MemQL OS's own callback, an account's front door, or a site the platform ships | MemQL OS |
+| a name outside this cluster's domain where no deployable answers | MemQL OS |
+| an address where a deployable answers, from a client the configuration lists with exactly that callback | that deployable, or its sandbox |
+| an address where a deployable answers, from any other client | refused |
+| a name under this cluster's domain where nothing answers | refused |
+| an address identity cannot read, or a web address with no host | refused |
+
+So a client that registered itself is never given a session at a deployable's
+address, and a product's page cannot obtain a MemQL OS session by registering
+a client of its own. Registration still accepts such a callback; it is refused
+when the code is exchanged, which every sign-in passes.
+
+A refusal answers `400 invalid_grant` with "This address is not a Work
+destination this sign-in may use.", and the device grant answers
+`unauthorized_client`. Both leave a WARN line naming the client and the
+address. A site catalog that could not be read answers `503`: try again. A
+deployable's destination while the switch is off answers
+`503 temporarily_unavailable`.
+
+**A refresh is held to the page it came from.** A browser's refresh from an
+origin where the client has a registered callback must present a credential
+issued for that callback's destination. From an address a deployable answers
+at, from a name under the domain where nothing answers, and from a page whose
+browser withheld its origin (`Origin: null`), a refresh is refused. A refused
+refresh clears the session cookie, so the page sends the person through
+sign-in again, and is recorded on the person's sign-in activity as
+`wrong_work_destination`. A client that sends no `Origin` is not a browser and
+is held to the destination inside its credential.
+
+**A deployable's session is its own kind of token.** Its audience is the
+installation's with `:work`, so a node that predates destinations refuses it
+and does not read it as a MemQL OS session. Identity's own routes take a MemQL
+OS session. The exception is plan approval
+(`/auth/webauthn/goal-plan/{review,begin,finish}`), which a product shows
+inside its own page: those three routes admit the session of the page that
+asks, MemQL OS from a MemQL OS page and the deployable's own from its page.
+
+**A connection is held to the address it was opened at.** At a deployable's
+address the session must be for that deployable and that destination, sandbox
+or not, and anything else answers `403`. At a name under the domain that is
+neither one of the platform's hosts nor a deployable (a product's own front
+address) a MemQL OS session is refused. The API host admits every session.
+This stops a page at one destination from running on a session issued for
+another. It is not a limit on what the person holding a token can reach with
+it: the token's own destination is.
+
+**A passkey sign-in** is the one path that answers the page that ran it; its
+rule is under [Passkey](#passkey).
+
+Not checked in a browser: what each browser sends as `Origin` from a sandboxed
+frame, and how it reads a malformed callback address, are taken from the
+standards. The rules refuse whatever they cannot place.
+
+---
+
 ## Not implemented
 
 Stated here so nobody plans against it:

@@ -12,12 +12,17 @@ description: How long-running work retains evidence, compacts active context, an
 
 ## Where your work appears
 
-Each installed web deployable keeps a separate history in its sandbox and
-production destinations. When you first open Meli, the Hive shows work
-started in that Meli destination. Work you started in MemQL OS stays in OS.
+Each installed web deployable keeps a history of its own, separately for what
+it serves and for its sandbox. When you sign in to a deployable you see the
+work you started there. Work you started in MemQL OS stays in MemQL OS.
 Publishing a sandbox build keeps both histories in place. Refreshing the
 page, signing in again, and resuming a run on another node preserve the work
 in its original destination.
+
+Some things are done from MemQL OS only: handing a goal to an app on your own
+machine, setting up standing work, automations and email rules, and
+administering an account. A deployable's page says so when you ask for one
+([Work in a deployable](../operate/deployables.md#work-in-a-deployable)).
 
 ## Work titles
 

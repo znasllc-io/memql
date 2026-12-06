@@ -237,6 +237,16 @@ account, that account's members stop reading it.
 Exports and moves are for owners and developers. Two capabilities hold them,
 `execute app:accounts/export` and `execute app:accounts/move`.
 
+**From MemQL OS only.** Every Accounts call, reads and previews included, is
+refused to a session signed in to an installed deployable, with a sentence
+that says to open MemQL OS. From MemQL OS the tools cover a deployable's work
+too: an export carries the Work of every destination, each row with its
+destination in its payload, and a move changes whose a row is and never where
+its work is kept ([Work in a deployable](deployables.md#work-in-a-deployable);
+`TestEveryAccountsCallIsRefusedToACallActingInADeployable`,
+`TestExportRunCarriesWorkFromEveryDestinationWithItsStamp`,
+`TestAccountMoveChangesTheAccountAndLeavesTheWorkDestination`).
+
 **For a client account, the person must also be its Owner or one of its
 Developers** (client approval). A primary person the account has not added, or
 added as an Admin, a Member or a Viewer, is refused every bulk tool on it before
