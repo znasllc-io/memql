@@ -27,6 +27,7 @@ import (
 type bindingStream struct {
 	*captureStream
 	first   *memqlv1.MemqlClientMessage
+	extra   chan *memqlv1.MemqlClientMessage
 	once    sync.Once
 	tmu     sync.Mutex
 	trailer metadata.MD
@@ -38,8 +39,12 @@ func (s *bindingStream) Recv() (*memqlv1.MemqlClientMessage, error) {
 	if msg != nil {
 		return msg, nil
 	}
-	<-s.ctx.Done()
-	return nil, s.ctx.Err()
+	select {
+	case extra := <-s.extra:
+		return extra, nil
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
 }
 
 func (s *bindingStream) SetTrailer(md metadata.MD) {
@@ -81,6 +86,7 @@ func openStream(t *testing.T, svc *service, sid string) (*bindingStream, <-chan 
 	t.Cleanup(cancel)
 	ss := &bindingStream{
 		captureStream: &captureStream{ctx: ctx},
+		extra:         make(chan *memqlv1.MemqlClientMessage, 1),
 		first: &memqlv1.MemqlClientMessage{MessageId: "m1", Payload: &memqlv1.MemqlClientMessage_ExecuteQuery{
 			ExecuteQuery: &memqlv1.ExecuteQueryMsg{RequestId: "r1", Query: "query nothing"}}},
 	}
@@ -181,6 +187,45 @@ func TestAClosingStreamLetsItsRequestsAnswerFirst(t *testing.T) {
 	s.finishWithVerdict(accountSwitchedStatus())
 	if d := time.Since(start); d > accountSwitchedDrain+300*time.Millisecond {
 		t.Fatalf("a stuck request held the close for %v; the drain must be bounded", d)
+	}
+}
+
+// A backstop discovered while dispatching an inbox message takes the same
+// finalization path as a selected verdict: drain first, then attach the reason.
+func TestABackstopCloseDrainsAndSetsTheTrailerOnTheRealStream(t *testing.T) {
+	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{
+		"sess-backstop": {Account: "a", SetBy: auth.SessionAccountChosen},
+	}}
+	svc := serviceOverAccounts(t, src, nil)
+	ss, done := openStream(t, svc, "sess-backstop")
+	sessions := svc.sessionStreams.streams("sess-backstop")
+	if len(sessions) != 1 {
+		t.Fatalf("registered streams = %d, want 1", len(sessions))
+	}
+	s := sessions[0]
+	s.activeRequests.Store("in-flight", context.CancelFunc(func() {}))
+	go func() { time.Sleep(150 * time.Millisecond); s.activeRequests.Delete("in-flight") }()
+
+	src.mu.Lock()
+	src.answers["sess-backstop"] = auth.SessionAccount{Account: "b", SetBy: auth.SessionAccountChosen}
+	src.mu.Unlock()
+	backdate(s)
+	start := time.Now()
+	ss.extra <- &memqlv1.MemqlClientMessage{MessageId: "m2", Payload: &memqlv1.MemqlClientMessage_ExecuteQuery{
+		ExecuteQuery: &memqlv1.ExecuteQueryMsg{RequestId: "r2", Query: "not valid memql"},
+	}}
+	err, ended := awaitStreamEnd(t, done, 2*time.Second)
+	if !ended {
+		t.Fatal("the real stream did not close after the backstop")
+	}
+	if !isAccountSwitched(err) {
+		t.Fatalf("the real stream returned %v, want account_switched", err)
+	}
+	if elapsed := time.Since(start); elapsed < 120*time.Millisecond || elapsed > accountSwitchedDrain+300*time.Millisecond {
+		t.Fatalf("the real stream did not drain its in-flight request first: %v", elapsed)
+	}
+	if got := ss.closeReason(); got != "account_switched" {
+		t.Fatalf("trailer reason = %q, want account_switched", got)
 	}
 }
 

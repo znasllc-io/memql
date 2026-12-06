@@ -869,6 +869,12 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 				return in.err
 			}
 			if err := session.handleMessage(in.msg); err != nil {
+				if isAccountSwitched(err) {
+					// A backstop discovered while dispatching an inbox message is
+					// the same close as one selected from standingLost: drain
+					// in-flight replies and attach the reason before ending.
+					return session.finishWithVerdict(err)
+				}
 				return err
 			}
 		case err := <-session.standingLost:
