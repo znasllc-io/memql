@@ -257,7 +257,7 @@ func (p *sessionProvider) run(
 	// itself, through a credential that names no destination, so every tool it
 	// called would act in the person's MemQL OS work and none could write to
 	// the run it was opened for (AppDeployableWorkReason).
-	if AppDoorShutToDeployableWork(ctx) {
+	if shut, _ := AppDoorForDeployableWork(ctx, false); shut {
 		return AppSessionOutcome{}, &AppUnavailable{AppId: p.appId, DeployableWork: true}
 	}
 

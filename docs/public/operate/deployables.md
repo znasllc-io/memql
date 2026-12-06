@@ -1685,11 +1685,15 @@ that Work out of MemQL OS, and it cannot update those rows.
 
 Each of these answers with a sentence that says where to go.
 
-- **A goal is not handed to an app on the person's machine.** An app session
-  acts in MemQL OS, so no app door opens for work in a deployable
-  ([Local apps](local-apps.md)). The call goes to the route's next source,
-  which may be a paid vendor account, and a route that names only apps fails
-  with the reason (`app_deployable_work` on the decision record).
+- **An app on the person's machine answers and does not act.** A session that
+  acts does so in MemQL OS, so no step of a goal is handed to an app, and an
+  app is given no picture and no file
+  ([Local apps](local-apps.md#work-in-a-deployable-is-answered-not-delegated)).
+  Those calls go to the route's next source, which may be a paid vendor
+  account, and a route that names only apps fails them with the reason
+  (`app_deployable_work` on the decision record). A model call with no tools,
+  pictures or files is answered by an app, on a machine whose Cockpit says it
+  runs the app without tools.
 - **Standing work, authored automations and email rules are not set up,
   changed or stopped.** They fire later with no sign-in to go by, which is
   MemQL OS. Manage them in MemQL OS.
@@ -1717,7 +1721,10 @@ destination: the Library and its files, the record of what ran on the person's
 machines, and the record of which model answered a call. A by-product of a run
 that lives in one of those, such as a file the run produced or the first
 thousand characters of a command's output, is readable from the person's other
-destinations.
+destinations. So is what an app on the person's machine was asked and what it
+answered: the session's record keeps the prompt and the answer, and its
+transcript is a file in the Library. A cluster owner reads those records as
+for any other session.
 
 Two more limits: a memory search made from a deployable can return fewer
 results than exist there, because rows are ranked before the destination is

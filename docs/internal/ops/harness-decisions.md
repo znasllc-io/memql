@@ -375,25 +375,66 @@ succeeded goal run, one bounded model call where there was none. Tests:
 Each of these is a refusal that says where to go, and each has an alternative
 that is recorded and not built.
 
-**No app door opens** (`AppDoorShutToDeployableWork`,
+**An app answers and does not act** (`AppDoorForDeployableWork`,
 `component/memql/app_provider.go`). An app session runs on the person's own
 machine under a back-channel credential whose subject is that person and which
-names no destination. Everything the app reads and writes through it is the
+names no destination. Everything an app reads and writes through it is the
 person's MemQL OS work, and the tools it calls back with would be refused as
-coming from another destination. One predicate, asked in five places: the
-provider registry (the entry resolves unavailable with the reason, so the
-chain walk records why and moves on), the refusal detail, the app client, the
-session door, and the agent's app gate under its own code
-(`app_deployable_work`), where a forwarded call stops. Nobody to act for stays
-the first answer, and a pin changes nothing: a pin says which source serves a
-call, not where the work is kept. Consequence, on purpose: a deployable's
-calls go to the route's next source, which may be a paid vendor account, and a
-route that names only apps fails with the reason. Lifting it needs the
-destination carried through the session's credential, the worker stream, the
-tools endpoint and the recording. Tests:
+coming from another destination. So a call acting in a deployable is refused
+everything that has the app act: a whole step (the session door, a routed
+Task), and a chat-door turn that carries a picture or a file, which the app
+opens with a tool. A **tool-free turn** is served: one model call with no
+tools, pictures or files (`AppCallRequest.ToolFree`), started inference-only
+with an empty tool scope, and only on a machine whose live descriptor declares
+that it runs the app without tools. Such a turn uses nothing the credential
+reaches, so nothing of MemQL OS enters the answer.
+
+- *Trigger.* The first product on a deployable makes one model call: a
+  structured, tool-free turn pinned to the person's own app, with paid sources
+  excluded. The rule built first shut every app door to a deployable, and
+  nothing could serve that call.
+- *Evidence used.* Where the actor on the context stands and the shape of the
+  turn. No row is read.
+- *Where it is asked.* The router's walk passes the app for a step
+  (`AppSessionRefusalHere`), so the step goes to the route's next source: an
+  app taken as a session winner has no chain behind it, and the step would
+  park on a door no change to a machine opens. The walk also passes the app
+  for a vision turn, and so does a lookup by name (`appTurnRefusal`): a vision
+  winner has nothing behind it either. The app client refuses a turn with
+  pictures or files before anything is sent or staged. The session provider
+  refuses a step before a child run is opened. The agent's app gate
+  (`admitAppSession`) refuses under its own code (`app_deployable_work`),
+  which is where a forwarded call stops, and for a turn it admits it reports
+  the condition on the machine. The replica holding the machine applies that
+  condition to its live registration. A machine that does not declare
+  tool-free turns, or says nothing, is passed over by name and not under a
+  gate code, so the sender tries the person's next machine.
+- *What still applies to an admitted turn.* Nobody to act for stays the first
+  answer. A pin somebody else made, a goal that must stay in the Workbench and
+  the kill switch each refuse it under their own code.
+- *What is kept where.* The session's recording (a goal, a run, the answer as
+  a step) is written under the context the call arrived on and is the
+  deployable's (`TestAnAppSessionsRecordingIsKeptWhereItsCallActs`). The
+  session's own row (`v1:worker:appSession`, which keeps the prompt and the
+  structured answer), its transcript (a Library file, when one is stored) and
+  the router's decision record are kinds with no destination: see the
+  by-products decision under known limitations. The credential is still minted and sent to the
+  machine with every session; a turn run without tools does not use it.
+- *Consequence, on purpose.* A deployable's steps, and its turns with pictures
+  or files, go to the route's next source, which may be a paid vendor account,
+  and a route that names only apps fails them with the reason.
+- *Alternatives.* No app door at all for a deployable: built first and
+  replaced, for the trigger above. Sessions that act in a deployable: needs
+  the destination carried through the session's credential, the worker
+  stream, the tools endpoint and the recording, and is not built.
+- *Not verified.* No machine, Cockpit or app was run. That a machine runs the
+  app without tools is the machine's own declaration.
+
+Tests:
 [engine](../../../component/memql/app_provider_deployable_work_test.go),
 [router](../../../component/router/app_deployable_work_test.go),
 [agent gate and hop](../../../integrations/agent/worker/app_deployable_work_gate_test.go),
+[recording](../../../integrations/work/session_recording_destination_db_test.go),
 `TestTheExecutionDestinationCheckFindsARunOnlyWhereItIsKept`.
 
 **No person-only act, and no Accounts call.** `auth.RequirePersonSession`
@@ -515,10 +556,11 @@ costs the review of this change found and removed, and the ones that remain.
 
 Decided, and a limit on purpose:
 
-- A deployable's work is never served by a person's local app, has no standing
-  work, automations or email rules of its own, cannot be administered from its
-  own page, and has nothing learned from it. Its calendar events have no
-  Library record.
+- In a deployable an app on the person's machine answers a tool-free model
+  call and nothing else: no step is handed to one, and it is given no picture
+  or file. A deployable's work has no standing work, automations or email
+  rules of its own, cannot be administered from its own page, and has nothing
+  learned from it. Its calendar events have no Library record.
 - A leaver's Work in a deployable is not transferred.
 - A client nobody listed has no session at a deployable's address.
 - Sessions cannot be retired per deployable: the session row records neither
@@ -540,7 +582,11 @@ matters:
   app session rows, files and generated outputs in the Library, and router
   decision records (`v1:router:call`) are the person's and are read from every
   destination. Stamp them as children of a run, or record that they are
-  shared.
+  shared. A deployable's tool-free model call answered by an app is one
+  source of them: the app session row keeps that call's prompt and structured
+  answer, and the session's transcript, when one is stored, is a Library
+  file. The person reads both from MemQL OS, and so does a cluster owner, as
+  for any session.
 - **Vector search ranks before the destination is applied**
   (`integrations/harnessrecall`, the similarity operator, the training
   corpus). No content crosses, but another destination's rows can fill the

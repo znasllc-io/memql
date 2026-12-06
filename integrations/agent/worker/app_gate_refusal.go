@@ -37,9 +37,11 @@ const AppGateNotNamedByOwner = "app_not_named_by_owner"
 // so the router's skip line and this refusal read alike.
 const AppGateNoOwner = "app_no_owner"
 
-// AppGateDeployableWork is the refusal code for a session that would be opened
-// for a deployable's work: the call acts in a deployable's Work destination
-// (memqlengine.AppDoorShutToDeployableWork). The message is the engine's own
+// AppGateDeployableWork is the refusal code for a session that would have an
+// app ACT for a deployable's work: the call acts in a deployable's Work
+// destination and is a step, or a turn with a picture or a file
+// (memqlengine.AppDoorForDeployableWork). A tool-free turn there is admitted
+// and never carries this code. The message is the engine's own
 // AppDeployableWorkReason, so the router's skip line and this refusal read
 // alike.
 //

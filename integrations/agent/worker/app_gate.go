@@ -72,11 +72,14 @@ type PreferencesReader interface {
 // owner has online and never leaves anything behind. Who the call acts for,
 // where it acts and the pin are asked first because they need no read.
 //
-// toolFree says the turn is inference-only (appTurnToolFree). When the run's
-// destination refused it only because the goal is set to Auto, the turn is
-// admitted on the condition needsToolFreeMachine reports: the machine must
-// declare that it runs the app without tools (appToolFreeRefusal). See the
-// waiver below for why.
+// toolFree says the turn is inference-only (appTurnToolFree). Such a turn is
+// admitted in two cases where anything else is refused, and in both on the
+// condition needsToolFreeMachine reports: the machine must declare that it
+// runs the app without tools (appToolFreeRefusal). The cases are a call that
+// acts in a deployable (below), and a run whose destination refused the app
+// only because the goal is set to Auto (the waiver further down). Every caller
+// applies the condition to the machine it picks; the session door and a routed
+// Task pass toolFree false and so never meet it.
 func admitAppSession(ctx context.Context, prefs PreferencesReader, logger *slog.Logger, owner string, pin memqlengine.AppDoorPin, runID string, toolFree bool) (needsToolFreeMachine bool, refusal *appGateRefusal) {
 	// NOBODY TO ACT FOR, first and with no read: a session runs on a person's
 	// own machine under a credential naming that person, and a system actor
@@ -86,14 +89,20 @@ func admitAppSession(ctx context.Context, prefs PreferencesReader, logger *slog.
 	if auth.ActsForNoPerson(ctx, owner) {
 		return false, &appGateRefusal{code: AppGateNoOwner, message: memqlengine.AppNoOwnerReason}
 	}
-	// A DEPLOYABLE'S WORK, next and also with no read: the session's
-	// back-channel credential names the person and no Work destination, so the
-	// app would read and write their MemQL OS work for a goal kept somewhere
-	// else (memqlengine.AppDeployableWorkReason). The engine shuts the app
-	// door for such a call before it gets here; this is the last check in
-	// front of a machine, for a caller that came another way -- the holder of
-	// a forwarded call among them, whose context carries the caller's verified
-	// authority and with it where the caller acts.
+	// A DEPLOYABLE'S WORK, next and also with no read. In a deployable an app
+	// answers and does not act (memqlengine.AppDoorForDeployableWork): the
+	// session's back-channel credential names the person and no Work
+	// destination, so an app that used it would read and write their MemQL OS
+	// work for a goal kept somewhere else. A step, and a turn with a picture or
+	// a file, are refused here. A TOOL-FREE turn uses no credential and is
+	// admitted, only on a machine that declares it runs the app without tools:
+	// a Cockpit that predates the declaration would run the same turn with its
+	// tools, which is the case the refusal is for.
+	//
+	// The engine's router and app client ask the same rule before a call gets
+	// here; this is the last check in front of a machine, and the only one a
+	// forwarded call meets on the replica that holds it, whose context carries
+	// the caller's verified authority and with it where the caller acts.
 	//
 	// IT READS THE CONTEXT'S ACTOR, which a routed Task may not carry. That
 	// way in names its run, and the run's own read below is then what stops
@@ -103,9 +112,11 @@ func admitAppSession(ctx context.Context, prefs PreferencesReader, logger *slog.
 	// refused by CheckAppExecutionDestination, pinned by
 	// TestTheExecutionDestinationCheckFindsARunOnlyWhereItIsKept in
 	// integrations/work).
-	if memqlengine.AppDoorShutToDeployableWork(ctx) {
+	shut, onDeclaredMachine := memqlengine.AppDoorForDeployableWork(ctx, toolFree)
+	if shut {
 		return false, &appGateRefusal{code: AppGateDeployableWork, message: memqlengine.AppDeployableWorkReason}
 	}
+	needsToolFreeMachine = onDeclaredMachine
 	if refusal := appDoorPinRefusal(pin, owner); refusal != nil {
 		return false, refusal
 	}
@@ -161,11 +172,13 @@ func toolFreeTurnWaivesDestination(err error, toolFree bool) bool {
 	return toolFree && errors.As(err, &required) && required.From == "auto"
 }
 
-// appTurnToolFree is the one test of an inference-only turn: it decides both
-// AppSessionStart.inference_only (callOnWorker) and the waiver above, so the
-// gate cannot admit a turn the machine is then told to run with tools.
+// appTurnToolFree is the one test of an inference-only turn, and it is the
+// engine's (AppCallRequest.ToolFree): it decides AppSessionStart.inference_only
+// (callOnWorker), the waiver above and what a call acting in a deployable is
+// admitted for, here and in the engine's app client. So no place can admit a
+// turn that another then tells the machine to run with tools.
 func appTurnToolFree(req memqlengine.AppCallRequest) bool {
-	return len(req.Images) == 0 && len(req.Inputs) == 0
+	return req.ToolFree()
 }
 
 // appDoorPinRefusal refuses an app door reached through a pin that owner did

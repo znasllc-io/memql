@@ -712,9 +712,10 @@ func appRequiresInferenceOnly(req memqlengine.AppCallRequest) bool {
 // machine this node has no live handle on; the holder asks the live
 // registration again before anything opens.
 //
-// toolFreeOnly is the gate's condition on a tool-free turn in an Auto goal
-// (admitAppSession): the row must declare the app runs without tools. The
-// holder asks its live descriptor again before anything opens.
+// toolFreeOnly is the gate's condition on a tool-free turn it admitted where
+// anything else is refused, in an Auto goal or for a call acting in a
+// deployable (admitAppSession): the row must declare the app runs without
+// tools. The holder asks its live descriptor again before anything opens.
 func appCandidateRefusal(c Candidate, owner string, req memqlengine.AppCallRequest, now time.Time, toolFreeOnly bool) string {
 	if strings.TrimSpace(c.OwnerUserId) != "" && !sameSubject(c.OwnerUserId, owner) {
 		return "it is not " + strings.TrimSpace(owner) + "'s machine; an app session runs only on its owner's machines"
@@ -988,8 +989,10 @@ func (a *RemoteAppInference) Call(ctx context.Context, req memqlengine.AppCallRe
 		if req.RegistrationId != "" && c.RegistrationId != req.RegistrationId {
 			continue
 		}
-		// No gate runs on this node, so the destination is unknown here and
-		// the holder decides whether the turn needs a tool-free machine.
+		// No gate runs on this node, so the holder decides whether the turn
+		// needs a tool-free machine: for a run's execution destination, which
+		// is unknown here, and for a call acting in a deployable, whose
+		// destination crosses with the caller's authority.
 		if why := appCandidateRefusal(c, owner, req, now, false); why != "" {
 			considered[c.RegistrationId] = why
 			continue

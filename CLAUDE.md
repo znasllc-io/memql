@@ -1658,11 +1658,14 @@ that file:
 - **The cluster's own work on a stored row asks where the row is kept**
   (`MemQLEngine.WorkRowDestination`): a trigger's context names no
   destination, which is MemQL OS.
-- **A call acting in a deployable opens no app door, does no person-only act**
-  (`auth.RequirePersonSession`), **calls no Accounts tool, and sets up,
-  changes or stops no stored job** (`memql.StoredJobRefusal`). A new kind that
-  fires later as its owner, and a new tool that reads rows by a part alone,
-  need the same question asked.
+- **A call acting in a deployable reaches an app only as a tool-free turn**
+  (`memql.AppDoorForDeployableWork`: no step, no picture, no file, and only
+  on a machine that declares it runs the app without tools), **does no
+  person-only act** (`auth.RequirePersonSession`), **calls no Accounts tool,
+  and sets up, changes or stops no stored job** (`memql.StoredJobRefusal`). A
+  new kind that fires later as its owner, a new tool that reads rows by a part
+  alone, and a new way to hand an app something to act on need the same
+  question asked.
 - **A new Work kind goes on the list**, and a kind with no destination that
   copies Work into itself (as the Library's records did) shows it to every
   destination.
