@@ -119,6 +119,16 @@ func newJSONAPIFixture(t *testing.T) *jsonAPIFixture {
 // above zero.
 func newJSONAPIFixtureWith(t *testing.T, perHour int) *jsonAPIFixture {
 	t.Helper()
+	if perHour <= 0 {
+		return newJSONAPIFixtureGuardedBy(t, nil)
+	}
+	return newJSONAPIFixtureGuardedBy(t, &abuse.Middleware{Logger: slog.Default(), IPLimiter: abuse.NewIPRateLimiter(perHour, nil)})
+}
+
+// newJSONAPIFixtureGuardedBy attaches the given anti-abuse stack; nil leaves
+// the route ungated.
+func newJSONAPIFixtureGuardedBy(t *testing.T, stack *abuse.Middleware) *jsonAPIFixture {
+	t.Helper()
 	engine := &magicLinkIssueEngine{}
 	store := &identity.Store{Engine: engine, Logger: slog.Default()}
 	cfg := identity.Config{
@@ -136,8 +146,8 @@ func newJSONAPIFixtureWith(t *testing.T, perHour int) *jsonAPIFixture {
 		Store:    store,
 		MLIssuer: &magiclink.Issuer{Cfg: cfg, Store: store, Logger: slog.Default()},
 	}
-	if perHour > 0 {
-		srv.Abuse = &abuse.Middleware{Logger: slog.Default(), IPLimiter: abuse.NewIPRateLimiter(perHour, nil)}
+	if stack != nil {
+		srv.Abuse = stack
 	}
 	f := &jsonAPIFixture{engine: engine, mux: http.NewServeMux()}
 	srv.Mount(f.mux)

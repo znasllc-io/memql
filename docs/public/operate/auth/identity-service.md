@@ -455,9 +455,10 @@ revoke the client's sessions as well rather than relying on CORS to stop it.
 
 Each rejection emits an audit event with `category=auth`,
 `action=magic_link_blocked`, and a `failureReason` matching the
-specific defense (`rate_limit` / `disposable_email` / `mx_invalid`
-/ `turnstile` / `risk_threshold`). Surface these in your log
-pipeline to tune thresholds.
+specific defense (`rate_limited` / `turnstile_failed` /
+`disposable_domain` / `no_mx_record` / `risk_threshold_exceeded` /
+`unreadable_body`, the constants in `component/identity/abuse/middleware.go`).
+Surface these in your log pipeline to tune thresholds.
 
 **Both issue paths run this stack** (memql#4303). It wraps
 `POST /auth/magic-link` and `POST /login` -- the browser form -- because
@@ -484,6 +485,25 @@ reaches the OS with the CORS headers it needs to read it. The tests are
 (`component/identity/web/foreign_origin_test.go`) and
 `TestARequestRefusedForItsTypeSpendsNoSignInBudget`
 (`component/identity/http/magic_link_foreign_origin_test.go`).
+
+**The stack judges a body only whole** (2026-12-06). Every check keys on
+the address and the Turnstile token the stack reads from at most 16 KiB of
+the body, and the handler reads the body again by its own rules:
+`/auth/magic-link` decodes the first JSON value and ignores what follows
+it, and both routes ignore fields they do not use. So the stack refuses a
+body it cannot read whole: one longer than 16 KiB gets `413`, and one it
+cannot read or parse gets `400`, each audited as `unreadable_body`. It used
+to pass such a body on unchecked, so one stray character after the JSON
+object, a second object, padding past 16 KiB or a Turnstile field of the
+wrong type got a link for an address the blocklist refuses. The routes'
+callers send none of these. The per-IP budget counts such a request, as it
+counts every request the stack reads. The tests are
+`TestTheStackRefusesABodyItCannotReadWhole`
+(`component/identity/abuse/unreadable_body_test.go`),
+`TestTheAbuseChecksJudgeEveryAddressTheJSONAPIIssuesFor`
+(`component/identity/http/magic_link_abuse_body_test.go`) and
+`TestTheAbuseChecksJudgeEveryAddressTheSignInFormIssuesFor`
+(`component/identity/web/login_abuse_body_test.go`).
 
 ### Audit actions the magic-link flow emits
 
