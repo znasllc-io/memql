@@ -2,6 +2,7 @@ package calls
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -54,8 +55,9 @@ import (
 //     fits if it is started then, and no shorter call.
 //   - A call with nothing free for even ten minutes opens its room with NO hold, marked
 //     capacityWaiting, and its opener waits in the capacity line (queue, reason
-//     "capacity", Resource naming what is short); a "start_waited" capacity event is
-//     counted once, at the opening, never on a poll. An agent's camera watch is the
+//     "capacity", Resource naming what is short, Alternatives the next times the whole
+//     call fits: below); a "start_waited" capacity event is counted once, at the opening,
+//     never on a poll. An agent's camera watch is the
 //     exception: it has nobody to wait, so it is refused capacity_full with RetryAfter, and
 //     opens nothing, so no closed visit is left behind and no money is set aside (the
 //     agent's delegated operation was reserved before, as for every agent start, and is
@@ -66,19 +68,40 @@ import (
 // The openers waiting for capacity are the line, in the media server's queue order
 // (callrules.OrderQueue over the held entries; serverLoad.capacityLine). A waiting opener
 // is admitted on its OWN poll (Queue, or an agent's re-join) when it is first among the
-// waiters whose whole window fits: each opener ahead whose whole window fits now claims it
-// (claimsAhead), and the poller's window must fit beside the holds and those claims. So an
-// opener too big to fit now does not block a smaller one behind it, and one behind cannot
-// take what an opener ahead would get on its next poll. A new start stands behind the whole
-// line. Only the opener's own seat (the room's HostSeatID: every instant start seats its
-// opener as its host) takes the turn; the call's other waiters -- a guest by link, a guest
-// by a private room's code, an approved agent -- wait with it (openerWaitAnswer, no
-// Resource), and come in by their own polls once the opener is admitted.
+// waiters whose whole window fits and its media server can seat it: each opener ahead whose
+// whole window fits now claims it (claimsAhead), the poller's window must fit beside the
+// holds and those claims, and the server's line must have a seat for the opener were the
+// call admitted now (serverLoad.seatsOpener). So an opener too big to fit now does not block
+// a smaller one behind it, and one behind cannot take what an opener ahead would get on its
+// next poll. A new start stands behind the whole line. Only the opener's own seat (the
+// room's HostSeatID: every instant start seats its opener as its host) takes the turn; the
+// call's other waiters -- a guest by link, a guest by a private room's code, an approved
+// agent -- wait with it (openerWaitAnswer, no Resource and no alternatives), and come in by
+// their own polls once the opener is admitted.
+//
+// An opener whose window fits the ledger while its media server has no seat for it stays
+// waiting with nothing written -- no hold, no admission, no deadline -- and is told seats are
+// short and to ask again in 30 seconds (capacityTurn, Ruling 28): its time starts when it is
+// in, as the waiting screen promises, never while it waits in the server's line.
 //
 // The admission writes the hold [admitted, admitted + length) and then the room
 // (capacityWaiting false, capacityAdmittedAt), so a crash between leaves a hold that
 // over-counts until its window ends (or until the hold repair of plan task E8, not built
 // yet, finds no open room for it), never an admitted call with no hold.
+//
+// # What a waiting opener is offered
+//
+// The opener's own answer, at the opening and on every poll of its own, carries up to three
+// next times its whole call fits (Alternatives; waitAlternatives, Ruling 29), searched as an
+// opening's refusal searches them (openingAlternatives): 15-minute steps over 14 days, never
+// past the deployable's horizon, beside every hold the search can meet and the claims of the
+// openers ahead of it. A call that can be booked is offered the times it can be booked, its
+// hold opening ten minutes early, and, short of talk load alone, first the same call now
+// without transcription; a private visit is offered the times its whole visit fits if it is
+// started then. The holds are read once the decision's gates are released, so the offer can
+// be a moment stale (a booking made from it is judged again), and a read that fails omits
+// the offer, never the answer. Nobody else's answer carries one, and neither does an opener
+// the ledger has room for that waits only for a media seat: the ledger would offer now.
 //
 // # When to ask again
 //
@@ -89,10 +112,14 @@ import (
 // (capacityWaitCeiling): a waiter who asks when told keeps its place in line, and a place
 // that lapses makes the call look abandoned (roomView.stillWaiting) to the empty-room rule
 // and the host-left countdown. A deployable may set QueueEntryTTL as low as 10 seconds, so
-// every entry of a waiting call lives at least 60 seconds (queueEntryLifetime): the
-// shortest answer, 30 seconds, then still keeps it. A refusal's RetryAfter is the time
-// until the whole call first fits over the 14 days alternatives are searched in (14 days
-// when nothing fits there), at least 30 seconds.
+// every entry of a waiting call lives at least 60 seconds (queueEntryLifetime): an opener's
+// shortest answer, 30 seconds, then still keeps it. An opener waiting only for a media seat
+// is told 30 seconds. The call's other waiters are told 30 seconds, or half the deployable's
+// QueueEntryTTL when that is shorter (openerWaitAnswer): once the opener is admitted their
+// entries live QueueEntryTTL again, and a waiter told 30 seconds would find its place lapsed
+// on its first poll after the admission. A refusal's RetryAfter is the time until the whole
+// call first fits over the 14 days alternatives are searched in (14 days when nothing fits
+// there), at least 30 seconds.
 //
 // # A call's time starts at its admission
 //
@@ -116,11 +143,14 @@ import (
 //
 // Known limits: the capacity line is per media server, which is the ledger's one pool while
 // an installation runs one; a waiter's shape uses its deployable's policy as it is at the
-// admission, not at the opening; the ledger decides before the media server's line, so an
-// admitted call whose media server is full waits there with its time running; a host who
-// comes back to a waiting call on another session waits with the guests, and the call is
-// left to its countdown if its opener's session is gone; RetryAfter assumes every call runs
-// to its limit.
+// admission, not at the opening; an opener held for a media seat keeps its place in the
+// capacity line but not in the media server's line, so a later arrival on the server can
+// take the seat that frees first; a host who comes back to a waiting call on another
+// session waits with the guests, and the call is left to its countdown if its opener's
+// session is gone; RetryAfter assumes every call runs to its limit; a call with no
+// configuration is offered booking times of its own open-ended length, a day, which a
+// deployable whose bookings are shorter (maxScheduledMinutes) refuses, as an opening's
+// refusal already offers them.
 //
 // Regression tests (capacity_open_db_test.go): TestUnconfiguredRoomHoldsOpenEnded,
 // TestEndingACallReleasesItsHold, TestStopTranscriptionFreesTalkLoad,
@@ -132,15 +162,22 @@ import (
 // TestNobodyEntersACallWhoseOpenerWaitsForCapacity,
 // TestConfiguredAndPrivateStartsWaitingForCapacityAnswerTheResource,
 // TestADayLongCallAdmittedAfterAWaitRunsItsWholeLength,
-// TestAgentWatchOpeningOnAFullInstallationLeavesNoClosedVisitBehind and
-// TestOpenCallLimitIsTheLedgers.
+// TestAgentWatchOpeningOnAFullInstallationLeavesNoClosedVisitBehind,
+// TestOpenCallLimitIsTheLedgers, TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt,
+// TestAWaitingOpenerIsOfferedTheNextTimesItsWholeCallFits,
+// TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime and
+// TestStartingAWaitingCallWithoutTranscription (the calls.md cue for a call waiting on talk
+// load alone); codeGuestPassesLock:
+// TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock (private_code_db_test.go).
 
 const (
 	// capacityReason is the queue reason of a capacity wait: DecideJoin's own for a full
 	// media server (component/calls admit.go). An opener's answer adds the ledger's
 	// Resource, which is what tells the two apart.
 	capacityReason = "capacity"
-	// capacityRetryFloor is the shortest RetryAfter any capacity answer carries.
+	// capacityRetryFloor is the shortest RetryAfter an opener's capacity answer carries, and
+	// what an opener waiting only for a media seat is told. The call's other waiters may be
+	// told less (openerWaitAnswer), never more.
 	capacityRetryFloor = 30 * time.Second
 	// openEndedMinutes is how long a call with no end of its own holds from its opening:
 	// a day, the longest configured call.
@@ -156,7 +193,8 @@ func capacityWaitCeiling(policy callrules.Policy) time.Duration {
 
 // queueEntryLifetime is how long a queue entry of room lives without a poll: its
 // deployable's QueueEntryTTL, and at least twice capacityRetryFloor while the room waits
-// for capacity, since every capacity answer says to ask again in 30 seconds or more.
+// for capacity, since an opener's capacity answer says to ask again in 30 seconds or more
+// (the call's other waiters are told no more than that).
 func queueEntryLifetime(room roomRow, ttl time.Duration) time.Duration {
 	if room.CapacityWaiting {
 		return max(ttl, 2*capacityRetryFloor)
@@ -344,28 +382,54 @@ type openingDecision struct {
 }
 
 // capacityWait is a waiting opener's place in the capacity line: what is short, its place
-// counted from one, and when to ask again.
+// counted from one, when to ask again, and what its alternatives are searched from (offer,
+// nil for none; waitAlternatives).
 type capacityWait struct {
 	resource   callrules.Dimension
 	position   int
 	retryAfter time.Duration
+	offer      *waitOffer
 }
 
-// answer is the opener's reply while it waits.
+// waitOffer is a waiting opener's decision as its alternatives need it (Ruling 29): the
+// call's shape and whether it is a private visit, the capacity and the claims of the
+// openers ahead of it (claimsAhead) it was judged against, the deployable's policy (its
+// horizon), and the moment it was decided at.
+type waitOffer struct {
+	roomID     string
+	private    bool
+	sh         openingShape
+	capacity   callrules.Capacity
+	claims     []callrules.Hold
+	policy     callrules.Policy
+	start, now time.Time
+}
+
+// answer is the opener's reply while it waits. Its alternatives are added once the gates
+// are released (waitAlternatives).
 func (w capacityWait) answer() callrules.JoinResult {
 	return callrules.JoinResult{Outcome: callrules.OutcomeQueue, Reason: capacityReason, Position: w.position, RetryAfter: w.retryAfter, Resource: string(w.resource)}
 }
 
 // openerWaitAnswer is the reply to anybody else waiting in a call whose opener waits for
 // capacity: the call's place in the capacity line (behind the whole line when its opener's
-// place lapsed), and to ask again in capacityRetryFloor. It names no Resource: only the
-// opener's own poll asks the ledger.
-func openerWaitAnswer(line []string, roomID string) callrules.JoinResult {
+// place lapsed), and to ask again in capacityRetryFloor, or in half the deployable's
+// QueueEntryTTL when that is shorter. It names no Resource and offers no alternatives: only
+// the opener's own poll asks the ledger.
+//
+// AT MOST HALF THE PLACE'S LIFETIME AFTER THE ADMISSION (review Minor 12). While the call
+// waits, its entries live at least 60 seconds (queueEntryLifetime); once the opener is
+// admitted they live the deployable's QueueEntryTTL again, which may be as short as 10
+// seconds. A waiter told 30 seconds would then find its place lapsed on the poll after the
+// admission and ask again at the back of the line. Told half the lifetime, a waiter who asks
+// when told keeps its place on either side of the admission (refreshPoll records its polls
+// at least every half lifetime, or every minute when that is sooner).
+func openerWaitAnswer(line []string, roomID string, policy callrules.Policy) callrules.JoinResult {
 	position := slices.Index(line, roomID)
 	if position < 0 {
 		position = len(line)
 	}
-	return callrules.JoinResult{Outcome: callrules.OutcomeQueue, Reason: capacityReason, Position: position + 1, RetryAfter: capacityRetryFloor}
+	return callrules.JoinResult{Outcome: callrules.OutcomeQueue, Reason: capacityReason, Position: position + 1, RetryAfter: min(capacityRetryFloor, policy.QueueEntryTTL/2)}
 }
 
 // holdOpening is an opening's ledger decision (the file note). The caller holds the
@@ -443,7 +507,9 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 		if at, ok := firstWholeFit(beside, start, start.Add(ceiling), sh, capacity); ok {
 			retry = min(retryAfterFit(at, ok, now, ceiling), ceiling)
 		}
-		return openingDecision{wait: &capacityWait{resource: dim, position: len(line) + 1, retryAfter: retry}}, nil
+		return openingDecision{wait: &capacityWait{resource: dim, position: len(line) + 1, retryAfter: retry, offer: &waitOffer{
+			roomID: o.roomID, private: o.privateRoomID != "", sh: sh, capacity: capacity, claims: claims, policy: policy, start: start, now: now,
+		}}}, nil
 	}
 
 	// A refusal: every hold that can overlap a window starting in the span alternatives
@@ -457,18 +523,10 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 	}
 	wide = append(wide, claims...)
 	at, ok := firstWholeFit(wide, start, start.Add(alternativeSpan), sh, capacity)
-	retry := retryAfterFit(at, ok, now, alternativeSpan)
-	var refusal *callrules.Refusal
-	if o.privateRoomID == "" {
-		booked := bookingRow{ID: o.roomID, SiteID: site.SiteID, Start: start, End: w.End}
-		refusal, _ = bookingCapacityRefusal(dim, wide, booked, callrules.BookingHoldWindow(start, w.End), sh.load, capacity, now, policy).(*callrules.Refusal)
-	} else {
-		refusal = &callrules.Refusal{Class: callrules.ErrConflict, Resource: string(dim)}
-		for _, t := range callrules.NextFits(wide, start, sh.minutes, sh.load, capacity, alternativeStep, alternativeSpan, alternativeLimit) {
-			refusal.Alternatives = append(refusal.Alternatives, callrules.Alternative{StartsAt: t, Minutes: sh.minutes, Transcription: sh.load.TalkLoad > 0})
-		}
+	refusal := &callrules.Refusal{
+		Class: callrules.ErrConflict, Resource: string(dim), RetryAfter: retryAfterFit(at, ok, now, alternativeSpan),
+		Alternatives: openingAlternatives(dim, wide, o.privateRoomID != "", sh, capacity, start, now, policy),
 	}
-	refusal.RetryAfter = retry
 	if fitsNow < 10 {
 		// An agent's watch with nothing free now: nobody would wait for it.
 		refusal.Reason = callrules.ReasonCapacityFull
@@ -483,12 +541,28 @@ func (s *Service) holdOpening(ctx context.Context, site callrules.SiteRef, o roo
 
 // capacityTurn is a waiting opener's turn at the ledger, on its own poll (the file note's
 // line): its whole window from now beside the holds and the claims of the openers ahead of
-// it. When it fits, the hold is written and then the room, which stops waiting from now
+// it, and a seat for it on its media server (seatable, serverLoad.seatsOpener). When both
+// hold, the hold is written and then the room, which stops waiting from now
 // (capacityAdmittedAt) and, when its funding counts from its call's start, has its deadline
 // set to now + its length; the room as written is returned. Otherwise the opener's wait.
 // The caller holds capacityGates beside the room's and server's gates and read the room
-// and load fresh under them.
-func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room roomRow, policy callrules.Policy, load serverLoad, line []string, now time.Time) (roomRow, *capacityWait, error) {
+// and load fresh under them, and asked seatable from that load.
+//
+// THE MEDIA SERVER IS ASKED TOO (Ruling 28; design, "Instant starts wait in line": the
+// whole window must fit "both the ledger and the media server's free seats", and the time
+// limit is set at that admission). Admitted on the ledger alone, an opener whose server is
+// full would wait in the server's line with its hold written and its time running, which
+// the waiting screen's promise ("Its time starts when you're in") forbids. So when the
+// ledger fits and the server cannot seat the opener, nothing is written: no hold, no
+// admission, no deadline. The opener is told seats are short (the media server's are) and
+// to ask again in capacityRetryFloor, since a media seat frees when somebody leaves, which
+// no hold predicts, and is offered no alternatives: the ledger would offer now. Asked from
+// the load the caller read under the server's gate, which every admission on the server
+// holds, so the poll that admits finds the seat this found. What it costs: the opener keeps
+// its place in the capacity line but not in the server's line, so a later arrival on the
+// server can take a freed seat first (the file note's known limits). Regression test:
+// TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt.
+func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room roomRow, policy callrules.Policy, load serverLoad, line []string, seatable bool, now time.Time) (roomRow, *capacityWait, error) {
 	capacity, err := s.capacityOn(memql.ContextWithFreshRead(ctx), room.SiteID)
 	if err != nil {
 		return room, nil, err
@@ -513,12 +587,19 @@ func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room
 		return room, nil, err
 	}
 	beside := append(narrow, claims...)
+	offer := &waitOffer{roomID: room.ID, private: room.private(), sh: sh, capacity: capacity, claims: claims, policy: policy, start: start, now: now}
 	if dim, fits := callrules.Shortfall(beside, w, sh.load, capacity); !fits {
 		retry := ceiling
 		if at, ok := firstWholeFit(beside, start, start.Add(ceiling), sh, capacity); ok {
 			retry = min(retryAfterFit(at, ok, now, ceiling), ceiling)
 		}
-		return room, &capacityWait{resource: dim, position: spot + 1, retryAfter: retry}, nil
+		return room, &capacityWait{resource: dim, position: spot + 1, retryAfter: retry, offer: offer}, nil
+	}
+	if !seatable {
+		// No offer: the ledger has room for the whole call now, so every time it would
+		// offer starts now, and what is short is the media server's seats, which free when
+		// somebody leaves and which no hold predicts (waitAlternatives).
+		return room, &capacityWait{resource: callrules.DimSeats, position: spot + 1, retryAfter: capacityRetryFloor}, nil
 	}
 	if err := s.store.putHold(ctx, holdRow{
 		HoldID: roomHoldID(room.ID), Pool: mediaPool, SiteID: room.SiteID, Kind: "room", SourceID: room.ID, Window: w, Load: sh.load,
@@ -536,6 +617,103 @@ func (s *Service) capacityTurn(ctx context.Context, site callrules.SiteRef, room
 	}
 	room.CapacityWaiting, room.CapacityAdmittedAt, room.Version = false, start, version
 	return room, nil, nil
+}
+
+// admittedLifetimes is ttls once roomID is admitted, for the decision that admits it: each
+// of the call's entries keeps, for that decision, the lifetime it had while the call waited
+// (queueEntryLifetime), so an entry alive a moment ago is not lapsed by the admission
+// itself. The ones that lapsed while it waited were split out before.
+func admittedLifetimes(ttls func(roomRow) time.Duration, roomID string) func(roomRow) time.Duration {
+	return func(r roomRow) time.Duration {
+		if r.ID == roomID {
+			return max(ttls(r), 2*capacityRetryFloor)
+		}
+		return ttls(r)
+	}
+}
+
+// seatsOpener reports whether the media server would seat a waiting call's opener were the
+// call admitted now (Ruling 28, capacityTurn): the call's entries back in the server's line
+// at their own arrivals (admittedLifetimes), the opener's own entry where it stands, or a new
+// one at the back when its place lapsed (placeOf), and DecideJoin over the free seats after
+// the line ahead of it, as the admitting poll then decides it (answerWaiting). The opener's
+// seat is the room's host seat, so it passes any lock. It writes nothing and changes nothing
+// of l: the rooms are cloned before the call's is marked admitted.
+func (l serverLoad) seatsOpener(room roomRow, opener seatRow, policy callrules.Policy, ttls func(roomRow) time.Duration, now time.Time) bool {
+	room.CapacityWaiting = false
+	admitted := l
+	admitted.rooms = maps.Clone(l.rooms)
+	admitted.rooms[room.ID] = room
+	live, held, _ := admitted.queue(now, admittedLifetimes(ttls, room.ID))
+	_, _, _, position := admitted.placeOf(room, opener.ID, live, held, now)
+	ask := callrules.JoinAsk{Kind: fundedSeatKind(room, callrules.SeatKind(opener.Kind)), Host: opener.passesLock()}
+	return callrules.DecideJoin(admitted.roomState(room), ask, policy, admitted.free()-position).Outcome == callrules.OutcomeAdmit
+}
+
+// openingAlternatives is the next times a call of shape sh, opened at start, could have its
+// whole length instead, beside holds, which must hold every hold the search can meet (the
+// caller reads [start - ScheduledCallOpensEarly, start + alternativeSpan + its length)). A
+// call that can be booked is offered the times it can be booked (bookingAlternatives: its
+// hold opening ten minutes early, never past the horizon, and for a transcribed call short
+// of talk load alone, first the same call now without transcription, judged over the window
+// it would hold now). A private visit is never booked and its length and its transcription
+// are its saved room's, so it is offered the next times the whole visit fits if it is
+// started then, transcribed as it is, and nothing shorter or untranscribed (the owner
+// changes the saved room for that). Used by an opening's refusal and a waiting opener's
+// answer alike (waitAlternatives), so both offer the same times.
+func openingAlternatives(dim callrules.Dimension, holds []callrules.Hold, private bool, sh openingShape, capacity callrules.Capacity, start, now time.Time, policy callrules.Policy) []callrules.Alternative {
+	w := sh.window(start)
+	if !private {
+		return bookingAlternatives(dim, holds, start, w.End, w, sh.load, capacity, now, policy)
+	}
+	var out []callrules.Alternative
+	for _, t := range callrules.NextFits(holds, start, sh.minutes, sh.load, capacity, alternativeStep, alternativeSpan, alternativeLimit) {
+		out = append(out, callrules.Alternative{StartsAt: t, Minutes: sh.minutes, Transcription: sh.load.TalkLoad > 0})
+	}
+	return out
+}
+
+// waitAlternatives is what a waiting opener is offered beside its wait (Ruling 29): up to
+// three next times its whole call fits, searched as an opening's refusal searches them
+// (openingAlternatives), over every hold the search can meet and the claims of the openers
+// ahead of it as its decision saw them. A claim whose opener has since been admitted is
+// that opener's hold, under the same id, and is counted once. The wait's RetryAfter is a
+// poll hint, capped at half the place's lifetime, and a client cannot read holds, so this
+// is how a waiting host learns when the call could be booked instead (Callkey's "Schedule
+// for" offer). A wait with no offer is answered with none: an opener the ledger has room
+// for, waiting for a seat on its media server (capacityTurn), would be offered now.
+//
+// READ OUTSIDE THE GATES, once the decision has released them. The read spans 14 days of
+// holds, and holding commerceGlobalGate across it -- the gate every opening, admission and
+// booking on the installation waits for -- on every waiting opener's poll would slow every
+// other decision. So the offer can be a moment stale. It is an offer: a booking made from
+// it is judged again under its own gates (reserveBooking). A read that fails omits the
+// offer and keeps the answer: the wait was decided and written under the gates, and
+// failing the opener's poll for an optional offer would cost the opener its answer for
+// nothing. Nothing is offered from a ledger that could not be read.
+func (s *Service) waitAlternatives(ctx context.Context, w *capacityWait) []callrules.Alternative {
+	if w == nil || w.offer == nil {
+		return nil
+	}
+	o := w.offer
+	length := time.Duration(o.sh.minutes) * time.Minute
+	holds, err := s.standingHolds(ctx, o.roomID, "", callrules.Interval{
+		Start: o.start.Add(-callrules.ScheduledCallOpensEarly), End: o.start.Add(alternativeSpan + length),
+	})
+	if err != nil {
+		s.logger.Warn("calls: a waiting opener's alternatives could not be read; its answer offers none", "component", pluginName, "err", err)
+		return nil
+	}
+	read := make(map[string]bool, len(holds))
+	for _, h := range holds {
+		read[h.ID] = true
+	}
+	for _, c := range o.claims {
+		if !read[c.ID] {
+			holds = append(holds, c)
+		}
+	}
+	return openingAlternatives(w.resource, holds, o.private, o.sh, o.capacity, o.start, o.now, o.policy)
 }
 
 // codeGuestPassesLock reports whether a waiting seat that came in by a private room's code
@@ -592,9 +770,13 @@ func uniqueGates(keys ...string) []string {
 
 // waitingAsk is what a waiting seat's request brings to its decision (answerWaiting):
 // whether the caller holds capacityGates, so the call's opener may take its ledger turn,
-// and whether the request passes the call's lock itself (a code guest's join with its
-// code, an approved agent in a private call), as a new join of the same kind would.
+// whether the request passes the call's lock itself (a code guest's join with its code, an
+// approved agent in a private call), as a new join of the same kind would, and where to put
+// the opener's wait when the answer is that wait (waited, nil when the caller offers no
+// alternatives), so the caller can add the opener's alternatives once the gates are
+// released (waitAlternatives).
 type waitingAsk struct {
 	ledger bool
 	passes bool
+	waited *capacityWait
 }

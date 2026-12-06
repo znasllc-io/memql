@@ -1650,12 +1650,17 @@ func TestCallsRepliesSpeakLowerCamel(t *testing.T) {
 
 	// A call whose opener waits for the capacity ledger answers its place with the
 	// resource that is short (integrations/calls capacity_open.go), beside the place and
-	// when to ask again.
-	t.Run("a wait for capacity names the short resource", func(t *testing.T) {
+	// when to ask again, and the next times the whole call fits in a capacity refusal's
+	// shape (Ruling 29): here, short of talk load, the same call now without transcription
+	// first.
+	t.Run("a wait for capacity names the short resource and the next times it fits", func(t *testing.T) {
 		rig := newCallsRig(t)
-		rig.svc.refusals["Queue"] = callsFakeRefusal{result: calls.JoinResult{Outcome: calls.OutcomeQueue, Reason: "capacity", RetryAfter: 5 * time.Minute, Position: 1, Resource: "seats"}}
+		at := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+		rig.svc.refusals["Queue"] = callsFakeRefusal{result: calls.JoinResult{Outcome: calls.OutcomeQueue, Reason: "capacity", RetryAfter: 5 * time.Minute, Position: 1, Resource: "talk_load",
+			Alternatives: []calls.Alternative{{StartsAt: at, Minutes: 30}, {StartsAt: at.Add(75 * time.Minute), Minutes: 30, Transcription: true}}}}
 		rec := rig.get("/calls/queue", rig.secrets.hostSession)
-		assertCallsReply(t, rec, http.StatusOK, `{"outcome":"queue","reason":"capacity","host":false,"retryAfterMs":300000,"position":1,"resource":"seats"}`)
+		assertCallsReply(t, rec, http.StatusOK, `{"outcome":"queue","reason":"capacity","host":false,"retryAfterMs":300000,"position":1,"resource":"talk_load",`+
+			`"alternatives":[{"startsAt":"2026-11-20T12:00:00Z","minutes":30,"transcription":false},{"startsAt":"2026-11-20T13:15:00Z","minutes":30,"transcription":true}]}`)
 	})
 
 	t.Run("a started call", func(t *testing.T) {

@@ -280,27 +280,73 @@ still refused for money or admission, by the checks before this one.
    then, and never a shorter configuration.
 4. **Nothing is free for even 10 minutes**: the room opens with no hold, marked
    `capacityWaiting`, and its opener waits in the capacity line (`queue`, reason
-   `capacity`, `resource` naming what is short, `position` and `retryAfterMs`). A
-   `start_waited` capacity event is counted once, at the opening, never on a poll. An
-   agent's camera watch is the exception: nobody would wait for it, so it is refused
-   `409` `capacity_full` with `retryAfterMs`, and it opens nothing and sets nothing aside
-   (the agent's delegated operation stays reserved for a retry of the same operation).
+   `capacity`, `resource` naming what is short, `position`, `retryAfterMs` and up to three
+   `alternatives`, the next times the whole call fits: below). A `start_waited` capacity
+   event is counted once, at the opening, never on a poll. An agent's camera watch is the
+   exception: nobody would wait for it, so it is refused `409` `capacity_full` with
+   `retryAfterMs`, and it opens nothing and sets nothing aside (the agent's delegated
+   operation stays reserved for a retry of the same operation).
 
 A plain start answers the wait in its own reply. A configured start and a private visit
 answer through the opener's poll that follows, with the same fields. An owner entering a
 visit waits like any opener.
 
+**What a waiting opener is offered.** The opener's own answer, at the opening and on every
+poll of its own, carries up to three `alternatives`, each `{startsAt, minutes,
+transcription}` as on a capacity refusal: the next times its whole call fits, searched as a
+refusal's are, in 15-minute steps over the next 14 days and never past the deployable's
+`scheduleHorizon`, beside every hold the search can meet and what the openers ahead of it
+in the line would take. A call that can be booked is offered the times it can be booked,
+its hold opening ten minutes early as a booking's does; a private visit, which cannot be
+booked, is offered the times its whole visit fits if it is started then. The holds are read
+once the decision is made and its gates released, so an offer can be a moment out of date,
+and a booking made from one is judged again. When they cannot be read, the answer carries
+no `alternatives` and is otherwise the same. Nobody else's answer carries any, and neither
+does an opener the ledger has room for that waits only for a media seat (below).
+
+**Starting without transcription instead.** `resource` names the first dimension that is
+short over the call's whole length, asking seats first, then calls, then talk load, so a
+`talk_load` wait means the seats and the calls fit. The first alternative offered to such
+an opener of a transcribed call is the same call now without transcription (`startsAt`
+now, `transcription` false). A page that offers it takes it with three requests, in this
+order:
+
+1. `POST /leave` with `{}` on the opener's session: the opener leaves its waiting call.
+2. `POST /account` with `quote_call` and the same configuration, without `transcription`.
+3. `POST /start` with the new `quoteId`, a new `idempotencyKey`, `name` and `confirm`.
+
+When nobody else waits in the call, the leave ends it at once (`empty`) and the money set
+aside for it is released, so the new start is decided like any other. When somebody else
+already waits in it, as a guest who came by its link does, the leave starts the host-left
+countdown instead (`hostLeftGrace`, 5 minutes): the waiting call stays open with its money
+still set aside, and the new start is refused `409` `key_in_call` until the countdown ends
+the call, which releases the money. The new call has links of its own. A page that offers
+the change should say so before it leaves the call.
+
 **The capacity line.** The openers waiting for capacity on a media server stand in that
 server's queue order. A waiting opener is let in on its own poll (`GET /queue`, or a join
-again on its own seat) when it is first among the waiters whose whole window fits: every
-opener ahead whose whole window fits now claims it, and the poller's must fit beside the
-holds and those claims. An opener too big for what is free therefore does not block a
-smaller one behind it, nobody behind takes what an opener ahead gets on its next poll, and
-a new start stands behind the whole line. Only the opener's own seat takes the turn.
-Everyone else who comes to a waiting call (a guest by link, a guest by a private room's
-code, an approved agent) waits with it, answered `queue`, reason `capacity` and no
-`resource`, and comes in by their own poll once the opener is admitted. A host who comes
-back to the call on another session waits with them.
+again on its own seat) when it is first among the waiters whose whole window fits and its
+media server has a seat for it: every opener ahead whose whole window fits now claims it,
+the poller's must fit beside the holds and those claims, and the server's own line must
+seat the opener were the call admitted then. An opener too big for what is free therefore
+does not block a smaller one behind it, nobody behind takes what an opener ahead gets on
+its next poll, and a new start stands behind the whole line. Only the opener's own seat
+takes the turn. Everyone else who comes to a waiting call (a guest by link, a guest by a
+private room's code, an approved agent) waits with it, answered `queue`, reason
+`capacity`, no `resource` and no `alternatives`, and comes in by their own poll once the
+opener is admitted. A host who comes back to the call on another session waits with them.
+A guest by a private room's code waits in this line, not at the visit's lock: its own poll
+passes the lock as its join did (see [Who may take a seat](#who-may-take-a-seat)).
+
+**An opener whose media server is full.** When the ledger has room for the whole call but
+the call's media server has no seat for its opener, the opener is not admitted, and
+nothing is written: no hold, no admission and no deadline. It is answered `queue`, reason
+`capacity`, `resource` `seats` (the media server's), no `alternatives` (the ledger would
+offer now) and `retryAfterMs` 30 seconds, since a media seat frees when somebody leaves,
+which no hold predicts. Its call's time starts once it is in, as the waiting screen says,
+never while it waits for the server. It keeps its place in the capacity line but not in the
+media server's own line, so somebody who comes to the server later can take the first seat
+that frees.
 
 The admission writes the hold, from now for the call's length, and then the room
 (`capacityWaiting` false, `capacityAdmittedAt` set), so a crash between the two leaves a
@@ -312,19 +358,40 @@ plus the call's length when it is admitted; every other limit counted from a cal
 admission. A waiting call is never processed.
 
 **When to ask again.** Every capacity answer to a start carries `retryAfterMs`, except
-the refusal of a call larger than the whole installation, which no wait changes. For a
-wait, it is the time until the opener's whole window first fits beside what is held, an
-exact time because the load falls only when a hold ends, at least 30 seconds and
-otherwise at most half the deployable's `queueEntryTtl`, so an opener who asks when told
-keeps its place.
-Every queue entry of a waiting call lives at least 60 seconds whatever `queueEntryTtl`
-says, so the shortest answer still keeps it. For a refusal, it is the time until the whole
-call first fits over the 14 days alternatives are searched in (14 days when nothing fits
+the refusal of a call larger than the whole installation, which no wait changes. For an
+opener waiting on the ledger, it is the time until its whole window first fits beside what
+is held, an exact time because the load falls only when a hold ends, at least 30 seconds
+and otherwise at most half the deployable's `queueEntryTtl`, so an opener who asks when
+told keeps its place. Every queue entry of a waiting call lives at least 60 seconds
+whatever `queueEntryTtl` says, so the shortest answer still keeps it. An opener waiting
+only for a media seat is told 30 seconds. Everyone else waiting in the call is told 30
+seconds, or half `queueEntryTtl` when that is shorter: once the opener is admitted, their
+places live `queueEntryTtl` again, and a waiter told 30 seconds would find its place lapsed
+on its first poll after the admission. For a refusal, it is the time until the whole call
+first fits over the 14 days alternatives are searched in (14 days when nothing fits
 there), at least 30 seconds.
 
-The room row records the wait in `capacityWaiting` and `capacityAdmittedAt`. Regression
-tests: `integrations/calls/capacity_open_db_test.go`, whose note lists them, among them
-`TestOpenCallLimitIsTheLedgers`.
+The room row records the wait in `capacityWaiting` and `capacityAdmittedAt`; a room that
+never waited carries neither.
+
+**Rolling updates and rolling back.** An engine that predates these two fields refuses
+every write to a room that carries them (a room's schema admits no field it does not
+declare, and a write validates the merged row), and the room carries them for good. During
+a rolling update an older replica therefore cannot admit, end or settle a call that waited,
+and after a rollback no replica can: roll back only once every call that waited has ended
+and settled. An engine that predates the ledger also writes no holds, so the ledger does not
+count the calls an older replica opens during the roll. **Not verified against an older
+replica:** read from the code, and no test runs two versions side by side.
+
+Regression tests are in `integrations/calls/capacity_open_db_test.go`, listed in the note of
+`capacity_open.go`; among them `TestOpenCallLimitIsTheLedgers`,
+`TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt`,
+`TestAWaitingOpenerIsOfferedTheNextTimesItsWholeCallFits`,
+`TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime` and
+`TestStartingAWaitingCallWithoutTranscription`. A private room's code guest:
+`TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock`
+(`private_code_db_test.go`). A booking's alternatives:
+`TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills` (`capacity_booking_db_test.go`).
 
 ### Hosts
 
@@ -955,10 +1022,15 @@ date or the booking's start date in UTC. `POST /host` with
 returns `{"title":"Review"}` only for the current occupying host. The identity
 prevents an old tab from renaming another call after its cookie changes. A
 join's answer is
-`{outcome, url, pass, identity, host, expiresInMs, retryAfterMs, position, reason}`:
+`{outcome, url, pass, identity, host, expiresInMs, retryAfterMs, position, reason, resource, alternatives}`:
 `admit` with the media server's address, the pass and the seat's media identity, or
 `wait` (behind the lock) or `queue` (with the place, counted from one), each with when to
-ask again, in `Retry-After` too. A host's roster:
+ask again, in `Retry-After` too. `resource` and `alternatives` are on a waiting opener's
+own `queue` answer whose reason is `capacity`, and on no other answer
+([Opening a call holds capacity](#opening-a-call-holds-capacity)): `resource` names what
+is short (`seats`, `calls` or `talk_load`), and `alternatives`, when present, are up to
+three next times the whole call fits, each `{startsAt, minutes, transcription}`. A host's
+roster:
 
 ```json
 "roster": {
@@ -1798,9 +1870,19 @@ reaches it.
   than six seconds answers `502` `failed`.
 - The capacity line of [waiting openers](#opening-a-call-holds-capacity) is kept per media
   server while the ledger is one pool for the installation, so with more than one server
-  the openers waiting on different servers are not ordered against each other. The ledger
-  also decides before a media server's own line: an admitted call whose server is full
-  waits there with its time running.
+  the openers waiting on different servers are not ordered against each other. An opener
+  the ledger has room for but its media server cannot seat keeps its place in the capacity
+  line, not in the server's own line, so somebody who comes to the server later can take
+  the first seat that frees.
+- A waiting opener's `alternatives` are read after its decision, outside the gates every
+  capacity decision holds, so they can be a moment out of date; a booking made from one is
+  judged again. A call with no configuration is offered booking times of its own
+  open-ended length, a day, which a deployable whose bookings are shorter
+  (`maxScheduledMinutes`) refuses, as an opening's refusal already offers them.
+- A host who takes the offer to start a waiting transcribed call without transcription
+  while somebody waits in it leaves the waiting call open on its host-left countdown, with
+  its money set aside, and the new start is refused `key_in_call` until the countdown ends
+  it (up to `hostLeftGrace`, 5 minutes).
 - Only a waiting call's opener, on the seat that opened it, takes the call's turn at the
   ledger. A host who comes back on another session waits with the guests, and a call whose
   opener's session is gone is left to its countdown. A waiting opener's poll that cannot
@@ -2918,7 +3000,11 @@ the start of a source (`startResource`). It admits only:
 - **A current room-code guest, only while a human owner seat is present.** The code,
   generation, expiry and free guest place are rechecked under the room gate. Replacement,
   disable, expiry and owner departure remove those guests; owner absence never treats the
-  hosting agent as the human owner.
+  hosting agent as the human owner. A code guest who waits to come in (behind a full media
+  server, or in a visit whose owner waits for capacity) passes the visit's lock on its own
+  polls as its join did, while its code is still the room's and has not expired and an
+  owner seat is in the visit or still waits to come in (`codeGuestPassesLock`), so it waits
+  in the line for a seat, never behind the lock its code opens.
 
 Everybody else is refused before a seat, a session or a guest Callkey is written and
 before the join attempt is counted, with the `404` a link that opens nothing gets and
@@ -2932,7 +3018,7 @@ not what refuses it (`TestPrivateRow17APageThatOnlyHidesAButton`).
 | A private call | How it is held |
 |---|---|
 | has no link | A visit is created with no guest or host link and its row stores no digest of one. A start answers no token. Every token of a link's shape finds nothing. Link recovery (`invitation_link`) and an email invitation (`invite`) are refused `403` `private_room`. |
-| lets nobody wait to be let in | Nothing but the rule writes a seat, so a newcomer gets not even a waiting one. The call is stored locked and refuses `unlock` and `admit` (`403` `private_room`). The media server's own line, when it has no seat free, still applies to the owner. |
+| lets nobody wait to be let in | Nothing but the rule writes a seat, so a newcomer gets not even a waiting one. The call is stored locked and refuses `unlock` and `admit` (`403` `private_room`). The media server's own line, when it has no seat free, still applies to the owner and to a code guest. |
 | never hands hosting to another Callkey | Human owner seats host. A room-approved agent hosts only its unattended watch and is non-hosting beside the owner. There is no host link or hand-over to another key holder. |
 | is open only while its owner is in it | See [How a visit ends](#how-a-visit-ends). |
 | is not booked | A private quote is refused by `schedule` and `reschedule` (`403` `private_room`), so there is no booking, no booking page and no calendar file. |
@@ -3039,6 +3125,11 @@ by side.
 - Before rolling back to a version without private rooms, turn the switch off and let
   the open visits end. Expect `callsPolicySet` to fail on the older version for a
   deployable whose policy row carries `privateRooms`.
+- A visit whose owner waited for capacity carries `capacityWaiting`, and
+  `capacityAdmittedAt` once admitted, as the room of every call that waited does. An
+  engine that predates those fields cannot write that room, so an older replica cannot
+  admit, end or settle the visit, and before a rollback every call that waited must have
+  ended and settled ([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 
 ### Regression tests
 
@@ -3325,6 +3416,9 @@ still run beside this one:
   computed over the request as decoded, which includes the field on an updated
   engine and cannot on an older one, so they differ across versions for such a
   body and its retry replays only on an updated replica.
+- An older replica cannot write the room of a call that waited for capacity, which
+  carries `capacityWaiting` and, once admitted, `capacityAdmittedAt`: it cannot admit,
+  end or settle such a call ([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 
 None of these can begin once every replica runs this version.
 

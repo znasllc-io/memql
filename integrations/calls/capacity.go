@@ -47,7 +47,8 @@ import (
 // Tests: capacity_test.go (parsing, the lower-of rule). capacityOn itself is the thin
 // join of the store read to capacityFrom and is exercised with the ledger tests
 // (capacity_booking_db_test.go, capacity_open_db_test.go: TestOpenCallLimitIsTheLedgers
-// holds MaxOpenCalls to the ledger).
+// holds MaxOpenCalls and MaxParticipants to the ledger, a start over either waiting with
+// the dimension named and never refused call_capacity).
 
 // EnvTranscriptionTalkers is the speech worker's capacity: decimal talkers it can
 // transcribe at once. Unset means none, so no transcribed call fits a ledger booking.
@@ -177,14 +178,25 @@ const (
 // near-term time is refused like a new booking. The previous generation's hold is
 // removed by the caller after the row is written (releaseBooking).
 //
-// WHAT A REFUSAL OFFERS. A booking's hold opens ScheduledCallOpensEarly before its
-// start (BookingHoldWindow), so alternatives are searched over HOLD windows and the
-// early minutes are added back to each result: a candidate that would run its early
-// minutes into a neighbour's hold is never offered. When talk load alone is short and
-// the call is transcribed, the first alternative is the same time without
-// transcription, if that fits. The search reads only holds; it does not look at the
-// key's own bookings or its calendar, which the caller's other checks already passed
-// for the requested time.
+// WHAT A REFUSAL OFFERS (bookingAlternatives). A booking's hold opens
+// ScheduledCallOpensEarly before its start (BookingHoldWindow), so alternatives are
+// searched over HOLD windows and the early minutes are added back to each result: a
+// candidate that would run its early minutes into a neighbour's hold is never offered.
+// When talk load alone is short and the call is transcribed, the first alternative is the
+// same time without transcription, if that fits. The search reads only holds; it does not
+// look at the key's own bookings or its calendar, which the caller's other checks already
+// passed for the requested time.
+//
+// THE ALTERNATIVES ARE JUDGED OVER EVERY HOLD THEY CAN MEET (Ruling 27). The decision
+// reads only the holds over the asked window, but a hold that misses that window can
+// still fill a later time the search would offer, and a refusal that offered it would
+// send the person round to a booking this same check then refuses. So a refusal reads the
+// holds again over the whole search: from the asked hold window's start to the last
+// candidate's end (alternativeSpan past it, plus the call's hold length). One more index
+// range read, on a refusal only; the decision stays on the asked window, which the wide
+// read could not change. A wide read that fails fails the booking, as the narrow one does:
+// an answer is never built on a ledger that could not be read. Regression test:
+// TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills.
 //
 // The hold is written with a deterministic id, so a retried booking is the same row.
 func (s *Service) reserveBooking(ctx context.Context, b bookingRow, demand callrules.Load, now time.Time, policy callrules.Policy) (holdRow, error) {
@@ -203,16 +215,15 @@ func (s *Service) reserveBooking(ctx context.Context, b bookingRow, demand callr
 		if err != nil {
 			return holdRow{}, err
 		}
-		holds := make([]callrules.Hold, 0, len(rows))
-		for _, r := range rows {
-			if r.Kind == "booking" && r.SourceID == b.ID {
-				continue
-			}
-			holds = append(holds, callrules.Hold{ID: r.HoldID, Window: r.Window, Load: r.Load, Overrun: r.Overrun})
-		}
-		if dim, fits := callrules.Shortfall(holds, window, demand, capacity); !fits {
+		if dim, fits := callrules.Shortfall(holdsExcept(rows, b.ID), window, demand, capacity); !fits {
 			s.noteCapacityEvent(ctx, "booking_refused", string(dim), b.SiteID, now)
-			return holdRow{}, bookingCapacityRefusal(dim, holds, b, window, demand, capacity, now, policy)
+			wide, err := s.store.holdsOverlapping(ctx, mediaPool, callrules.Interval{
+				Start: window.Start, End: window.Start.Add(alternativeSpan + window.End.Sub(window.Start)),
+			})
+			if err != nil {
+				return holdRow{}, err
+			}
+			return holdRow{}, bookingCapacityRefusal(dim, holdsExcept(wide, b.ID), b, demand, capacity, now, policy)
 		}
 	}
 	if err := s.store.putHold(ctx, hold); err != nil {
@@ -271,13 +282,7 @@ func (s *Service) slotsThatFit(ctx context.Context, siteID, except string, now t
 	if err != nil {
 		return nil, err
 	}
-	holds := make([]callrules.Hold, 0, len(rows))
-	for _, r := range rows {
-		if except != "" && r.Kind == "booking" && r.SourceID == except {
-			continue
-		}
-		holds = append(holds, callrules.Hold{ID: r.HoldID, Window: r.Window, Load: r.Load, Overrun: r.Overrun})
-	}
+	holds := holdsExcept(rows, except)
 	fits := make([]time.Time, 0, len(slots))
 	for _, start := range slots {
 		if callrules.InNearTerm(now, start, policy.CapacityNearTerm) {
@@ -290,36 +295,66 @@ func (s *Service) slotsThatFit(ctx context.Context, siteID, except string, now t
 	return fits, nil
 }
 
-// bookingCapacityRefusal is the capacity_full answer for a booking: the short
-// dimension and up to three other times the same call would fit (reserveBooking).
-func bookingCapacityRefusal(dim callrules.Dimension, holds []callrules.Hold, b bookingRow, window callrules.Interval, demand callrules.Load, capacity callrules.Capacity, now time.Time, policy callrules.Policy) error {
-	minutes := int(b.End.Sub(b.Start) / time.Minute)
-	transcribed := demand.TalkLoad > 0
-	refusal := &callrules.Refusal{
-		Class: callrules.ErrConflict, Reason: callrules.ReasonCapacityFull, Resource: string(dim),
-		Detail: "the time asked for is full: " + string(dim) + " would run out",
+// holdsExcept is rows as the rules read them, without the holds of the booking except
+// (every generation; "" leaves none out): a booking or a move is never judged against its
+// own holds.
+func holdsExcept(rows []holdRow, except string) []callrules.Hold {
+	holds := make([]callrules.Hold, 0, len(rows))
+	for _, r := range rows {
+		if except != "" && r.Kind == "booking" && r.SourceID == except {
+			continue
+		}
+		holds = append(holds, callrules.Hold{ID: r.HoldID, Window: r.Window, Load: r.Load, Overrun: r.Overrun})
 	}
+	return holds
+}
+
+// bookingCapacityRefusal is the capacity_full answer for a booking: the short
+// dimension and up to three other times the same call would fit (reserveBooking), judged
+// over holds, which hold every hold the search can meet.
+func bookingCapacityRefusal(dim callrules.Dimension, holds []callrules.Hold, b bookingRow, demand callrules.Load, capacity callrules.Capacity, now time.Time, policy callrules.Policy) error {
+	return &callrules.Refusal{
+		Class: callrules.ErrConflict, Reason: callrules.ReasonCapacityFull, Resource: string(dim),
+		Detail:       "the time asked for is full: " + string(dim) + " would run out",
+		Alternatives: bookingAlternatives(dim, holds, b.Start, b.End, callrules.BookingHoldWindow(b.Start, b.End), demand, capacity, now, policy),
+	}
+}
+
+// bookingAlternatives is up to three other times a call from start to end, of demand, can
+// be booked beside holds (reserveBooking's note): searched in 15-minute steps over its
+// HOLD window, which opens ScheduledCallOpensEarly before its start, for up to 14 days and
+// never past the deployable's horizon (a time the horizon would refuse is never offered),
+// each with its early minutes added back. When talk load alone is short and the call is
+// transcribed, the first is the same time without transcription, when that fits over
+// asked: the window the call would hold at start, which is its hold window for a booking
+// and [start, end) for a call opened now (openingAlternatives). holds must hold every hold
+// that can overlap a candidate: the caller reads the whole search span.
+func bookingAlternatives(dim callrules.Dimension, holds []callrules.Hold, start, end time.Time, asked callrules.Interval, demand callrules.Load, capacity callrules.Capacity, now time.Time, policy callrules.Policy) []callrules.Alternative {
+	minutes := int(end.Sub(start) / time.Minute)
+	transcribed := demand.TalkLoad > 0
+	var out []callrules.Alternative
 	if dim == callrules.DimTalkLoad && transcribed {
 		plain := demand
 		plain.TalkLoad = 0
-		if _, fits := callrules.Shortfall(holds, window, plain, capacity); fits {
-			refusal.Alternatives = append(refusal.Alternatives, callrules.Alternative{StartsAt: b.Start, Minutes: minutes})
+		if _, fits := callrules.Shortfall(holds, asked, plain, capacity); fits {
+			out = append(out, callrules.Alternative{StartsAt: start, Minutes: minutes})
 		}
 	}
 	// Never offer a time the horizon would refuse: the search stops where it ends.
 	span := alternativeSpan
 	if policy.ScheduleHorizon > 0 {
-		span = min(span, now.Add(policy.ScheduleHorizon).Sub(b.Start))
+		span = min(span, now.Add(policy.ScheduleHorizon).Sub(start))
 	}
-	if room := alternativeLimit - len(refusal.Alternatives); room > 0 && span > 0 {
+	if room := alternativeLimit - len(out); room > 0 && span > 0 {
+		window := callrules.BookingHoldWindow(start, end)
 		holdMinutes := int(window.End.Sub(window.Start) / time.Minute)
 		for _, t := range callrules.NextFits(holds, window.Start, holdMinutes, demand, capacity, alternativeStep, span, room) {
-			refusal.Alternatives = append(refusal.Alternatives, callrules.Alternative{
+			out = append(out, callrules.Alternative{
 				StartsAt: t.Add(callrules.ScheduledCallOpensEarly), Minutes: minutes, Transcription: transcribed,
 			})
 		}
 	}
-	return refusal
+	return out
 }
 
 // releaseBooking removes the hold of the booking's current generation, AFTER the

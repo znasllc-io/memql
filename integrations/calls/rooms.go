@@ -8,6 +8,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/id"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 )
@@ -1007,6 +1008,24 @@ func arrival(now time.Time, waiting ...[]callrules.QueueEntry) time.Time {
 		}
 	}
 	return memql.VersionTimeAfter(newest, now)
+}
+
+// placeOf is a waiting seat's entry on the server and its place among live: its own entry
+// while that is still waiting, in line or held (queue), placed by its own arrival, so a held
+// waiter takes back its place when the hold lifts; otherwise a new entry at the back of the
+// line, in the class its call's state gives it now (classFor), as any new ask is. kept says
+// the entry is its own; stored is the row it was read from, nil when it has none waiting.
+func (l serverLoad) placeOf(room roomRow, seatID string, live, held []callrules.QueueEntry, now time.Time) (entry callrules.QueueEntry, stored *queueEntryRow, kept bool, position int) {
+	stored = l.waitingEntryOf(seatID)
+	_, inLine := callrules.Position(live, entryID(stored))
+	_, heldBack := callrules.Position(held, entryID(stored))
+	if kept = inLine || heldBack; kept {
+		entry = stored.rule()
+	} else {
+		arrives := arrival(now, live, held)
+		entry = callrules.QueueEntry{ID: id.NewShortId(), Class: l.classFor(room), EnqueuedAt: arrives, LastPollAt: arrives}
+	}
+	return entry, stored, kept, placeInLine(live, entry)
 }
 
 // placeInLine is where entry stands among the live entries: its zero-based position,

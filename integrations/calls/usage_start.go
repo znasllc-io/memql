@@ -126,7 +126,8 @@ func (s *Service) configuredStartAnswer(ctx context.Context, sess callrules.Sess
 }
 
 // A crash before the final room insert can leave the ordered session/seat/queue
-// writes, and the room's capacity hold, which is written before them (capacity_open.go).
+// writes, and the room's capacity hold, which is written after them, before the room row
+// (service.go openRoom; capacity_open.go).
 // No media token has been issued. Before retrying the same deterministic room id, retire
 // those orphan seats so they cannot become phantom occupants when the room is finally
 // created. The hold needs nothing: the retry's ledger decision leaves the room's own hold

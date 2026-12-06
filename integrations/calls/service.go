@@ -330,9 +330,11 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 		return callrules.StartResult{}, err
 	}
 	ask := joinAsk{name: name, confirm: confirm, asHost: true, pepper: h.pepper, token: strings.TrimSpace(sess.Token)}
+	var wait capacityWait
 	host, seat, err := s.startGated(ctx, h, policy, placed.server, ask, roomOpening{
 		roomID: placed.roomID, identity: identity, keyID: h.row.KeyID, host: true, class: callrules.ClassNewCall, title: title,
 		guestDigest: callrules.Digest(h.pepper, []byte(links.GuestToken)), hostDigest: callrules.Digest(h.pepper, []byte(links.HostToken)),
+		wait: &wait,
 	})
 	if err != nil || host.Outcome == callrules.OutcomeRefuse {
 		return callrules.StartResult{Join: host}, err
@@ -341,6 +343,12 @@ func (s *Service) Start(ctx context.Context, sess callrules.Session, body callru
 		if host, err = s.admittedWithFunding(ctx, h.site.OwnerUserID, h.site.AccountID, placed.server, placed.credential, placed.roomID, seat, policy); err != nil {
 			return callrules.StartResult{}, err
 		}
+	}
+	// An opener that waits for capacity is offered the next times its whole call fits, read
+	// once the gates are released (capacity_open.go waitAlternatives). A configured start
+	// and a private visit answer from their poll (Queue), which adds them the same way.
+	if wait.offer != nil {
+		host.Alternatives = s.waitAlternatives(ctx, &wait)
 	}
 	return callrules.StartResult{Call: links, Join: host}, nil
 }
@@ -621,6 +629,9 @@ type roomOpening struct {
 	// privateRoomID is the saved private room a visit is opened from, or "": an opening
 	// that names one is asked the private seat rule before anything else (openRoom).
 	privateRoomID string
+	// wait receives the opener's wait when it waits for capacity (openRoom), so Start adds
+	// its alternatives once the gates are released; nil offers none.
+	wait *capacityWait
 }
 
 // openRoom decides a new call's first seat and writes the call. The caller holds the new
@@ -824,6 +835,9 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 	}
 	switch {
 	case opening.wait != nil && decision.Outcome == callrules.OutcomeQueue:
+		if o.wait != nil {
+			*o.wait = *opening.wait
+		}
 		return opening.wait.answer(), out, seat, nil
 	case decision.Outcome == callrules.OutcomeQueue:
 		return queued(decision.Reason, position, policy), out, seat, nil
@@ -1019,7 +1033,14 @@ func (s *Service) joinRoom(ctx context.Context, site callrules.SiteRef, room roo
 	if err != nil {
 		return callrules.JoinResult{}, held.state(sess, site), err
 	}
+	// A waiting opener's re-join is answered as its poll is, its alternatives included,
+	// read once the gates are released (capacity_open.go waitAlternatives).
+	var wait capacityWait
+	ask.wait = &wait
 	result, out, seat, err := s.joinGated(ctx, site, room, *server, policy, held, ask)
+	if err == nil && wait.offer != nil {
+		result.Alternatives = s.waitAlternatives(ctx, &wait)
+	}
 	if err != nil || result.Outcome != callrules.OutcomeAdmit {
 		return result, out, err
 	}
@@ -1112,6 +1133,9 @@ type joinAsk struct {
 	roomCode                string
 	codeGeneration          int
 	stillsOnly              bool
+	// wait receives a waiting opener's wait when that is the answer (waitingAsk.waited), so
+	// joinRoom adds its alternatives once the gates are released; nil offers none.
+	wait *capacityWait
 }
 
 // errLinkOpensNoRoom is a link that finds no room on the deployable: no call of this
@@ -1339,6 +1363,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 			result, after, err := s.answerWaiting(fresh, site, *current, server, policy, recorded, now, waitingAsk{
 				ledger: ledgerTurn,
 				passes: ask.roomCode != "" || current.private() && ctx.Value(agentCallContext{}) != nil,
+				waited: ask.wait,
 			})
 			return result, out, after, err
 		default:
@@ -1452,7 +1477,7 @@ func (s *Service) joinGated(ctx context.Context, site callrules.SiteRef, room ro
 			return callrules.JoinResult{}, out, seatRow{}, err
 		}
 		if capacityHeld {
-			return openerWaitAnswer(load.capacityLine(behindLocks), current.ID), out, taken, nil
+			return openerWaitAnswer(load.capacityLine(behindLocks), current.ID, policy), out, taken, nil
 		}
 		return queued(decision.Reason, position, policy), out, taken, nil
 	case callrules.OutcomeWait:
@@ -1673,9 +1698,15 @@ func (s *Service) Queue(ctx context.Context, sess callrules.Session) (result cal
 		return callrules.JoinResult{}, err
 	}
 	// The opener of a call waiting for capacity takes its ledger turn on this poll
-	// (answerWaiting); read before the gates, for joinGated's reason.
+	// (answerWaiting); read before the gates, for joinGated's reason. A wait it is answered
+	// carries the next times its whole call fits, read once the gates are released
+	// (capacity_open.go waitAlternatives).
 	ledger := room.CapacityWaiting && seat.ID == room.HostSeatID
-	result, after, err := s.pollGated(ctx, site, *room, *server, policy, seat.ID, ledger)
+	var wait capacityWait
+	result, after, err := s.pollGated(ctx, site, *room, *server, policy, seat.ID, ledger, &wait)
+	if err == nil && wait.offer != nil {
+		result.Alternatives = s.waitAlternatives(ctx, &wait)
+	}
 	if err != nil || result.Outcome != callrules.OutcomeAdmit {
 		return result, err
 	}
@@ -1692,8 +1723,9 @@ func (s *Service) Queue(ctx context.Context, sess callrules.Session) (result cal
 // poll then holds the opening decision's gates as well (capacityGates: the payer's account
 // and key gates and commerceGlobalGate) in the SAME s.gates call, so its ledger turn
 // (capacity_open.go capacityTurn) decides under the set every other ledger decision holds,
-// and takes them in the one global order.
-func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room roomRow, server MediaServer, policy callrules.Policy, seatID string, ledger bool) (callrules.JoinResult, seatRow, error) {
+// and takes them in the one global order. wait receives the opener's wait when that is the
+// answer (answerWaiting), for the caller to add its alternatives after the gates.
+func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room roomRow, server MediaServer, policy callrules.Policy, seatID string, ledger bool, wait *capacityWait) (callrules.JoinResult, seatRow, error) {
 	gateKeys := fundingAdmissionGates(room)
 	if ledger {
 		gateKeys = uniqueGates(append(gateKeys, capacityGates(room)...)...)
@@ -1757,6 +1789,7 @@ func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room ro
 	return s.answerWaiting(fresh, site, *current, server, policy, *seat, now, waitingAsk{
 		ledger: ledger,
 		passes: current.private() && ctx.Value(agentCallContext{}) != nil,
+		waited: wait,
 	})
 }
 
@@ -1776,10 +1809,13 @@ func (s *Service) pollGated(ctx context.Context, site callrules.SiteRef, room ro
 //
 // A CALL WHOSE OPENER WAITS FOR CAPACITY (capacity_open.go) answers first from the
 // capacity line. The opener's own poll, made under the opening decision's gates
-// (ask.ledger), takes its ledger turn: admitted, the call's hold and its room are written
-// and the seat is decided against the media server as any waiter is; not, it is told what
-// is short, its place and when to ask again. Every other waiter of the call is told the
-// call's place in the line and to ask again in 30 seconds, and keeps its own place.
+// (ask.ledger), takes its ledger turn: admitted only when the ledger fits and this load
+// has a media seat for it (seatsOpener), the call's hold and its room are written and the
+// seat is decided against the media server as any waiter is; not, it is told what is
+// short, its place and when to ask again, and its wait goes to ask.waited for its
+// alternatives. Every other waiter of the call is told the call's place in the line and to
+// ask again in 30 seconds or half its place's lifetime (openerWaitAnswer), and keeps its
+// own place.
 func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, room roomRow, server MediaServer, policy callrules.Policy, seat seatRow, now time.Time, ask waitingAsk) (callrules.JoinResult, seatRow, error) {
 	owner := site.OwnerUserID
 	siteAccount := site.AccountID
@@ -1800,48 +1836,36 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 		return callrules.JoinResult{}, seatRow{}, err
 	}
 	var capacityAnswer *callrules.JoinResult
+	var openerWait *capacityWait
 	if room.CapacityWaiting {
 		line := load.capacityLine(held)
 		if ask.ledger && seat.ID == room.HostSeatID {
-			admitted, wait, err := s.capacityTurn(ctx, site, room, policy, load, line, now)
+			// The media server is asked from this load, under its gate, before the ledger
+			// turn may write anything (capacityTurn, Ruling 28).
+			seatable := load.seatsOpener(room, seat, policy, ttls, now)
+			admitted, wait, err := s.capacityTurn(ctx, site, room, policy, load, line, seatable, now)
 			if err != nil {
 				return refuseJoin(callrules.ReasonOf(err)), seatRow{}, err
 			}
 			if wait != nil {
 				answer := wait.answer()
-				capacityAnswer = &answer
+				capacityAnswer, openerWait = &answer, wait
 			} else {
 				// ADMITTED: the call's entries are back in the server's line at their own
-				// arrivals. Each keeps, for this poll, the lifetime it had while the call
-				// waited (queueEntryLifetime), so an entry alive a moment ago is not lapsed by
-				// the admission itself; the ones that lapsed were marked above.
+				// arrivals, each with the lifetime it had while the call waited, for this
+				// poll (admittedLifetimes); the ones that lapsed were marked above.
 				room = admitted
 				load.rooms[room.ID] = room
-				waited := ttls
-				live, held, _ = load.queue(now, func(r roomRow) time.Duration {
-					if r.ID == room.ID {
-						return max(waited(r), 2*capacityRetryFloor)
-					}
-					return waited(r)
-				})
+				live, held, _ = load.queue(now, admittedLifetimes(ttls, room.ID))
 			}
 		} else {
-			answer := openerWaitAnswer(line, room.ID)
+			answer := openerWaitAnswer(line, room.ID, policy)
 			capacityAnswer = &answer
 		}
 	}
-	stored := load.waitingEntryOf(seat.ID)
-	_, inLine := callrules.Position(live, entryID(stored))
-	_, heldBack := callrules.Position(held, entryID(stored))
-	kept := inLine || heldBack
-	arrives := arrival(now, live, held)
-	entry := callrules.QueueEntry{ID: id.NewShortId(), Class: load.classFor(room), EnqueuedAt: arrives, LastPollAt: arrives}
-	if kept {
-		entry = stored.rule()
-	}
 	// A held entry is placed by its own arrival among those in line: the place it takes
 	// back when the lock lifts. While the lock holds, DecideJoin answers it "locked".
-	position := placeInLine(live, entry)
+	entry, stored, kept, position := load.placeOf(room, seat.ID, live, held, now)
 	// A host seat, and a seat a host admitted, pass the lock (seatRow.passesLock); so does a
 	// waiter whose request passes it as a new join of its kind would (ask.passes), and a
 	// waiter that came in by a private room's code that still opens the visit
@@ -1917,6 +1941,11 @@ func (s *Service) answerWaiting(ctx context.Context, site callrules.SiteRef, roo
 			return waited(decision.Reason, policy), seat, nil
 		}
 		if capacityAnswer != nil {
+			// The opener's own wait goes to the caller, which adds its alternatives once the
+			// gates are released (waitAlternatives); nobody else's answer carries any.
+			if openerWait != nil && ask.waited != nil {
+				*ask.waited = *openerWait
+			}
 			return *capacityAnswer, seat, nil
 		}
 		return queued(decision.Reason, position, policy), seat, nil
@@ -1989,8 +2018,9 @@ func (s *Service) queueLifetimes(ctx context.Context, site callrules.SiteRef, po
 		if !ok {
 			ttl = callrules.DefaultPolicy().QueueEntryTTL
 		}
-		// A call waiting for capacity tells its waiters to ask again in 30 seconds or more,
-		// so its entries live long enough to keep their places (queueEntryLifetime).
+		// A call waiting for capacity tells its opener to ask again in 30 seconds or more,
+		// and its other waiters in no more than that, so its entries live long enough to
+		// keep their places (queueEntryLifetime).
 		return queueEntryLifetime(room, ttl)
 	}, nil
 }

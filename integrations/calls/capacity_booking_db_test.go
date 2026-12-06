@@ -132,6 +132,34 @@ func TestNearTermBookingIntoAFullTimeIsRefusedWithAlternatives(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills: a refusal's alternatives are
+// searched over every hold their own windows can meet, not only over the holds of the time
+// asked for (Ruling 27, capacity.go reserveBooking). The seats are full until base+60 and
+// again from base+65 to base+80; the second fill lies wholly outside the asked hold window
+// [base-10, base+60). The first time past the asked one, base+75, opens its hold at base+65,
+// inside the second fill: read over the asked window alone it was offered, and a host who
+// took it was refused. The offer starts at base+90, whose hold opens where the second fill
+// ends, and that time really is bookable.
+func TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills(t *testing.T) {
+	cw := newLedgerWorld(t, "capwide", worldSeats)
+	if cw == nil {
+		return
+	}
+	sess := cw.host()
+	base := cw.nearTermBase()
+	cw.fill(base, 60, worldSeats, 0)
+	cw.fill(base.Add(65*time.Minute), 15, worldSeats, 0)
+
+	_, err := cw.bookAt(sess, base, 60)
+	refusal := requireCapacityRefusal(t, err, "seats")
+	require.Equal(t, []time.Time{base.Add(90 * time.Minute), base.Add(105 * time.Minute), base.Add(120 * time.Minute)}, startsOf(refusal.Alternatives),
+		"a time whose hold meets a hold outside the asked window was offered")
+	_, err = cw.bookAt(sess, base.Add(75*time.Minute), 60)
+	requireCapacityRefusal(t, err, "seats")
+	_, err = cw.bookAt(sess, refusal.Alternatives[0].StartsAt, 60)
+	require.NoError(t, err, "the first time offered was refused")
+}
+
 // TestFarAheadBookingIsAcceptedPastCapacity: the same full time 20 days out -- beyond the
 // near-term window -- is accepted, and its hold is written past capacity.
 func TestFarAheadBookingIsAcceptedPastCapacity(t *testing.T) {

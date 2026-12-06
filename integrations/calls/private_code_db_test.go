@@ -269,3 +269,39 @@ func TestPrivateRoomCodeExpiryClosesGuests(t *testing.T) {
 	requireRefusal(t, err, callrules.ErrEnded, "code_expired", "the expired code")
 	require.Contains(t, pw.media.removals(), fakeMediaRemoval{Server: BootstrapMediaServerID, Room: entered.Call.ID, Identity: guest.Identity})
 }
+
+// TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock: a guest who came in by a
+// private room's code and was queued behind a full media server passes the visit's lock on
+// its own polls as its join did (capacity_open.go codeGuestPassesLock): it waits in the
+// server's line for a seat, told "capacity", rather than behind the lock its code opens,
+// told "locked", and is admitted on its next poll once a seat frees. The visit's media
+// server has two seats: the owner takes one and a neighbour's call the other.
+func TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock(t *testing.T) {
+	cw, k, c := commerceOver(t, newCallWorld(t, "private-code-full", 2))
+	pw := privateWorldOver(t, cw, k, c, true)
+	if pw == nil {
+		return
+	}
+	ctx := context.Background()
+	saved := pw.saved("Garage")
+	created := createRoomCode(t, pw, saved, callrules.PrivateRoomCodeCreate, 1, "1h")
+	pw.entered(saved.ID)
+	neighbour := pw.neighbour()
+	pw.ordinaryCall(neighbour)
+
+	joined, guest, err := joinRoomCode(pw.replica, pw, created.Code)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeQueue, joined.Outcome, "a code guest was seated on a full media server: %+v", joined)
+	require.Equal(t, "capacity", joined.Reason)
+	polled, err := pw.svc.Queue(ctx, guest)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeQueue, polled.Outcome, "a queued code guest was held behind the lock its code opens: %+v", polled)
+	require.Equal(t, "capacity", polled.Reason)
+
+	seated, err := pw.svc.Session(ctx, pw.ref, neighbour.result.Session.Token)
+	require.NoError(t, err)
+	require.NoError(t, pw.svc.Leave(ctx, seated))
+	polled, err = pw.replica.Queue(ctx, guest)
+	require.NoError(t, err)
+	require.Equal(t, callrules.OutcomeAdmit, polled.Outcome, "the code guest still waits once a seat freed: %+v", polled)
+}

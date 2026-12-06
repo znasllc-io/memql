@@ -221,10 +221,19 @@ type JoinResult struct {
 	ExpiresIn, RetryAfter       time.Duration
 	Position                    int
 	// Resource names the capacity dimension (seats, calls or talk_load) a call's opener
-	// waits for, on the queue answer whose reason is "capacity" while the call waits for
-	// the capacity ledger (integrations/calls capacity_open.go). A capacity refusal
-	// carries its dimension on the Refusal instead.
+	// waits for, on the opener's queue answer whose reason is "capacity" while the call
+	// waits for the capacity ledger (integrations/calls capacity_open.go), and seats when
+	// the ledger has room and the call's media server has no seat for the opener yet. A
+	// capacity refusal carries its dimension on the Refusal instead.
 	Resource string
+	// Alternatives are up to three next times the waiting opener's whole call fits, on that
+	// same answer, in a capacity refusal's shape: the times it could be booked instead, the
+	// first, for a transcribed call short of talk load alone, the same call now without
+	// transcription; for a private visit, the times the whole visit fits if started then
+	// (integrations/calls capacity_open.go waitAlternatives). Absent on every other answer,
+	// on an opener that waits only for a media seat (the ledger would offer now), and when
+	// they could not be read.
+	Alternatives []Alternative
 }
 
 // StartResult is a started call's links and what became of its host.
