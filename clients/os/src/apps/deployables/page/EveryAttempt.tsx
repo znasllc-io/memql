@@ -7,7 +7,17 @@ import { OpenLogsButton } from "../../../logs/OpenLogs";
 import type { LiveView } from "../../../live/liveView";
 import { usePackageActions } from "../packages/actions";
 import { BuildLog, ProblemNotice } from "../packages/ReportView";
-import { deploymentFingerprint, publishedOnlyCandidates, runIsScopedToApp, shortVersion, type DeploymentRow, type PackageRow } from "../packages/rows";
+import {
+  candidateServed,
+  candidatesServed,
+  deploymentFingerprint,
+  publishedOnlyCandidates,
+  runIsScopedToApp,
+  servingVersions,
+  shortVersion,
+  type DeploymentRow,
+  type PackageRow,
+} from "../packages/rows";
 import type { PartsHeld } from "../parts";
 import { Rail } from "./RailView";
 
@@ -36,6 +46,7 @@ export function EveryAttempt({
   can,
   reseed,
   scopedApp,
+  sites = [],
 }: {
   pkg: PackageRow | null;
   /** The page's timeline view, newest first; null before the connection exists. */
@@ -44,14 +55,25 @@ export function EveryAttempt({
   can: PartsHeld;
   reseed: () => void;
   scopedApp?: string;
+  /**
+   * The source's sites as they stand, for which candidates were promoted.
+   * Absent, no candidate reads as promoted, which is the reading this list
+   * had before it was told.
+   */
+  sites?: readonly { bundleRef: string }[];
 }) {
   // Its own write hook: a rollback refused here renders here.
   const actions = usePackageActions();
-  // THE NEWEST RUN THAT CHANGED WHAT IS SERVED (memql#5601). A run that only
-  // deployed candidates left every site serving what the run before it
-  // served, so that earlier run is still the one live, and rolling back to it
-  // would change nothing -- it is not offered.
-  const latest = deployments?.snapshot.rows.find((d) => !publishedOnlyCandidates(d)) ?? null;
+  const serving = servingVersions(sites);
+  // A RUN THAT ONLY DEPLOYED CANDIDATES IS LIVE ONCE THEY ARE PROMOTED. Until
+  // then it left every site serving what the run before it served, and it
+  // reads as the candidate it made.
+  const promoted = (d: DeploymentRow): boolean => publishedOnlyCandidates(d) && candidatesServed(d, sites);
+  // THE NEWEST RUN THAT CHANGED WHAT IS SERVED (memql#5601), a promoted
+  // candidate run included. Rolling back to it would change nothing, so it is
+  // not offered; the run a promotion replaced is, which is the way back from
+  // the promotion.
+  const latest = deployments?.snapshot.rows.find((d) => !publishedOnlyCandidates(d) || promoted(d)) ?? null;
 
   return (
     <section className="os-report-part deployable-history">
@@ -75,11 +97,13 @@ export function EveryAttempt({
                     {d.sourceVersion === "" ? "no version" : shortVersion(d.sourceVersion)}
                   </span>
                   <span className="os-caption">{formatMoment(d.startedAt || d.createdAt)}</span>
-                  {/* A CANDIDATE RUN IS NOT "live" (memql#5601): it succeeded and
-                      the live site did not change, which is the whole point of
-                      it, so it reads as what it made and keeps the quiet tone. */}
-                  <span className="os-attempt-status" data-status={publishedOnlyCandidates(d) ? "candidate" : d.status}>
-                    {publishedOnlyCandidates(d) ? "candidate" : statusWord(d.status)}
+                  {/* A CANDIDATE RUN IS NOT "live" (memql#5601) until its
+                      candidates are promoted: it succeeded and the live site
+                      did not change, which is the whole point of it, so it
+                      reads as what it made and keeps the quiet tone. Promoted,
+                      it built what is live. */}
+                  <span className="os-attempt-status" data-status={publishedOnlyCandidates(d) && !promoted(d) ? "candidate" : d.status}>
+                    {publishedOnlyCandidates(d) && !promoted(d) ? "candidate" : statusWord(d.status)}
                   </span>
                   {d.automatic ? (
                     /* WHO STARTED IT (memql#4900). A run nobody clicked is
@@ -106,8 +130,9 @@ export function EveryAttempt({
                     subjectConcept={Concepts.PLATFORM_PACKAGE_DEPLOYMENT}
                     ariaLabel={`Logs of the ${d.sourceVersion === "" ? "unversioned" : shortVersion(d.sourceVersion)} deploy`}
                   />
-                  {/* NOT TO A CANDIDATE RUN: its outcomes name no serving
-                      version, so a rollback to it would re-point nothing. */}
+                  {/* NOT TO A CANDIDATE RUN, promoted or not: its outcomes name
+                      no serving version, so a rollback to it would re-point
+                      nothing. */}
                   {!scopedApp && can.publish && d.status === "succeeded" && d.id !== latest?.id && !publishedOnlyCandidates(d) ? (
                     <Button
                       onClick={() => void actions.rollback(pkg.id, d.id).then(reseed)}
@@ -146,7 +171,11 @@ export function EveryAttempt({
                         <span className="os-report-name">{o.name}</span>
                         {o.hostname === "" ? null : <span className="os-mono">{o.hostname}</span>}
                         {o.created ? <Chip tone="accent">created</Chip> : null}
-                        {(o.candidateRef ?? "") !== "" ? (
+                        {candidateServed(o, serving) ? (
+                          <Chip tone="muted" title="Deployed as the candidate, then promoted: the live site serves it.">
+                            promoted
+                          </Chip>
+                        ) : (o.candidateRef ?? "") !== "" ? (
                           <Chip tone="muted" title="Deployed as the candidate: the live site kept serving its version.">
                             candidate
                           </Chip>

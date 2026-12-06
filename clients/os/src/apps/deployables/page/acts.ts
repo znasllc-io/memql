@@ -112,9 +112,11 @@ export interface ActsInput {
   run: DeploymentRow | null;
   /**
    * The source's runs, newest first, as the page holds them. Read for which
-   * version the live site serves, so the forward act stops naming an update
-   * once a promoted candidate already serves it (`updateWaitingFor`). Absent
-   * or empty, the source's own `updateAvailable` decides, as it always did.
+   * version THIS app's live site serves, so the forward act stops naming an
+   * update the site already serves -- a promoted candidate included -- while a
+   * sibling app of the same deploy still holds the source's flag up
+   * (`updateWaitingFor`). Absent or empty, the source's own `updateAvailable`
+   * decides.
    */
   runs?: readonly DeploymentRow[];
   /**
@@ -648,9 +650,10 @@ function reading(input: ActsInput): BarReading {
  *                       somebody picks rather than anything to fetch.
  *
  * "Past what this app's live site serves" is `updateWaitingFor`: the source's
- * own flag compares with the last version it published as the serving one,
- * which a promoted candidate never updates (memql#5601), so the runs say when
- * the live site already serves the newest version.
+ * own flag answers for the whole source, which moves to a deploy's version
+ * only once every app that deploy published is live, a promoted candidate
+ * included (component/packages/deployed_version.go), so the runs say when THIS
+ * app's live site already serves the newest version.
  */
 function nextDeployName(pkg: PackageRow | null, site: SiteRow, runs: readonly DeploymentRow[]): ActName {
   if (pkg === null) return "Deploy";

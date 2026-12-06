@@ -99,8 +99,10 @@ function PackageSource({
   flipped: boolean;
 }) {
   // WHAT THIS APP'S LIVE SITE SERVES, where the runs show it, rather than the
-  // source's `deployedVersion` -- which a promoted candidate never updates, so
-  // it named the version before the one live and kept the update mark up.
+  // source's `deployedVersion`, which answers for the whole source
+  // (component/packages/deployed_version.go): it moves to a deploy's version
+  // only once every app that deploy published is live, so while a sibling app
+  // still waits on its candidate it names the version before the one here.
   const served = servedSourceVersion(site, runs);
   const update = updateWaitingFor(pkg, site, runs);
   const deployed = served !== "" ? served : pkg.deployedVersion;

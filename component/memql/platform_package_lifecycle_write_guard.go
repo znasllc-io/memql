@@ -9,9 +9,11 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 )
 
-// These fields attest what the source feed, analysis or completed deployment
-// observed. Their named recorders are @serverOnly and packages.store writes
-// them with internal origin. A raw write must not forge the same facts: the
+// These fields attest what the source feed, analysis or the source's
+// deployments observed; deployedVersion is decided from what the source's
+// sites serve after a run, a rollback or a promotion
+// (component/packages/deployed_version.go). Their named recorders are
+// @serverOnly and packages.store writes them with internal origin. A raw write must not forge the same facts: the
 // upstream comparison reads deployedVersion, and changing it together with
 // the policy epoch can start a new automatic deployment without its grant.
 var packageObservedFields = []string{

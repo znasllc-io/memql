@@ -346,6 +346,15 @@ func (d *Deps) finishRollback(ctx context.Context, req RollbackRequest, restored
 	if d.Auditor != nil {
 		d.Auditor.Rollback(finishCtx, ev)
 	}
+	// A ROLLBACK THAT PUT AN APP BACK MOVES THE SOURCE'S VERSION BACK
+	// (deployed_version.go): its sites now serve what the earlier run published.
+	// Each site write also asks through the site-change automation, which may
+	// run before the last site is back; asking here, after all of them, is what
+	// the rollback's own last word rests on. Asked after a partial rollback too:
+	// the sites it reached are back whether or not the DSL followed.
+	if restored != nil && len(restored.Deployables) > 0 {
+		d.reconcileDeployedVersion(finishCtx, req.PackageId, req.DeploymentId)
+	}
 }
 
 // domainFromPrefix reads the domain out of packages/<domain>/<hash>/.

@@ -587,7 +587,8 @@ func TestThePollUnderAGrantUsesAnInstallationTokenAndSkipsAReconnect(t *testing.
 		"query sourceCredentialSealedById": {sealedGrantRow(t, grantRowOpts{})},
 	}}}
 	client := githubapp.New(grantAppConfig(t), githubapp.WithHTTPClient(&http.Client{Transport: hub}))
-	s := &store{grantGate: grantUnitGate, engine: engine, logger: discardLogger(), github: client}
+	answerPackagesById(&engine.recordingEngine, pkg)
+	s := &store{grantGate: grantUnitGate, deploymentGate: offlineDeploymentGate, engine: engine, logger: discardLogger(), github: client}
 	i := NewIntegration(engine, discardLogger())
 	i.depsOnce.Do(func() {
 		i.deps = &Deps{Store: s, Credentials: s.resolveCredential, PeekCredentials: s.peekCredential,
@@ -612,7 +613,10 @@ func TestThePollUnderAGrantUsesAnInstallationTokenAndSkipsAReconnect(t *testing.
 		"query sourceCredentialSealedById": {sealedGrantRow(t, grantRowOpts{ExpiresAt: time.Now().UTC().Add(-time.Hour)})},
 	}}}
 	client2 := githubapp.New(grantAppConfig(t), githubapp.WithHTTPClient(&http.Client{Transport: hub2}))
-	s2 := &store{grantGate: grantUnitGate, engine: engine2, logger: discardLogger(), github: client2}
+	// The same gate and fresh read as the first half, so the silence below is
+	// the refused grant's and not a feed that could not take its lock.
+	answerPackagesById(&engine2.recordingEngine, pkg)
+	s2 := &store{grantGate: grantUnitGate, deploymentGate: offlineDeploymentGate, engine: engine2, logger: discardLogger(), github: client2}
 	i2 := NewIntegration(engine2, discardLogger())
 	i2.depsOnce.Do(func() {
 		i2.deps = &Deps{Store: s2, Credentials: s2.resolveCredential, PeekCredentials: s2.peekCredential,

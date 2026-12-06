@@ -2546,26 +2546,36 @@ mutation package setPackageStatus {
   }
 }
 
-/// Stamp the version a successful deploy put live. Pipeline writer.
+/// Stamp the version the source is deployed at, and the update cue against it. Written only by
+/// component/packages' reconcileDeployedVersion, which decides both from what the source's apps
+/// serve: the newest succeeded run whose every published app (serving or candidate) is live, so a
+/// promoted candidate counts and a rollback moves the version back (design record
+/// docs/superpowers/specs/2026-12-06-promoted-candidate-deployed-version-design.md).
 ///
 /// actor.userId scoping is not the fix, and the reason generalises to every pipeline writer below.
 /// Caller-scoping bounds WHOSE rows a call may touch; the danger here is not whose row it is but
 /// WHAT is being asserted about it -- "this version is now serving" is a fact only the code that
-/// performed the roll can know, and a caller stamping it about their OWN package would be equally
-/// wrong and equally unscoped-away. Second, this write happens after a stage handoff, on whichever
-/// node the pipeline advanced on, where there is no person in scope at all: actor.userId is empty
-/// there, so the scoped form would refuse the only legitimate caller it has.
+/// reads every run and site of the source can decide, and a caller stamping it about their OWN
+/// package would be equally wrong and equally unscoped-away. Second, it is written after a run, a
+/// rollback or a site change, as the deployment, where no person is in scope: actor.userId is a
+/// `system:` id there, so the scoped form would refuse the only legitimate caller it has.
+///
+/// `versionTime` is REQUIRED: the writer holds a per-package lock, reads the row fresh and stamps
+/// this version after the one it read (memql#5431), so a replica whose clock lags cannot leave the
+/// write behind the version it replaced.
 @serverOnly
 mutation package recordPackageDeployedVersion {
   args {
     packageId        string!
     deployedVersion  string!
     updateAvailable  boolean!
+    versionTime      datetime!
   }
   update {
     accept { deployedVersion, updateAvailable }
     stamp {
       id:                 args.packageId
+      createdAt:          args.versionTime
     }
   }
 }
@@ -2692,17 +2702,23 @@ mutation package recordPackageDslDeployer {
 /// inbound receiver where the "caller" is GitHub. Scoping it would refuse both legitimate callers
 /// while still permitting the thing worth preventing -- a person asserting that their own package
 /// has an upstream update it does not have, which is a claim about a row they already own.
+///
+/// `versionTime` is REQUIRED for recordPackageDeployedVersion's reason: updateAvailable is decided
+/// against deployedVersion, so the feeds hold the same per-package lock, read the row fresh and stamp
+/// after it.
 @serverOnly
 mutation package recordPackageUpstreamVersion {
   args {
     packageId           string!
     latestKnownVersion  string!
     updateAvailable     boolean!
+    versionTime         datetime!
   }
   update {
     accept { latestKnownVersion, updateAvailable }
     stamp {
       id:                  args.packageId
+      createdAt:           args.versionTime
     }
   }
 }

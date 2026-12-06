@@ -136,7 +136,7 @@ func captureStore(t *testing.T) []string {
 		DslVersion:   "packages/acme/0123456789abcdef/",
 		FinishedAt:   at,
 	})
-	_ = s.recordDeployedVersion(ctx, "v1:platform:package:abc", "abcdef1234567890", false)
+	_ = s.recordDeployedVersion(ctx, "v1:platform:package:abc", "abcdef1234567890", false, at)
 	_ = s.recordPackageName(ctx, "v1:platform:package:abc", "acme")
 	// What the source declares (written at analysis) and which DSL domains it
 	// ships (written by a deploy and by a rollback, design record 2026-10-29,
@@ -151,7 +151,7 @@ func captureStore(t *testing.T) []string {
 	_ = s.recordPackageDeployables(ctx, "v1:platform:package:abc", nil)
 	_ = s.recordPackageDslDomains(ctx, "v1:platform:package:abc", []string{"acme", awkwardText})
 	_ = s.recordPackageDslDomains(ctx, "v1:platform:package:abc", nil)
-	_ = s.recordUpstreamVersion(ctx, "v1:platform:package:abc", "fedcba0987654321", true)
+	_ = s.recordUpstreamVersion(ctx, "v1:platform:package:abc", "fedcba0987654321", true, at)
 	_ = s.bindSiteToPackage(ctx, "v1:platform:site:ghi", "v1:platform:package:abc", "storefront")
 	_ = s.setPackageStatus(ctx, "v1:platform:package:abc", "archived")
 	_ = s.setSiteStatus(ctx, "v1:platform:site:ghi", "archived")

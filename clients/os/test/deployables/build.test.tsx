@@ -186,6 +186,16 @@ describe("what a person calls a change, now that a deploy has a heartbeat", () =
     const pkg = packageFromRow(ACME);
     expect(packageFingerprint({ ...pkg, autoDeploy: true })).not.toBe(packageFingerprint(pkg));
   });
+
+  it("fires when the engine records the source's deployed version", () => {
+    // A PROMOTION WRITES ONLY THESE TWO FIELDS (component/packages/
+    // deployed_version.go): the source moves to the promoted version and its
+    // update clears, and a list holding the old row would keep saying "Update
+    // available" until something else about the source changed.
+    const pkg = packageFromRow({ ...ACME, deployedVersion: "1111111", latestKnownVersion: "3333333", updateAvailable: true });
+    expect(packageFingerprint({ ...pkg, deployedVersion: "3333333", updateAvailable: false })).not.toBe(packageFingerprint(pkg));
+    expect(packageFingerprint({ ...pkg, updateAvailable: false })).not.toBe(packageFingerprint(pkg));
+  });
 });
 
 // ---------------------------------------------------------------------------

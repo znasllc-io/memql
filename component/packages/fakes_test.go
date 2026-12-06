@@ -32,11 +32,22 @@ type recordingEngine struct {
 	// ran is who each statement ran as, in step with queries: the actor's
 	// user id ("" for none) and whether it carried internal origin.
 	ran []ranAs
+	// ledger, when set, answers `query packageDeployments(` with the runs the
+	// statements so far opened, reported, advanced and closed, as the database
+	// would hand them back, plus ledgerSeed, runs from before the test. Opt-in:
+	// most tests answer that read from rows, and the source's deployed version
+	// is decided from what a run's own writes left (deployed_version.go), which
+	// only the ledger can stand in for offline.
+	ledger     bool
+	ledgerSeed []map[string]any
 }
 
 type ranAs struct {
 	userId   string
 	internal bool
+	// fresh is whether the read asked the database rather than a cache
+	// (memql.ContextWithFreshRead).
+	fresh bool
 }
 
 func (e *recordingEngine) OrganizationCapable(context.Context, string, string, string) bool {
@@ -46,7 +57,7 @@ func (e *recordingEngine) OrganizationCapable(context.Context, string, string, s
 func (e *recordingEngine) Execute(ctx context.Context, query string) (*memql.ExecuteResult, error) {
 	e.mu.Lock()
 	e.queries = append(e.queries, query)
-	who := ranAs{internal: auth.OriginFromContext(ctx).IsInternal()}
+	who := ranAs{internal: auth.OriginFromContext(ctx).IsInternal(), fresh: memql.FreshReadFromContext(ctx)}
 	if ac, ok := auth.AccessFromContext(ctx); ok {
 		who.userId = ac.UserId
 	}
@@ -66,6 +77,9 @@ func (e *recordingEngine) Execute(ctx context.Context, query string) (*memql.Exe
 			return &memql.ExecuteResult{Bundle: asBundle(rows)}, nil
 		}
 	}
+	if e.ledger && strings.HasPrefix(query, "query packageDeployments(") {
+		return &memql.ExecuteResult{Bundle: asBundle(e.ledgerRuns())}, nil
+	}
 	if strings.HasPrefix(query, "query packageDeploymentById(") {
 		for _, row := range e.rows["query packageDeploymentsInFlight"] {
 			if strings.Contains(query, fmt.Sprintf("%q", rowString(row, "id"))) {
@@ -74,6 +88,73 @@ func (e *recordingEngine) Execute(ctx context.Context, query string) (*memql.Exe
 		}
 	}
 	return &memql.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
+}
+
+// ledgerRuns is every run the recorded statements describe, the seed first and
+// then each run in the order it was opened. It reads back only the arguments the
+// pipeline renders itself, as JSON values (langparser.QuoteString and jsonLiteral
+// both write JSON), and no more of the front end than that.
+func (e *recordingEngine) ledgerRuns() []map[string]any {
+	runs := map[string]map[string]any{}
+	var order []string
+	run := func(id string) map[string]any {
+		if r := runs[id]; r != nil {
+			return r
+		}
+		r := map[string]any{"id": id}
+		runs[id] = r
+		order = append(order, id)
+		return r
+	}
+	for _, q := range e.statements() {
+		id, _ := statementArg(q, "deploymentId").(string)
+		if id == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(q, "mutation openPackageDeployment("):
+			r := run(id)
+			r["status"] = StatusAnalyzing
+			for _, k := range []string{"packageId", "sourceVersion", "startedAt", "automatic"} {
+				if v := statementArg(q, k); v != nil {
+					r[k] = v
+				}
+			}
+		case strings.HasPrefix(q, "mutation recordPackageDeploymentReport("):
+			r := run(id)
+			r["report"] = statementArg(q, "report")
+			r["sourceVersion"] = statementArg(q, "sourceVersion")
+		case strings.HasPrefix(q, "mutation advancePackageDeployment("):
+			run(id)["status"] = statementArg(q, "status")
+		case strings.HasPrefix(q, "mutation closePackageDeployment("):
+			r := run(id)
+			r["status"] = statementArg(q, "status")
+			r["deployables"] = statementArg(q, "deployables")
+		}
+	}
+	out := append([]map[string]any(nil), e.ledgerSeed...)
+	for _, id := range order {
+		out = append(out, runs[id])
+	}
+	return out
+}
+
+// statementArg decodes the JSON value a rendered statement passes as name, or
+// nil. It matches `(name: ` and `, name: ` so a key inside a JSON value, which is
+// quoted and has no space before its value, is never mistaken for one.
+func statementArg(stmt, name string) any {
+	for _, lead := range []string{"(" + name + ": ", ", " + name + ": "} {
+		i := strings.Index(stmt, lead)
+		if i < 0 {
+			continue
+		}
+		var v any
+		if err := json.NewDecoder(strings.NewReader(stmt[i+len(lead):])).Decode(&v); err != nil {
+			return nil
+		}
+		return v
+	}
+	return nil
 }
 
 // asBundle builds the wire shape the engine hands back for a bundle-backed

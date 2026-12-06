@@ -528,10 +528,18 @@ func (s *store) closeDeployment(ctx context.Context, c deploymentClose) error {
 	))
 }
 
-func (s *store) recordDeployedVersion(ctx context.Context, packageId, version string, updateAvailable bool) error {
+// recordDeployedVersion writes the two fields reconcileDeployedVersion decides.
+//
+// readAt is the version time of the package row the decision read, and the write
+// is stamped after it (memql.VersionTimeAfter): a replica whose clock lags the
+// writer before it would otherwise stamp a version OLDER than the one it read,
+// and the row's newest version would stay the one this write meant to replace
+// (memql#5431). The same for recordUpstreamVersion below.
+func (s *store) recordDeployedVersion(ctx context.Context, packageId, version string, updateAvailable bool, readAt time.Time) error {
 	return s.writeInternal(ctx, fmt.Sprintf(
-		"mutation recordPackageDeployedVersion(packageId: %s, deployedVersion: %s, updateAvailable: %t)",
-		langparser.QuoteString(packageId), langparser.QuoteString(version), updateAvailable))
+		"mutation recordPackageDeployedVersion(packageId: %s, deployedVersion: %s, updateAvailable: %t, versionTime: %s)",
+		langparser.QuoteString(packageId), langparser.QuoteString(version), updateAvailable,
+		langparser.QuoteString(memql.VersionTimeAfter(readAt, time.Now()).Format(time.RFC3339Nano))))
 }
 
 func (s *store) recordPackageName(ctx context.Context, packageId, name string) error {
@@ -589,10 +597,11 @@ func (s *store) recordPackageDslDeployer(ctx context.Context, packageId, userId 
 		langparser.QuoteString(packageId), langparser.QuoteString(userId)))
 }
 
-func (s *store) recordUpstreamVersion(ctx context.Context, packageId, version string, updateAvailable bool) error {
+func (s *store) recordUpstreamVersion(ctx context.Context, packageId, version string, updateAvailable bool, readAt time.Time) error {
 	return s.writeInternal(ctx, fmt.Sprintf(
-		"mutation recordPackageUpstreamVersion(packageId: %s, latestKnownVersion: %s, updateAvailable: %t)",
-		langparser.QuoteString(packageId), langparser.QuoteString(version), updateAvailable))
+		"mutation recordPackageUpstreamVersion(packageId: %s, latestKnownVersion: %s, updateAvailable: %t, versionTime: %s)",
+		langparser.QuoteString(packageId), langparser.QuoteString(version), updateAvailable,
+		langparser.QuoteString(memql.VersionTimeAfter(readAt, time.Now()).Format(time.RFC3339Nano))))
 }
 
 func (s *store) bindSiteToPackage(ctx context.Context, siteId, packageId, deployableName string) error {

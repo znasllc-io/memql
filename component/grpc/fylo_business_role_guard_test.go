@@ -200,7 +200,7 @@ func TestFyloBusinessRoleCannotCrossAccountsOrChangeDeploymentControl(t *testing
 		{"named-policy", fmt.Sprintf(`mutation setPackageAutoDeploy(packageId: %s, autoDeploy: true)`, quote("pkg-"+account))},
 		{"named-source", fmt.Sprintf(`mutation updatePackageSource(packageId: %s, repoRef: "other")`, quote("pkg-"+account))},
 		{"named-publish", fmt.Sprintf(`mutation updateSiteStatus(siteId: %s, status: "disabled")`, quote("site-"+account))},
-		{"named-forge-version", fmt.Sprintf(`mutation recordPackageDeployedVersion(packageId: %s, deployedVersion: "forged", updateAvailable: true)`, quote("pkg-"+account))},
+		{"named-forge-version", fmt.Sprintf(`mutation recordPackageDeployedVersion(packageId: %s, deployedVersion: "forged", updateAvailable: true, versionTime: %s)`, quote("pkg-"+account), quote(time.Now().UTC().Format(time.RFC3339Nano)))},
 		{"direct-analyze", fmt.Sprintf(`builtin packageAnalyze(packageId: %s)`, quote("pkg-"+account))},
 		{"direct-deploy", fmt.Sprintf(`builtin packageDeploy(packageId: %s, confirm: true)`, quote("pkg-"+account))},
 		{"direct-retire", fmt.Sprintf(`builtin packageArchive(packageId: %s, confirmName: %s)`, quote("pkg-"+account), quote(account))},
@@ -270,8 +270,10 @@ func TestFyloBusinessRoleCannotCrossAccountsOrChangeDeploymentControl(t *testing
 	}
 	// Trusted recorders retain their existing write path. No feed, provider,
 	// deployer or worker is started by this local engine fixture.
-	seedCall(fmt.Sprintf(`mutation recordPackageDeployedVersion(packageId: %s, deployedVersion: "recorded-success", updateAvailable: false)`, quote("pkg-"+account)))
-	seedCall(fmt.Sprintf(`mutation recordPackageUpstreamVersion(packageId: %s, latestKnownVersion: "recorded-upstream", updateAvailable: true)`, quote("pkg-"+account)))
+	// Both recorders take the version time their lock-holding writer stamps
+	// (component/packages/deployed_version.go); now is after the row they read.
+	seedCall(fmt.Sprintf(`mutation recordPackageDeployedVersion(packageId: %s, deployedVersion: "recorded-success", updateAvailable: false, versionTime: %s)`, quote("pkg-"+account), quote(time.Now().UTC().Format(time.RFC3339Nano))))
+	seedCall(fmt.Sprintf(`mutation recordPackageUpstreamVersion(packageId: %s, latestKnownVersion: "recorded-upstream", updateAvailable: true, versionTime: %s)`, quote("pkg-"+account), quote(time.Now().UTC().Format(time.RFC3339Nano))))
 	seedCall(fmt.Sprintf(`mutation recordPackageName(packageId: %s, name: "Recorded source name")`, quote("pkg-"+account)))
 	stored := latest(t, "v1:platform:package", "pkg-"+account)
 	require.Equal(t, "recorded-success", stored["deployedVersion"])

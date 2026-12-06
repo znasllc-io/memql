@@ -7,9 +7,10 @@ import { shortVersion, type PackageRow } from "../packages/rows";
  * Inspect the available version, with or without a deployed site.
  *
  * `update` is whether a newer version waits for THIS app (`updateWaitingFor`),
- * not the source's `updateAvailable`: after a promoted candidate the source
- * still records the version before it, and the picker named an update the live
- * site already served.
+ * not the source's `updateAvailable`, which answers for the whole source:
+ * while a sibling app of the same deploy still waits on its candidate, the
+ * source keeps the version before it, and this picker would name an update
+ * this app's live site already serves.
  */
 export function AvailableVersion({ pkg, update, onUpdate }: { pkg: PackageRow; update: boolean; onUpdate?: () => void }) {
   const [open, setOpen] = useState(false);

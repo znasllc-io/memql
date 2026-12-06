@@ -210,6 +210,15 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			ArgsSchema:  map[string]string{},
 		},
 		{
+			Name:        "reconcileDeployedVersion",
+			Description: "Decide a source's deployed version again after one of its apps changed (design record 2026-12-06, promoted candidate as deployed version). Only the shipped automation reaches it: a call without internal origin is refused before anything is read. Reads the package, its runs and its sites as the deployment, under the package's deployed-version lock, and writes deployedVersion and updateAvailable only when they differ: the version is the newest succeeded run whose every published app, serving or candidate, is what its site serves or was moved on by a newer run. Returns {siteId, packageId, decided, deployedVersion, updateAvailable, written}.",
+			Handler:     i.handleReconcileDeployedVersion,
+			ArgsSchema: map[string]string{
+				"packageId": "string (required) -- the package the changed site names; nothing else is read from the call",
+				"siteId":    "string -- the site that changed, for the log line",
+			},
+		},
+		{
 			Name:        "sweepAbandoned",
 			Description: "Close every run that stopped saying it was alive (epic memql#4900, task memql#4902). A run whose heartbeatAt is older than MEMQL_PACKAGES_ABANDONED_AFTER_SECONDS is closed with the terminal status 'abandoned' and a typed error naming the node that was running it and when it was last heard; a run that is merely slow is untouched. NEVER writes 'failed' or claims a lost node: this sweep can name neither, and the error says what the stage the run reached can have changed. Returns {checked, abandoned}.",
 			Handler:     i.handleSweepAbandoned,

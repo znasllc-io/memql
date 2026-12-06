@@ -170,6 +170,31 @@ automation pollPackageUpstreams {
   poll := builtin packagePollUpstream()
 }
 
+/// Decide a source's deployed version again when one of its apps changes (design record
+/// docs/superpowers/specs/2026-12-06-promoted-candidate-deployed-version-design.md). A person
+/// promoting a candidate, rolling one app back from Versions or deleting an app writes only the site
+/// row, so this is the one place those reach the source's deployedVersion and updateAvailable; the
+/// run's own end and a whole-source rollback ask from Go.
+///
+/// It hands the builtin the package the site names, from the row as written (a deleted site still
+/// names it). The decision reads every row it rests on itself, as the deployment, fresh and under the
+/// package's lock, writes only when the answer changed, and holds while a run is publishing (that
+/// run's end asks again), so a repeated or reordered event costs a decision and never a wrong one.
+/// `@journalOnWrite` because most runs only read: they leave no journal.
+///
+/// A site UNBOUND from its source (packageId cleared) does not fire it, because the row as written
+/// names no package; that source's version is decided again by its next run or app change.
+@trigger(event="node.updated", concept="v1:platform:site")
+@filter(row => row.packageId != "")
+@journalOnWrite
+automation notePackageVersionOnSiteChange {
+  args {
+    id         any
+    packageId  any
+  }
+  reconcile := builtin packageReconcileDeployedVersion(packageId: args.packageId, siteId: args.id)
+}
+
 /// Close the runs that stopped reporting progress (epic memql#4900, task memql#4902).
 ///
 /// EVERY TWO MINUTES, which is the cadence the threshold is a multiple of: a run heartbeats every

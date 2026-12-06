@@ -366,6 +366,24 @@ builtin packageNoteUpstreamFromWebhook {
 builtin packagePollUpstream {
 }
 
+// ---- the deployed version (design record 2026-12-06) ----
+//
+// A source's deployedVersion and updateAvailable are decided from what its apps
+// serve, not written by the run that published them: a run that published
+// candidates moves the version when its last candidate is promoted, which is a
+// site write a person makes later, and a rollback of one app from Versions moves
+// it back. The automation below asks on every write of a site that names a
+// package. The gate is in the HANDLER, for the webhook feed's reason above: a call
+// without internal origin is refused before anything is read.
+
+@executor("integration.packages.reconcileDeployedVersion")
+@args(profile="object")
+@description("Decide a source's deployed version again after one of its apps changed. Only the shipped automation reaches it: a call without internal origin is refused before anything is read. Reads the package, its runs and its sites as the deployment, under the package's deployed-version lock and fresh from the database, and writes deployedVersion and updateAvailable only when they differ: the version is the newest succeeded run whose every published app, serving or candidate, is what its site serves or was moved on by a newer run, and nothing is decided while a run is publishing.")
+builtin packageReconcileDeployedVersion {
+  packageId  string!  @description("The v1:platform:package the changed site names, from the site row as written. Nothing else the decision rests on comes from the call.")
+  siteId     string   @description("The site that changed, for the log line.")
+}
+
 // ---- run lifecycle (epic memql#4900, tasks memql#4902 and memql#4903) ----
 
 @executor("integration.packages.sweepAbandoned")

@@ -62,10 +62,10 @@ func TestEveryWriteIsStampedAndEveryReadIsNot(t *testing.T) {
 
 	_ = s.advance(ctx, "d", StatusBuilding)
 	_ = s.claimConfirmation(ctx, "d", "bff-two", time.Now())
-	_ = s.recordDeployedVersion(ctx, "p", "v", false)
+	_ = s.recordDeployedVersion(ctx, "p", "v", false, time.Time{})
 	_ = s.recordPackageName(ctx, "p", "n")
 	_ = s.recordPackageDslDomains(ctx, "p", []string{"acme"})
-	_ = s.recordUpstreamVersion(ctx, "p", "v", true)
+	_ = s.recordUpstreamVersion(ctx, "p", "v", true, time.Time{})
 	_ = s.bindSiteToPackage(ctx, "s", "p", "d")
 	_ = s.setPackageStatus(ctx, "p", "archived")
 	_ = s.setSiteStatus(ctx, "s", "archived")
