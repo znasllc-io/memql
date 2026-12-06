@@ -226,13 +226,27 @@ func TestABusyStreamCatchesAMissedAnnouncement(t *testing.T) {
 		t.Fatal("a request inside the two-second bound read the row or closed the stream")
 	}
 
-	// After two seconds, a request reads the row and the stream closes.
+	// After two seconds, message dispatch itself reads the row. The triggering
+	// message is refused BEFORE its handler can execute with the old account.
 	backdate(s)
-	s.callerContext()
+	envelope := &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_ExecuteQuery{
+		ExecuteQuery: &memqlv1.ExecuteQueryMsg{Query: "not valid memql"},
+	}}
+	if err := s.handleMessage(envelope); !isAccountSwitched(err) {
+		t.Fatalf("the triggering message returned %v, want account_switched", err)
+	}
 	if err := verdictOf(s); !isAccountSwitched(err) {
 		t.Fatalf("verdict %v, want account_switched after the row changed", err)
 	}
-	// An event being fanned out is busy too (the other trigger).
+	if err := s.handleMessage(envelope); !isAccountSwitched(err) {
+		t.Fatalf("a later message slipped through after the verdict: %v", err)
+	}
+	if ctx, _ := s.callerContext(); func() bool { _, ok := boundAccount(t, ctx); return ok }() {
+		t.Fatal("a new context still carried the old account after the verdict")
+	}
+
+	// An event being fanned out is busy too. It stops at the same verdict and
+	// does not reach a matching subscriber.
 	src.mu.Lock()
 	src.answers["sess-b"] = auth.SessionAccount{Account: "a", SetBy: auth.SessionAccountChosen}
 	src.mu.Unlock()
@@ -241,9 +255,13 @@ func TestABusyStreamCatchesAMissedAnnouncement(t *testing.T) {
 	src.answers["sess-b"] = auth.SessionAccount{Account: "b", SetBy: auth.SessionAccountChosen}
 	src.mu.Unlock()
 	backdate(s2)
-	s2.handleBusEvent(events.NewEvent("graph.node.created.v1:x:y", events.KindNodeCreated, map[string]any{}))
+	s2.subscriptions.Store("sub-1", &subscriptionInfo{patterns: []string{"custom.*"}})
+	s2.handleBusEvent(events.NewEvent("custom.event", events.KindMessage, map[string]any{}))
 	if err := verdictOf(s2); !isAccountSwitched(err) {
 		t.Fatalf("an event on a busy stream did not catch the change: %v", err)
+	}
+	if sent := s2.stream.(*captureStream).sent; len(sent) != 0 {
+		t.Fatalf("an event was delivered after the account changed: %+v", sent)
 	}
 }
 

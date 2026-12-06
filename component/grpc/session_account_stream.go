@@ -98,6 +98,11 @@ type streamSessionAccount struct {
 	// listed under in the service's registry (session_account_close.go).
 	readAt     time.Time
 	registered string
+	// switched is terminal for this stream. Once an announcement or the
+	// backstop proves the account changed, no new message or event may execute
+	// on the old stream, and bindSessionAccountOf never lends its old answer to
+	// one more request. Contexts already built keep their bounded drain.
+	switched bool
 }
 
 // ownSessionID is the `sid` of a person's own signed-in session, or "" when ctx
@@ -181,6 +186,9 @@ func (s *streamSession) readSessionAccountLocked() {
 // whether the stream was ended.
 func (s *streamSession) checkSessionAccountLocked() bool {
 	sa := &s.sessionAcct
+	if sa.switched {
+		return true
+	}
 	if sa.sid == "" || !sa.bound || time.Since(sa.readAt) < sessionAccountRetryEvery {
 		return false
 	}
@@ -198,20 +206,20 @@ func (s *streamSession) checkSessionAccountLocked() bool {
 		sa.value = got
 		return false
 	}
-	// Keep the old answer bound for the requests already past this point; the
-	// stream ends and the next one binds the new account. No further reads:
-	// the stream is closing, and one verdict is all it needs.
+	// Contexts already built keep the old answer for their bounded drain. The
+	// terminal flag below stops every NEW message or event from executing on
+	// this stream; the next stream binds the replacement account.
 	sa.readAt = time.Now().Add(time.Hour)
-	s.endForAccountSwitch("backstop")
+	s.endForAccountSwitchLocked("backstop")
 	return true
 }
 
 // checkSessionAccount is checkSessionAccountLocked for a caller that does not
-// hold accessMu (the event fan-out).
-func (s *streamSession) checkSessionAccount() {
+// hold accessMu (message dispatch and the event fan-out).
+func (s *streamSession) checkSessionAccount() bool {
 	s.accessMu.Lock()
-	s.checkSessionAccountLocked()
-	s.accessMu.Unlock()
+	defer s.accessMu.Unlock()
+	return s.checkSessionAccountLocked()
 }
 
 // bindCaller is THE ONE PLACE a request context on this stream gets its actor
@@ -236,12 +244,13 @@ func (s *streamSession) bindSessionAccountOf(ctx context.Context, ac *auth.Acces
 	}
 	s.accessMu.Lock()
 	sa := &s.sessionAcct
-	if s.access == ac && sa.sid != "" && !sa.bound && !time.Now().Before(sa.retryAt) {
+	ended := sa.switched
+	if !ended && s.access == ac && sa.sid != "" && !sa.bound && !time.Now().Before(sa.retryAt) {
 		s.readSessionAccountLocked()
-	} else if s.access == ac {
-		s.checkSessionAccountLocked()
+	} else if !ended && s.access == ac {
+		ended = s.checkSessionAccountLocked()
 	}
-	value, bound := sa.value, s.access == ac && sa.sid != "" && sa.bound
+	value, bound := sa.value, !ended && !sa.switched && s.access == ac && sa.sid != "" && sa.bound
 	s.accessMu.Unlock()
 	if !bound {
 		return ctx

@@ -169,6 +169,16 @@ func (s *streamSession) endForAccountSwitch(how string) {
 	if s == nil {
 		return
 	}
+	s.accessMu.Lock()
+	s.endForAccountSwitchLocked(how)
+	s.accessMu.Unlock()
+}
+
+// endForAccountSwitchLocked records the terminal verdict before queuing it, so
+// handleMessage and event fan-out refuse new work even while older requests
+// drain. Caller holds accessMu (the backstop already does).
+func (s *streamSession) endForAccountSwitchLocked(how string) {
+	s.sessionAcct.switched = true
 	if s.logger != nil {
 		s.logger.Info("grpc: open stream ended, its session's account changed",
 			"subject", s.identity.Subject, "how", how)

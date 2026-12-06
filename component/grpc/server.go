@@ -1252,8 +1252,11 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 	// A stream that events keep arriving on is a busy one: the backstop for a
 	// missed account-switch announcement (session_account_stream.go). The
 	// check is bounded to one read per two seconds and reads nothing while no
-	// event arrives.
-	s.checkSessionAccount()
+	// event arrives. Once it fires, this event goes nowhere: delivering it
+	// would continue a live collection for the account the session just left.
+	if s.checkSessionAccount() {
+		return
+	}
 	if s.logger != nil {
 		s.logger.Debug("handleBusEvent received", "topic", event.Topic, "kind", event.Kind.String())
 	}
@@ -2036,6 +2039,13 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) error {
 	if envelope == nil {
 		return nil
+	}
+	// A switch ends this stream, not merely its next request. Check before any
+	// handler can build a context or stamp a row: when the backstop discovers a
+	// replacement account, executing this message with the old one would be a
+	// new act in the old account, not an already-running request draining.
+	if s.checkSessionAccount() {
+		return accountSwitchedStatus()
 	}
 
 	switch s.badgeGate(envelope) {
