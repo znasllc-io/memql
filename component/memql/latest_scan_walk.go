@@ -115,6 +115,10 @@ func (e *MemQLEngine) latestScanWalk(ctx context.Context, expr ExpressionNode, t
 
 	where := ""
 	args := []any{concept, driver.term.field, driver.term.values[0]}
+	if workScopedConcept(concept) {
+		where += ` AND COALESCE(w.payload->>'workScope','')=?`
+		args = append(args, currentWorkScope(ctx))
+	}
 	if timestamp != nil {
 		where += ` AND w."createdAt" <= ?`
 		args = append(args, timestamp.UTC())

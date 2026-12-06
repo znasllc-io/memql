@@ -59,6 +59,20 @@ type Server struct {
 	// embedding or test harness. Nil uses Store.DirectDB, never local memory.
 	ChallengeBackend webauthn.ChallengeBackend
 
+	// WorkSites is the site catalog the token, refresh and device grants ask
+	// which installed deployable a callback or an origin belongs to, and so
+	// which Work destination the session is for (work_scope.go in the parent
+	// package). It is injected because this module cannot import the catalog's
+	// owner; identity.WorkSiteCatalog says why, and app/integrations_identity.go
+	// wires the adapter in app/work_sites.go.
+	//
+	// NIL REFUSES A DEPLOYABLE'S SIGN-IN, it does not make it an OS sign-in:
+	// a grant that has to look a host up answers 503 with nothing minted. A
+	// loopback callback, the OS's own callback and a grant with no hosted
+	// callback never ask the catalog, which is why a test's server may leave
+	// this unset.
+	WorkSites identity.WorkSiteCatalog
+
 	// OnUserProvisioned fires once, immediately after a user row is created
 	// on FIRST sign-in through an upstream provider (epic memql#5165,
 	// section G) -- what places an arriving person into the group of the

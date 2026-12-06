@@ -54,6 +54,7 @@ const (
 // produce. Mirrors pat.Claims plus a precomputed claims map for the
 // auth-context bridge.
 type VerifiedClaims struct {
+	WorkScope  string
 	UserId     string
 	Email      string
 	Name       string
@@ -295,6 +296,7 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 	}
 	out := &VerifiedClaims{
 		UserId:          stringClaim(cm, "sub"),
+		WorkScope:       stringClaim(cm, "work_scope"),
 		Email:           stringClaim(cm, "email"),
 		Name:            stringClaim(cm, "name"),
 		Role:            stringClaim(cm, "role"),

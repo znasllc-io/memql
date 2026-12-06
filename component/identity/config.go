@@ -343,6 +343,8 @@ func (b BootstrapConfig) HasAllRequired() bool {
 }
 
 type Config struct {
+	// DeployableWorkEnabled allows signed destination sessions after every Work reader and writer has been upgraded.
+	DeployableWorkEnabled bool
 	// DeployProvider is the operator-configured installation target.
 	DeployProvider string
 
@@ -748,16 +750,17 @@ type LiveTokenSettings struct {
 // payload). Missing-but-required values are caught later by Validate.
 func LoadConfigFromEnv() (Config, error) {
 	cfg := Config{
-		PlanFrameOrigin:   strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN")),
-		PlanFrameOrigins:  envStringList("MEMQL_IDENTITY_PLAN_FRAME_ORIGINS"),
-		DeployProvider:    strings.TrimSpace(os.Getenv("MEMQL_DEPLOY_PROVIDER")),
-		Enabled:           envBool("MEMQL_IDENTITY_ENABLED", false),
-		BaseURL:           strings.TrimRight(os.Getenv("MEMQL_IDENTITY_BASE_URL"), "/"),
-		JWTAudience:       envString("MEMQL_IDENTITY_JWT_AUDIENCE", "memql"),
-		KeyDir:            envString("MEMQL_IDENTITY_KEY_DIR", DefaultKeyDir),
-		KeyEncryptionKey:  os.Getenv("MEMQL_IDENTITY_KEY_ENCRYPTION_KEY"),
-		SigningKeyB64:     strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_SIGNING_KEY_B64")),
-		AllowEphemeralKey: envBool("MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY", false),
+		PlanFrameOrigin:       strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_PLAN_FRAME_ORIGIN")),
+		PlanFrameOrigins:      envStringList("MEMQL_IDENTITY_PLAN_FRAME_ORIGINS"),
+		DeployProvider:        strings.TrimSpace(os.Getenv("MEMQL_DEPLOY_PROVIDER")),
+		Enabled:               envBool("MEMQL_IDENTITY_ENABLED", false),
+		DeployableWorkEnabled: envBool("MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED", false),
+		BaseURL:               strings.TrimRight(os.Getenv("MEMQL_IDENTITY_BASE_URL"), "/"),
+		JWTAudience:           envString("MEMQL_IDENTITY_JWT_AUDIENCE", "memql"),
+		KeyDir:                envString("MEMQL_IDENTITY_KEY_DIR", DefaultKeyDir),
+		KeyEncryptionKey:      os.Getenv("MEMQL_IDENTITY_KEY_ENCRYPTION_KEY"),
+		SigningKeyB64:         strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_SIGNING_KEY_B64")),
+		AllowEphemeralKey:     envBool("MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY", false),
 
 		SigningKeyCreatedAt: envRFC3339("MEMQL_IDENTITY_SIGNING_KEY_CREATED_AT"),
 		Bootstrap: BootstrapConfig{

@@ -20,8 +20,12 @@ func conversationSourceHash(turn AskTurn) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func conversationMemoryDomain(owner string) string {
-	return fmt.Sprintf("ask-%x", sha256.Sum256([]byte(BareShortId(owner))))
+func conversationMemoryDomain(ctx context.Context, owner string) string {
+	key := BareShortId(owner)
+	if scope := currentWorkScope(ctx); scope != "" {
+		key = scope + "\x00" + key
+	}
+	return fmt.Sprintf("ask-%x", sha256.Sum256([]byte(key)))
 }
 
 func (e *MemQLEngine) memoryCall(ctx context.Context, kind, name string, args map[string]any) ([]map[string]any, error) {
@@ -175,7 +179,7 @@ func (e *MemQLEngine) indexConversationEvidence(ctx context.Context, row map[str
 			recordedAt = time.Now().UTC()
 		}
 		_, err = e.memoryCall(auth.ContextWithInternalOrigin(ctx), "mutation", "memory.createConversationEvidence", map[string]any{
-			"evidenceId": shortID, "domainId": conversationMemoryDomain(access.UserId), "conversationId": conversation,
+			"evidenceId": shortID, "domainId": conversationMemoryDomain(ctx, access.UserId), "conversationId": conversation,
 			"turnId": turn.ID, "sourceHash": hash, "content": content, "recordedAt": recordedAt.UTC().Format(time.RFC3339Nano),
 		})
 		if err != nil {
@@ -228,7 +232,7 @@ func (e *MemQLEngine) workRecallMemoryBuiltin(ctx context.Context, args map[stri
 	semanticCtx, cancelSemantic := context.WithTimeout(ctx, semanticBudget)
 	defer cancelSemantic()
 	searchIndex := func() ([]map[string]any, error) {
-		return e.memoryCall(semanticCtx, "builtin", "common.similarTo", map[string]any{"text": search, "concept": conversationEvidenceConcept, "domains": []string{conversationMemoryDomain(subject.UserId)}, "limit": 6})
+		return e.memoryCall(semanticCtx, "builtin", "common.similarTo", map[string]any{"text": search, "concept": conversationEvidenceConcept, "domains": []string{conversationMemoryDomain(ctx, subject.UserId)}, "limit": 6})
 	}
 	candidates, searchErr := searchIndex()
 	// Repair missing historical coverage lazily. The regular source-update

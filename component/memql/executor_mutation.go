@@ -997,7 +997,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// two edits racing would let the later commit restore what the earlier
 	// changed, so it is fenced too (account_calendar.go).
 	// A sandbox build and a production promotion may update the same site concurrently.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || conceptMeta.Name == workGoalConcept || conceptMeta.Name == conceptPlatformSite) && id != "" {
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:knowledge:documentChunk" || conceptMeta.Name == "v1:identity:user" || memorynodes.HasLiveness(conceptMeta.Name) || conceptMeta.Name == inboundRequestConcept || conceptMeta.Name == siteAccessCodeConcept || conceptMeta.Name == accountCalendarConcept || workScopedConcept(conceptMeta.Name) || conceptMeta.Name == conceptPlatformSite) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -1010,6 +1010,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		meta.priorExisted = existed
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, priorPayload, existed); err != nil {
+			return nil, meta, err
+		}
 
 		// ROW-AUTHZ ON THE WRITE PATH (memql#3174). When the target
 		// concept declares a tier, the caller must satisfy it against
@@ -1176,6 +1179,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			payload = priorPayload
 		}
 	}
+	if id == "" {
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, nil, false); err != nil {
+			return nil, meta, err
+		}
+	}
 	if requirePrior && !meta.priorExisted {
 		if id == "" {
 			return nil, meta, fmt.Errorf("update() requires an explicit id; use insert() to create new rows")
@@ -1203,6 +1211,15 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	beforeWriteIncomingStatus := payload["status"]
 	if err := e.applyBeforeWrite(ctx, conceptName, id, meta.priorExisted, payload); err != nil {
 		return nil, meta, err
+	}
+	// Evaluate the final write too: hooks can change fields after admission.
+	if workScopedConcept(conceptMeta.Name) {
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, organizationPrior, meta.priorExisted); err != nil {
+			return nil, meta, err
+		}
+		if err := e.validateWorkParents(ctx, conceptMeta.Name, organizationPrior, payload); err != nil {
+			return nil, meta, err
+		}
 	}
 	if conceptMeta.Name == conceptPlatformPackage {
 		if err := e.validatePackageLifecycleWrite(ctx, organizationPrior, payload); err != nil {
@@ -1882,9 +1899,29 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		}
 	}
 
+	// A caller can also choose an explicit ID equal to another request's
+	// predicted content ID. Fence and admit that collision on automatic IDs
+	// just as on an explicit upsert, after the final payload is known.
+	if id == "" && workScopedConcept(conceptMeta.Name) {
+		id = conceptMeta.DeriveContentId(memorynodes.StripReservedPayloadFields(payload))
+		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
+		if err != nil {
+			return nil, meta, err
+		}
+		prior, exists, err := e.loadPriorPayload(ctx, conceptMeta, id)
+		if err != nil {
+			return nil, meta, err
+		}
+		if err := stampWorkScope(ctx, conceptMeta.Name, payload, prior, exists); err != nil {
+			return nil, meta, err
+		}
+		if err := guardRowAuthzWrite(ctx, conceptMeta.Name, id, prior, exists, false); err != nil {
+			return nil, meta, err
+		}
+	}
 	createParams := memorynodes.CreateParams{
 		Actor:   actor,
-		ID:      strings.TrimSpace(mutation.ID),
+		ID:      id,
 		Payload: payload,
 	}
 

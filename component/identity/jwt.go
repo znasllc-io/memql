@@ -53,6 +53,7 @@ import (
 //	             its next re-check for a stream that is already open. See
 //	             memql#106 and verifier/standing.go.
 type AccessTokenClaims struct {
+	WorkScope       string            `json:"work_scope,omitempty"`
 	Email           string            `json:"email,omitempty"`
 	Name            string            `json:"name,omitempty"`
 	GivenName       string            `json:"given_name,omitempty"`
@@ -187,6 +188,7 @@ func NewJWTIssuer(km *KeyManager, cfg Config) (*JWTIssuer, error) {
 // IssueInput is the per-call payload for IssueAccessToken. Caller
 // supplies the user identity; the issuer fills in iat/exp/iss/aud/jti.
 type IssueInput struct {
+	WorkScope       string
 	UserId          string
 	Email           string
 	Name            string
@@ -247,6 +249,7 @@ func (j *JWTIssuer) IssueAccessToken(in IssueInput, now time.Time) (string, time
 		class = ""
 	}
 	claims := AccessTokenClaims{
+		WorkScope:       in.WorkScope,
 		Email:           in.Email,
 		Name:            in.Name,
 		GivenName:       in.GivenName,

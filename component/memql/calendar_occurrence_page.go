@@ -82,6 +82,9 @@ func (e *MemQLEngine) calendarOccurrencesBuiltin(ctx context.Context, args map[s
 	// replayed against another, nor against the personal agenda.
 	account := ""
 	scope := owner
+	if ac.WorkScope != "" {
+		scope += "\x00work:" + ac.WorkScope
+	}
 	sourceQuery := "eventsInWindow"
 	sourceArgs := map[string]any{"windowStart": fromText, "windowEnd": untilText, "includeSeries": true}
 	if selected := stringArg(args, "accountId"); selected != "" {

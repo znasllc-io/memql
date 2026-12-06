@@ -481,3 +481,21 @@ func TestHandlerNegotiatesBearerSubprotocol(t *testing.T) {
 	require.NotNil(t, md)
 	require.Equal(t, []string{"Bearer test-jwt-123"}, md.Get("authorization"))
 }
+
+func TestHostedWorkWebsocketRefusesOtherAndLegacyDestinations(t *testing.T) {
+	const dest = "site:registered:sandbox"
+	handler, err := New(Options{Endpoint: "127.0.0.1:9", RequiredWorkScope: func(context.Context, string) (string, bool, error) { return dest, true, nil }})
+	require.NoError(t, err)
+	for _, scope := range []string{"", "site:registered:production", "site:another:sandbox", dest} {
+		req := httptest.NewRequest(http.MethodGet, "https://test--meli-app.example/memql/ws", nil)
+		claims := map[string]any{"sub": "v1:identity:user:user", "role": "writer", "work_scope": scope}
+		req = req.WithContext(auth.ContextWithClaims(req.Context(), claims))
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if scope != dest {
+			require.Equal(t, http.StatusForbidden, rr.Code)
+		} else {
+			require.NotEqual(t, http.StatusForbidden, rr.Code)
+		}
+	}
+}

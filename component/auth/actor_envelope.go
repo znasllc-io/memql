@@ -47,6 +47,7 @@ type ActorField struct {
 var ActorEnvelopeFields = []ActorField{
 	{Name: "userId", Doc: "The acting user's id."},
 	{Name: "role", Doc: "Cluster role: owner / admin / developer / writer / reader."},
+	{Name: "workScope", Doc: "Authenticated product environment for Work; empty for the OS journal."},
 	{Name: "identityId", Doc: "The credential row (token, magic-link, PAT)."},
 	{Name: "isClusterOwner", Doc: "Bool short-circuit; bypasses the per-partition ACL."},
 	{Name: "primaryEmail", Doc: "The acting user's primary email address."},
@@ -82,7 +83,7 @@ func ActorEnvelopeMap(ac *AccessContext) map[string]any {
 		// must give the same answer or the gate depends on which one
 		// evaluated it.
 		return map[string]any{
-			"userId": "", "role": "", "identityId": "", "primaryEmail": "",
+			"userId": "", "role": "", "identityId": "", "primaryEmail": "", "workScope": "",
 			"isClusterOwner": false, "isOwner": false, "now": now,
 		}
 	}
@@ -91,6 +92,7 @@ func ActorEnvelopeMap(ac *AccessContext) map[string]any {
 		"userId":         ac.UserId,
 		"role":           string(ac.Role),
 		"identityId":     ac.IdentityId,
+		"workScope":      ac.WorkScope,
 		"primaryEmail":   ac.PrimaryEmail,
 		"isClusterOwner": owner,
 		"isOwner":        owner,
@@ -188,6 +190,11 @@ func ActorEnvelopeValue(ac *AccessContext, path string) (any, bool) {
 			return "", true
 		}
 		return string(ac.Role), true
+	case "workScope":
+		if ac == nil {
+			return "", true
+		}
+		return ac.WorkScope, true
 	case "identityId":
 		if ac == nil {
 			return "", true

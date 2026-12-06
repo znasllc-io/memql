@@ -48,8 +48,12 @@ func failedStage(run *Run, stage string) bool {
 	return false
 }
 
-func investigationKey(run *Run, stage string) string {
-	raw, _ := json.Marshal([]string{bareID(run.AccountID), bareID(run.OwnerUserID), bareID(run.PipelineID), stage, "investigate", bareID(run.ID)})
+func investigationKey(run *Run, stage, scope string) string {
+	parts := []string{bareID(run.AccountID), bareID(run.OwnerUserID), bareID(run.PipelineID), stage, "investigate", bareID(run.ID)}
+	if scope != "" {
+		parts = append(parts, scope)
+	}
+	raw, _ := json.Marshal(parts)
 	digest := sha256.Sum256(raw)
 	return "pipeline-stage/" + hex.EncodeToString(digest[:])
 }
@@ -92,15 +96,32 @@ const scopeWhere = "account_id=$1 AND owner_id=$2 AND pipeline_id=$3 AND stage=$
 func scopeArgs(r *Run, stage string) []any {
 	return []any{bareID(r.AccountID), bareID(r.OwnerUserID), bareID(r.PipelineID), stage}
 }
+
+// The original tables and their primary keys remain usable by an older
+// replica throughout rollout. Only a trusted destination selects the new tables.
+type investigationTables struct {
+	rules, receipts, predicate, column, value string
+	scope                                     string
+}
+
+func investigationTablesFor(ctx context.Context) investigationTables {
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac != nil && ac.WorkScope != "" {
+		return investigationTables{"memql_deployable_stage_rules", "memql_deployable_stage_investigations", scopeWhere + " AND work_scope=$5", ",work_scope", ",$5", ac.WorkScope}
+	}
+	return investigationTables{"memql_pipeline_stage_rules", "memql_pipeline_stage_investigations", scopeWhere + " AND $5::text=''", "", "", ""}
+}
+
 func investigationState(ctx context.Context, db *sql.DB, r *Run, stage string) (out InvestigationState, err error) {
-	args := append(scopeArgs(r, stage), bareID(r.ID))
+	tables := investigationTablesFor(ctx)
+	args := append(scopeArgs(r, stage), tables.scope, bareID(r.ID))
 	err = db.QueryRowContext(ctx, `SELECT
- (SELECT COUNT(*) FROM memql_pipeline_stage_investigations WHERE `+scopeWhere+` AND manual AND work_run_id<>''),
- COALESCE((SELECT enabled FROM memql_pipeline_stage_rules WHERE `+scopeWhere+`),false),
- COALESCE((SELECT suppressed FROM memql_pipeline_stage_rules WHERE `+scopeWhere+`),false),
- COALESCE((SELECT goal_id FROM memql_pipeline_stage_investigations WHERE `+scopeWhere+` AND source_run=$5),''),
- COALESCE((SELECT work_run_id FROM memql_pipeline_stage_investigations WHERE `+scopeWhere+` AND source_run=$5),''),
- COALESCE((SELECT finding FROM memql_pipeline_stage_investigations WHERE `+scopeWhere+` AND source_run=$5),'')`, args...).Scan(&out.Accepted, &out.Enabled, &out.Suppressed, &out.Goal, &out.Work, &out.Finding)
+ (SELECT COUNT(*) FROM `+tables.receipts+` WHERE `+tables.predicate+` AND manual AND work_run_id<>''),
+ COALESCE((SELECT enabled FROM `+tables.rules+` WHERE `+tables.predicate+`),false),
+ COALESCE((SELECT suppressed FROM `+tables.rules+` WHERE `+tables.predicate+`),false),
+ COALESCE((SELECT goal_id FROM `+tables.receipts+` WHERE `+tables.predicate+` AND source_run=$6),''),
+ COALESCE((SELECT work_run_id FROM `+tables.receipts+` WHERE `+tables.predicate+` AND source_run=$6),''),
+ COALESCE((SELECT finding FROM `+tables.receipts+` WHERE `+tables.predicate+` AND source_run=$6),'')`, args...).Scan(&out.Accepted, &out.Enabled, &out.Suppressed, &out.Goal, &out.Work, &out.Finding)
 	out.Eligible = out.Accepted >= 2
 	return
 }
@@ -136,17 +157,17 @@ func (i *Integration) StageInvestigation(ctx context.Context, runID, stage, deci
 		return investigationState(ctx, db, r, stage)
 	}
 	var answered InvestigationState
-	err = d.gate(ctx, investigationScopeLock(r, stage), func(ctx context.Context) error {
+	err = d.gate(ctx, investigationScopeLock(r, stage, investigationTablesFor(ctx).scope), func(ctx context.Context) error {
 		var err error
 		answered, err = changeStageInvestigation(ctx, d, db, r, stage, decision)
 		return err
 	})
 	return answered, err
 }
-func investigationScopeLock(r *Run, stage string) string {
+func investigationScopeLock(r *Run, stage, scope string) string {
 	copy := *r
 	copy.ID = ""
-	return investigationKey(&copy, stage)
+	return investigationKey(&copy, stage, scope)
 }
 func changeStageInvestigation(ctx context.Context, d Deps, db *sql.DB, r *Run, stage, decision string) (InvestigationState, error) {
 	var empty InvestigationState
@@ -165,8 +186,12 @@ func changeStageInvestigation(ctx context.Context, d Deps, db *sql.DB, r *Run, s
 		if decision == "enable" && !state.Eligible {
 			return empty, ErrInvestigationThreshold
 		}
-		args := append(scopeArgs(r, stage), decision == "enable", decision != "enable")
-		_, err = db.ExecContext(ctx, `INSERT INTO memql_pipeline_stage_rules(account_id,owner_id,pipeline_id,stage,action,enabled,suppressed) VALUES ($1,$2,$3,$4,'investigate',$5,$6) ON CONFLICT(account_id,owner_id,pipeline_id,stage,action) DO UPDATE SET enabled=EXCLUDED.enabled,suppressed=EXCLUDED.suppressed,changed_at=clock_timestamp() WHERE memql_pipeline_stage_rules.enabled IS DISTINCT FROM EXCLUDED.enabled OR memql_pipeline_stage_rules.suppressed IS DISTINCT FROM EXCLUDED.suppressed`, args...)
+		tables := investigationTablesFor(ctx)
+		args := append(scopeArgs(r, stage), tables.scope, decision == "enable", decision != "enable")
+		_, err = db.ExecContext(ctx, `INSERT INTO `+tables.rules+`(account_id,owner_id,pipeline_id,stage,action,enabled,suppressed`+tables.column+`)
+ SELECT $1,$2,$3,$4,'investigate',$6,$7`+tables.value+` WHERE $5::text IS NOT NULL
+ ON CONFLICT(account_id,owner_id,pipeline_id,stage,action`+tables.column+`) DO UPDATE SET enabled=EXCLUDED.enabled,suppressed=EXCLUDED.suppressed,changed_at=clock_timestamp()
+ WHERE `+tables.rules+`.enabled IS DISTINCT FROM EXCLUDED.enabled OR `+tables.rules+`.suppressed IS DISTINCT FROM EXCLUDED.suppressed`, args...)
 		if err != nil {
 			return empty, err
 		}
@@ -189,9 +214,10 @@ func startStageInvestigation(ctx context.Context, d Deps, db *sql.DB, r *Run, st
 	if state.Work != "" {
 		return nil
 	}
+	tables := investigationTablesFor(ctx)
 	if !manual {
 		var admitted bool
-		err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM memql_pipeline_stage_rules WHERE `+scopeWhere+` AND enabled AND changed_at <= $5)`, append(scopeArgs(r, stage), r.FinishedAt)...).Scan(&admitted)
+		err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM `+tables.rules+` WHERE `+tables.predicate+` AND enabled AND changed_at <= $6)`, append(scopeArgs(r, stage), tables.scope, r.FinishedAt)...).Scan(&admitted)
 		if err != nil || !admitted {
 			return err
 		}
@@ -211,20 +237,28 @@ func startStageInvestigation(ctx context.Context, d Deps, db *sql.DB, r *Run, st
 			return err
 		}
 		finding = evidenceText(rows, stage)
-		args := append(scopeArgs(r, stage), bareID(r.ID), manual, finding)
-		if _, err = db.ExecContext(ctx, `INSERT INTO memql_pipeline_stage_investigations(account_id,owner_id,pipeline_id,stage,action,source_run,manual,goal_id,work_run_id,finding) VALUES ($1,$2,$3,$4,'investigate',$5,$6,'','',$7) ON CONFLICT DO NOTHING`, args...); err != nil {
+		args := append(scopeArgs(r, stage), tables.scope, bareID(r.ID), manual, finding)
+		if _, err = db.ExecContext(ctx, `INSERT INTO `+tables.receipts+`(account_id,owner_id,pipeline_id,stage,action,source_run,manual,goal_id,work_run_id,finding`+tables.column+`)
+ SELECT $1,$2,$3,$4,'investigate',$6,$7,'','',$8`+tables.value+` WHERE $5::text IS NOT NULL ON CONFLICT DO NOTHING`, args...); err != nil {
 			return err
 		}
 	}
-	goal, work, err := d.Investigations.Open(ctx, InvestigationGoal{Key: investigationKey(r, stage), Owner: r.OwnerUserID, Account: r.AccountID, Parent: r.WorkRunID, Pipeline: r.PipelineID, Run: r.ID, Stage: stage, Finding: finding})
+	// The pipeline belongs to the installation. Its receipts can supply
+	// evidence after the account check, but a deployable's investigation
+	// opens a separate work tree. The input keeps the source pipeline/run.
+	parent := r.WorkRunID
+	if tables.scope != "" {
+		parent = ""
+	}
+	goal, work, err := d.Investigations.Open(ctx, InvestigationGoal{Key: investigationKey(r, stage, tables.scope), Owner: r.OwnerUserID, Account: r.AccountID, Parent: parent, Pipeline: r.PipelineID, Run: r.ID, Stage: stage, Finding: finding})
 	if err != nil {
 		return err
 	}
 	if goal == "" || work == "" {
 		return fmt.Errorf("pipeline investigation did not return a work receipt")
 	}
-	args := append(scopeArgs(r, stage), bareID(r.ID), goal, work)
-	_, err = db.ExecContext(ctx, `UPDATE memql_pipeline_stage_investigations SET goal_id=$6,work_run_id=$7 WHERE `+scopeWhere+` AND source_run=$5`, args...)
+	args := append(scopeArgs(r, stage), tables.scope, bareID(r.ID), goal, work)
+	_, err = db.ExecContext(ctx, `UPDATE `+tables.receipts+` SET goal_id=$7,work_run_id=$8 WHERE `+tables.predicate+` AND source_run=$6`, args...)
 	return err
 }
 
@@ -246,20 +280,38 @@ func reconcileStageInvestigations(ctx context.Context, d Deps, r *Run) error {
 		if !failedStage(r, s.Name) {
 			continue
 		}
-		// No inferred permission. Cheap indexed lookup before reading the work spine.
-		var enabled bool
-		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM memql_pipeline_stage_rules WHERE `+scopeWhere+` AND enabled AND changed_at <= $5)`, append(scopeArgs(r, s.Name), r.FinishedAt)...).Scan(&enabled)
+		// Each standing instruction belongs to the destination where the owner
+		// granted it. Recheck the rule inside the gate in case it was revoked.
+		args := append(scopeArgs(r, s.Name), r.FinishedAt)
+		rows, err := db.QueryContext(ctx, `SELECT '' FROM memql_pipeline_stage_rules WHERE `+scopeWhere+` AND enabled AND changed_at <= $5
+ UNION ALL SELECT work_scope FROM memql_deployable_stage_rules WHERE `+scopeWhere+` AND enabled AND changed_at <= $5`, args...)
 		if err != nil {
 			return err
 		}
-		if !enabled {
-			continue
+		var scopes []string
+		for rows.Next() {
+			var scope string
+			if err := rows.Scan(&scope); err != nil {
+				rows.Close()
+				return err
+			}
+			scopes = append(scopes, scope)
 		}
-		if !d.Investigations.Admits(ownerCtx, r.AccountID) {
-			continue
-		}
-		if err = d.gate(ownerCtx, investigationScopeLock(r, s.Name), func(c context.Context) error { return startStageInvestigation(c, d, db, r, s.Name, false) }); err != nil {
+		rows.Close()
+		if err := rows.Err(); err != nil {
 			return err
+		}
+		for _, scope := range scopes {
+			ac, _ := auth.AccessFromContext(ownerCtx)
+			owner := *ac
+			owner.WorkScope = scope
+			scoped := auth.ContextWithAccess(ownerCtx, &owner)
+			if !d.Investigations.Admits(scoped, r.AccountID) {
+				continue
+			}
+			if err := d.gate(scoped, investigationScopeLock(r, s.Name, scope), func(c context.Context) error { return startStageInvestigation(c, d, db, r, s.Name, false) }); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

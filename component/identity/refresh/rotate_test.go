@@ -603,3 +603,36 @@ func TestRotationStampsThePersonsCurrentRoleAndCounter(t *testing.T) {
 		t.Errorf("claims name (%q, %q), want the session and its person", claims.SessionId, claims.Subject)
 	}
 }
+
+func TestScopedRefreshPreservesAuthenticatedDestination(t *testing.T) {
+	const scope = "site:meli-id:sandbox"
+	plain, hash, err := NewScopedRefreshToken(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &rotateFakeEngine{curHash: hash}
+	r, _ := newRotator(t, eng)
+	ctx := context.Background()
+	if _, err := r.Rotate(ctx, RotateInput{PresentedRefreshToken: plain}); !errors.Is(err, identity.ErrDeployableWorkDisabled) || eng.rotations != 0 {
+		t.Fatalf("disabled gated rotation %v", err)
+	}
+	r.Cfg.DeployableWorkEnabled = true
+	for _, forged := range []string{strings.Split(plain, ".")[0], strings.ReplaceAll(plain, "sandbox", "production")} {
+		if _, err := r.Rotate(ctx, RotateInput{PresentedRefreshToken: forged}); !errors.Is(err, ErrSessionNotFound) {
+			t.Fatalf("altered refresh accepted: %v", err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		result, err := r.Rotate(ctx, RotateInput{PresentedRefreshToken: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims, err := r.Issuer.VerifyAccessToken(result.AccessToken, time.Now())
+		if err != nil || claims.WorkScope != scope {
+			t.Fatalf("signed scope after rotate %d: %v, %v", i, claims, err)
+		}
+		if i != 0 {
+			plain = result.RefreshToken
+		} // repeat the original once inside grace
+	}
+}

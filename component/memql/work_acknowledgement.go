@@ -36,7 +36,11 @@ func (e *MemQLEngine) acknowledgementDomain(ctx context.Context, owner string, i
 		return "", fmt.Errorf("classifier prompt unavailable")
 	}
 	binding, _ := CurrentEmbedderBinding(ctx)
-	raw, err := json.Marshal([]any{BareShortId(owner), inputData, prompt.TemplateSource, binding})
+	domain := []any{BareShortId(owner), inputData, prompt.TemplateSource, binding}
+	if scope := currentWorkScope(ctx); scope != "" {
+		domain = append(domain, scope)
+	}
+	raw, err := json.Marshal(domain)
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/identity"
 	"github.com/znasllc-io/memql/component/identity/refresh"
 )
 
@@ -60,13 +61,27 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	expected, hosted, err := identity.WorkScopeForRefresh(r.Context(), s.Cfg, s.WorkSites, "", r.Header.Get("Origin"))
+	if err != nil {
+		if errors.Is(err, identity.ErrMeliWorkHost) {
+			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", "Sign in to this Work destination.")
+			return
+		}
+		s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the Work destination.")
+		return
+	}
 	res, err := s.Rotator.Rotate(r.Context(), refresh.RotateInput{
+		ExpectedWorkScope:     expected,
+		RequireHostedWork:     hosted,
 		PresentedRefreshToken: plain,
 		SourceIP:              clientIP(r),
 		UserAgent:             r.Header.Get("User-Agent"),
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, refresh.ErrWrongWorkDestination):
+			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", refresh.ErrWrongWorkDestination.Error())
+			return
 		case errors.Is(err, refresh.ErrSessionNotFound),
 			errors.Is(err, refresh.ErrSessionRevoked),
 			errors.Is(err, refresh.ErrSessionExpired),
@@ -85,6 +100,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			live := s.effectiveTokenSettings(r.Context())
 			clearRefreshCookie(w, s.Cfg.BaseURL, live.RefreshCookieSameSite)
 			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", "refresh token is no longer valid")
+			return
+		case errors.Is(err, identity.ErrDeployableWorkDisabled):
+			s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", identity.ErrDeployableWorkDisabled.Error())
 			return
 		case errors.Is(err, refresh.ErrNoToken):
 			s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "refresh token required")

@@ -174,6 +174,18 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Resolve the destination before consuming the code, using its exact registered PKCE callback.
+	workScope, err := identity.WorkScopeForCallback(r.Context(), s.Cfg, s.WorkSites, row.ClientId, row.RedirectURI)
+	if err != nil {
+		s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the deployable for this sign-in.")
+		return
+	}
+
+	if workScope != "" && !s.Cfg.DeployableWorkEnabled {
+		s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", identity.ErrDeployableWorkDisabled.Error())
+		return
+	}
+
 	// Consume the code BEFORE minting tokens so a concurrent replay
 	// hits the consumedAt check.
 	if err := s.Store.ConsumeAuthCode(r.Context(), row.ID, clientIP(r)); err != nil {
@@ -193,6 +205,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		UserId:     row.UserId,
 		IdentityId: row.IdentityId,
 		ClientId:   row.ClientId,
+		WorkScope:  workScope,
 		Source:     "bff_exchange",
 		Now:        now,
 	})
@@ -249,13 +262,27 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	expected, hosted, err := identity.WorkScopeForRefresh(r.Context(), s.Cfg, s.WorkSites, body.ClientId, r.Header.Get("Origin"))
+	if err != nil {
+		if errors.Is(err, identity.ErrMeliWorkHost) {
+			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "Sign in to this Work destination.")
+			return
+		}
+		s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the Work destination.")
+		return
+	}
 	res, err := s.Rotator.Rotate(r.Context(), refresh.RotateInput{
+		ExpectedWorkScope:     expected,
+		RequireHostedWork:     hosted,
 		PresentedRefreshToken: presented,
 		SourceIP:              clientIP(r),
 		UserAgent:             r.Header.Get("User-Agent"),
 	})
 	if err != nil {
 		switch {
+		case errors.Is(err, refresh.ErrWrongWorkDestination):
+			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", refresh.ErrWrongWorkDestination.Error())
+			return
 		case errors.Is(err, refresh.ErrSessionNotFound),
 			errors.Is(err, refresh.ErrSessionRevoked),
 			errors.Is(err, refresh.ErrSessionExpired),
@@ -267,6 +294,9 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			// answer for all of them is deliberate: which of these it was is
 			// on the person's own sign-in activity, not on the wire.
 			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "refresh token is no longer valid")
+			return
+		case errors.Is(err, identity.ErrDeployableWorkDisabled):
+			s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", identity.ErrDeployableWorkDisabled.Error())
 			return
 		case errors.Is(err, refresh.ErrNoToken):
 			s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "refresh_token is required")

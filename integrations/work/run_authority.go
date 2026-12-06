@@ -13,8 +13,29 @@ import (
 // a reserved persona. Only the exact run's server-stamped grant can do that.
 // Ordinary owners retain the existing borrowed-authority path.
 func (i *Integration) runOwnerActor(ctx context.Context, runID, owner string) (context.Context, error) {
+	ac, signed := auth.AccessFromContext(ctx)
+	scope := ""
+	if signed {
+		scope = ac.WorkScope
+	}
+	if resolver, ok := i.engine.(interface {
+		WorkRunRecoveryScope(context.Context, string, string) (string, error)
+	}); ok && (!signed || auth.IsMaintenancePrincipal(ac)) && owner != "" {
+		var err error
+		scope, err = resolver.WorkRunRecoveryScope(ctx, runID, owner)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !auth.IsRoleTestUser(owner) {
-		return ownerActor(ctx, owner), nil
+		bound := ownerActor(ctx, owner)
+		actor, ok := auth.AccessFromContext(bound)
+		if !ok || actor.WorkScope == scope {
+			return bound, nil
+		}
+		copy := *actor
+		copy.WorkScope = scope
+		return auth.ContextWithAccess(bound, &copy), nil
 	}
 	if err := auth.ValidateRoleTestContext(ctx); err != nil {
 		return nil, err
@@ -30,7 +51,7 @@ func (i *Integration) runOwnerActor(ctx context.Context, runID, owner string) (c
 	service = auth.ContextWithClaims(service, claims)
 	service = auth.ContextWithToken(service, &auth.TokenInfo{Subject: "system:work:run-authority", Claims: claims})
 	service = auth.ContextWithAccess(service, &auth.AccessContext{
-		UserId: "system:work:run-authority", Role: auth.RoleOwner, Synthetic: true, Unranked: true,
+		UserId: "system:work:run-authority", Role: auth.RoleOwner, Synthetic: true, Unranked: true, WorkScope: scope,
 	})
 	run, err := one(i.store().queryInternal(memql.ContextWithFreshRead(service),
 		"query "+call("workRunById", map[string]any{"runId": runID})))

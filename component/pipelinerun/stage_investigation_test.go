@@ -23,12 +23,12 @@ func TestStageInvestigationEvidenceStaysInsideExactStage(t *testing.T) {
 		t.Fatal(got)
 	}
 	r := &Run{ID: "one", WorkRunID: "work", OwnerUserID: "a", AccountID: "acme", PipelineID: "p", Status: StatusCompleted, Conclusion: ConclusionFailure, Stages: []StageSummary{{Name: "integration", Status: "failed"}, {Name: "build", Status: "passed"}}}
-	if !failedStage(r, "integration") || failedStage(r, "Integration") || failedStage(r, "build") || investigationKey(r, "integration") == investigationKey(r, "build") {
+	if !failedStage(r, "integration") || failedStage(r, "Integration") || failedStage(r, "build") || investigationKey(r, "integration", "") == investigationKey(r, "build", "") {
 		t.Fatal("stage matching is not exact")
 	}
 	a := *r
 	a.AccountID = "other"
-	if investigationKey(&a, "integration") == investigationKey(r, "integration") {
+	if investigationKey(&a, "integration", "") == investigationKey(r, "integration", "") {
 		t.Fatal("account lookup should be isolated")
 	}
 }
@@ -51,7 +51,7 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	t.Cleanup(func() {
 		pool := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN())))
 		defer pool.Close()
-		for _, table := range []string{"memql_pipeline_stage_investigations", "memql_pipeline_stage_rules"} {
+		for _, table := range []string{"memql_pipeline_stage_investigations", "memql_pipeline_stage_rules", "memql_deployable_stage_investigations", "memql_deployable_stage_rules"} {
 			if _, e := pool.Exec("DELETE FROM "+table+" WHERE owner_id=$1", prefix); e != nil {
 				t.Error(e)
 			}
@@ -175,5 +175,37 @@ func TestStageInvestigationStandingScope(t *testing.T) {
 	admitted = false
 	if _, e := integration.StageInvestigation(signed, four.ID, "integration", "investigate"); !errors.Is(e, ErrInvestigationScope) {
 		t.Fatalf("revoked app scope: %v", e)
+	}
+
+	admitted = true
+	prod := auth.ContextWithAccess(signed, &auth.AccessContext{UserId: prefix, Role: auth.RoleWriter, WorkScope: "site:meli:production"})
+	sandbox := auth.ContextWithAccess(signed, &auth.AccessContext{UserId: prefix, Role: auth.RoleWriter, WorkScope: "site:meli:sandbox"})
+	for _, dest := range []context.Context{prod, sandbox} {
+		state, err := integration.StageInvestigation(dest, one.ID, "integration", "state")
+		if err != nil || state.Accepted != 0 || state.Goal != "" || state.Enabled {
+			t.Fatalf("first visit inherited a prior receipt or rule: %+v %v", state, err)
+		}
+	}
+	check := func(dest context.Context, r Run, decision string) InvestigationState {
+		t.Helper()
+		state, err := integration.StageInvestigation(dest, r.ID, "integration", decision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	prodGoal := check(prod, one, "investigate").Goal
+	if prodGoal == check(sandbox, one, "investigate").Goal || prodGoal == check(signed, one, "state").Goal {
+		t.Fatal("two destinations opened the same investigation goal")
+	}
+	check(prod, two, "investigate")
+	check(prod, two, "enable")
+	five := add("five")
+	five.FinishedAt = five.FinishedAt.Add(time.Second)
+	if err := reconcileStageInvestigations(ctx, integration.snapshot(), &five); err != nil {
+		t.Fatal(err)
+	}
+	if check(prod, five, "state").Goal == "" || check(sandbox, five, "state").Goal != "" || check(signed, five, "state").Goal != "" {
+		t.Fatal("automatic investigation did not follow its destination's consent")
 	}
 }

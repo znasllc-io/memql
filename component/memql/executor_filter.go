@@ -524,6 +524,7 @@ func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr Expre
 	// A closure rather than one mutated builder: the window below can widen and
 	// re-scan, and a bun query carries both its LIMIT and the destination slice,
 	// so each attempt needs a fresh builder and a fresh slice.
+	concept := extractConceptFromExpression(expr)
 	walk := e.latestScanWalk(ctx, expr, timestamp, sorter)
 	library := e.latestLibraryScan(ctx, expr, filter, timestamp, sorter)
 	buildScan := func(rows *[]memorynodes.MemoryNode, limit int) *bun.SelectQuery {
@@ -593,6 +594,8 @@ func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr Expre
 				q = q.Where(filter.sql, filter.args...)
 			}
 		}
+
+		q = workScopeScan(ctx, q, concept)
 
 		// Keyset cursor (5.12): when a continuation cursor is present, push the
 		// keyset predicate `(createdAt, id) <keyset> (?, ?)` into SQL so deep
@@ -782,7 +785,7 @@ func (e *MemQLEngine) latestMatchingNodes(
 		// constructs binding no concept) are exactly the ones where nothing
 		// did. Staging is a pure function of the row's concept, so asking the
 		// row directly is both cheaper and complete.
-		if !e.admitStagedRow(stagedScope, candidate) {
+		if !e.admitStagedRow(stagedScope, candidate) || !workScopeAdmitsRow(ctx, candidate.Concept, candidate.Payload) {
 			continue
 		}
 
@@ -3137,7 +3140,7 @@ func (e *MemQLEngine) executeFilterQuery(ctx context.Context, cmp *ComparisonExp
 		latest = latest.Where(`"createdAt" <= ?`, timestamp.UTC())
 	}
 
-	query := db.NewSelect().Model(&nodes).ModelTableExpr("(?) AS mn", latest)
+	query := workScopeScan(ctx, db.NewSelect().Model(&nodes).ModelTableExpr("(?) AS mn", latest), "")
 
 	// Shared with the combined path so the two orderings cannot drift; the
 	// nil-sorter fallback there also carries the `id ASC` tie-break, which

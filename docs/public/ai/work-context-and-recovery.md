@@ -10,6 +10,15 @@ description: How long-running work retains evidence, compacts active context, an
 
 # Work context and recovery
 
+## Where your work appears
+
+Each installed web deployable keeps a separate history in its sandbox and
+production destinations. When you first open Meli, the Hive shows work
+started in that Meli destination. Work you started in MemQL OS stays in OS.
+Publishing a sandbox build keeps both histories in place. Refreshing the
+page, signing in again, and resuming a run on another node preserve the work
+in its original destination.
+
 ## Work titles
 
 Ask and the Meli Hive can show a title as soon as you start work. For example,

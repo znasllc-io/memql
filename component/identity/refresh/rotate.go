@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 // Sentinel errors callers branch on.
@@ -131,7 +132,12 @@ func (r *Rotator) effectiveTTLs(ctx context.Context) (time.Duration, time.Durati
 }
 
 // RotateInput is the per-request payload from POST /auth/refresh.
+var ErrWrongWorkDestination = errors.New("sign in to this Work destination")
+
 type RotateInput struct {
+	// The browser origin may only narrow the credential recovered by its full hash.
+	ExpectedWorkScope     *string
+	RequireHostedWork     bool
 	PresentedRefreshToken string
 	SourceIP              string
 	UserAgent             string
@@ -176,6 +182,7 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	}
 	tokenHash := hashRefreshToken(plain)
 
+	ctx = memql.ContextWithFreshRead(ctx) // A recently revoked session must never rotate from a cached row.
 	row, err := r.Store.LookupAuthSessionByRefreshTokenHash(ctx, tokenHash)
 	if err != nil {
 		return nil, fmt.Errorf("refresh: lookup: %w", err)
@@ -295,7 +302,16 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	// log the rotation rows already move to.
 
 	// Mint a new refresh token + new access token.
-	newRefreshPlain, newRefreshHash, err := newRefreshToken()
+	// The database matched the hash of the whole opaque token, including its scope. Both
+	// the current and grace-window tokens therefore preserve the original PKCE destination.
+	_, workScope, _ := strings.Cut(plain, ".")
+	if (in.ExpectedWorkScope != nil && *in.ExpectedWorkScope != workScope) || (in.RequireHostedWork && workScope == "") {
+		return nil, ErrWrongWorkDestination
+	}
+	if workScope != "" && !r.Cfg.DeployableWorkEnabled {
+		return nil, identity.ErrDeployableWorkDisabled
+	}
+	newRefreshPlain, newRefreshHash, err := NewScopedRefreshToken(workScope)
 	if err != nil {
 		return nil, fmt.Errorf("refresh: mint refresh token: %w", err)
 	}
@@ -345,6 +361,7 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		return nil, ErrPersonInactive
 	}
 	tokenInput := identity.IssueInput{
+		WorkScope:       workScope,
 		UserId:          row.UserId,
 		SessionId:       row.ID,
 		Email:           user.PrimaryEmail,
@@ -615,15 +632,18 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 	return ErrTokenMismatch, true
 }
 
-// newRefreshToken returns the plaintext URL-safe base64 token and its
-// SHA-256 hex hash.
-func newRefreshToken() (plain, hash string, err error) {
+// NewScopedRefreshToken binds the destination to the random bearer by hashing the entire token.
+// Old unscoped tokens have no suffix and share the same rotation path.
+func NewScopedRefreshToken(scope string) (plain, hash string, err error) {
 	const tokenBytes = 32
 	buf := make([]byte, tokenBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return "", "", err
 	}
 	plain = base64.RawURLEncoding.EncodeToString(buf)
+	if scope != "" {
+		plain += "." + scope
+	}
 	hash = hashRefreshToken(plain)
 	return plain, hash, nil
 }
@@ -645,7 +665,7 @@ func HashRefreshToken(plain string) string { return hashRefreshToken(plain) }
 // NewRefreshToken exposes the token-mint function for callers that
 // need to issue a fresh refresh token outside of rotate (e.g. the
 // /oauth/token handler, on auth-code redemption).
-func NewRefreshToken() (plain, hash string, err error) { return newRefreshToken() }
+func NewRefreshToken() (plain, hash string, err error) { return NewScopedRefreshToken("") }
 
 // SessionLogger returns the rotator's slog handle so handlers can
 // log under a consistent surface. Keeps the field private.

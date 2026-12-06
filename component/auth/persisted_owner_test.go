@@ -85,3 +85,45 @@ func TestAStandInRoleSaysSo(t *testing.T) {
 		t.Fatalf("work with a captured grant = %+v; want the resolved admin role, not a stand-in", ac)
 	}
 }
+
+func TestWorkScopeSurvivesTrustedOwnerPropagation(t *testing.T) {
+	const owner, scope = "v1:identity:user:alice", "site:inst:sandbox"
+	ctx := ContextWithAccess(context.Background(), &AccessContext{UserId: owner, Role: RoleWriter, WorkScope: scope})
+	resolver := NewIdentityResolver(QueryRunnerFunc(func(context.Context, string) (any, error) {
+		return map[string]any{"id": owner, "role": "writer"}, nil
+	}), nil)
+	for _, grant := range []map[string]any{nil, {"roleCeiling": "writer", "credentialClass": "user", "workScope": scope}} {
+		restored, err := ContextWithPersistedOwner(ctx, owner, grant, resolver)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ac, _ := AccessFromContext(restored)
+		if ac.WorkScope != scope {
+			t.Fatalf("restored scope %q", ac.WorkScope)
+		}
+		captured, err := CaptureExecutionAuthority(restored)
+		if err != nil || captured["workScope"] != scope {
+			t.Fatalf("captured %v, %v", captured, err)
+		}
+	}
+	if _, err := ContextWithPersistedOwner(ctx, owner, map[string]any{"credentialClass": "user", "roleCeiling": "writer", "workScope": "site:inst:production"}, resolver); err == nil {
+		t.Fatal("accepted grant for another destination")
+	}
+	borrowed := ContextWithUserActor(ctx, owner)
+	ac, _ := AccessFromContext(borrowed)
+	if ac.WorkScope != scope {
+		t.Fatalf("borrowed scope %q", ac.WorkScope)
+	}
+	a, err := ForwardedAuthorityForUser(ac, ForwardedClassUser, "", time.Time{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := a
+	old.Version = ForwardedAuthorityVersion
+	if a.Version == old.Version {
+		t.Fatal("a legacy peer would accept and discard the work scope")
+	}
+	if _, err := VerifyForwardedAuthority(old, time.Now()); err == nil {
+		t.Fatal("accepted downgraded authority")
+	}
+}

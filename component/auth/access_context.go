@@ -28,6 +28,8 @@ import (
 // a name is presentation, and adding it to the envelope would invite a
 // filter to key on one.
 type AccessContext struct {
+	// WorkScope identifies the signed-in deployable and its sandbox or production destination.
+	WorkScope string
 	// badgeCredential marks an actor resolved from a verified shared-terminal
 	// badge, direct or forwarded. Its Role already carries the terminal's
 	// ceiling, so the role says what the session may do and not who the person
@@ -295,6 +297,11 @@ func ContextWithUserActor(ctx context.Context, userId string) context.Context {
 		"email": userId,
 		"role":  "user",
 	}
+	parent, _ := AccessFromContext(ctx)
+	scope := ""
+	if parent != nil {
+		scope = parent.WorkScope
+	}
 	ctx = ContextWithClaims(ctx, claims)
 	ctx = ContextWithToken(ctx, BuildTokenInfo(claims))
 	// Unranked: this is BORROWED authority (D4). The context exists so
@@ -311,7 +318,7 @@ func ContextWithUserActor(ctx context.Context, userId string) context.Context {
 	// RoleStandIn: RoleWriter bounds what the borrowed work may write; it is
 	// not this person's rung, so a gate that asks how senior they are reads
 	// them instead (AccessContext.RoleStandIn).
-	return ContextWithAccess(ctx, &AccessContext{UserId: userId, Role: RoleWriter, Unranked: true, RoleStandIn: true})
+	return ContextWithAccess(ctx, &AccessContext{UserId: userId, WorkScope: scope, Role: RoleWriter, Unranked: true, RoleStandIn: true})
 }
 
 // IsClusterOwner returns true when the caller is a cluster-wide owner.

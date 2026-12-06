@@ -81,6 +81,7 @@ builtin askRouteDecide { prompt string! previousError string timeoutSeconds int 
 @rowAuthz(owner="ownerUserId")
 @belongsTo(account)
 concept askConversation {
+  workScope string @serverSet @description("Product environment authenticated at admission. Absent on legacy OS records.")
   ownerUserId string! @serverSet
   title string!
   transcript object!
@@ -166,7 +167,7 @@ mutation askConversation createAskConversation {
   insert {
     accept { title }
     stamp {
-      id: "ask-" + hash(actor.userId + ":" + args.requestId)
+      id: "ask-" + (actor.workScope == "" ? hash(actor.userId + ":" + args.requestId) : "site-" + hash(actor.workScope + ":" + actor.userId + ":" + args.requestId))
       ownerUserId: actor.userId
       transcript: { turns: [] }
     }

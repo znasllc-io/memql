@@ -167,11 +167,15 @@ func journalContext(ctx context.Context) context.Context {
 	// journal writes that open it must not count as another (release).
 	ctx = common.ContextWithoutWriteObserver(ctx)
 	ctx = events.ContextWithCause(ctx, events.Cause{})
+	scope := ""
+	if actor, ok := auth.AccessFromContext(ctx); ok {
+		scope = actor.WorkScope
+	}
 	claims := map[string]any{"sub": workJournalActor, "role": "system"}
 	ctx = auth.ContextWithToken(ctx, &auth.TokenInfo{Subject: workJournalActor, Claims: claims})
 	ctx = auth.ContextWithAccess(ctx, &auth.AccessContext{
-		UserId: workJournalActor,
-		Role:   auth.RoleOwner,
+		UserId: workJournalActor, WorkScope: scope,
+		Role: auth.RoleOwner,
 		// The rank rules do not govern the cluster acting as itself (D4).
 		Unranked: true,
 		// And the rows are the deployment's, not this label's: Synthetic is

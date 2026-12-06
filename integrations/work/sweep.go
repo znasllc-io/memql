@@ -730,6 +730,7 @@ func (i *Integration) journalRetentionSweep(ctx context.Context, dryRun bool) (R
 func (i *Integration) foldSummaries(ctx context.Context, expired map[string][]map[string]any, dryRun bool) (int, error) {
 	type fold struct {
 		owner       string
+		scope       string
 		modelCalls  int
 		observation int
 		tokensIn    int64
@@ -747,7 +748,7 @@ func (i *Integration) foldSummaries(ctx context.Context, expired map[string][]ma
 			}
 			f := byRun[runId]
 			if f == nil {
-				f = &fold{owner: rowString(row, "ownerUserId")}
+				f = &fold{owner: rowString(row, "ownerUserId"), scope: rowString(row, "workScope")}
 				byRun[runId] = f
 			}
 			if concept == modelCallConcept {
@@ -786,7 +787,15 @@ func (i *Integration) foldSummaries(ctx context.Context, expired map[string][]ma
 			"journalTo":         rfcOrEmpty(f.latest),
 			"journalRetiredFor": "retention",
 		}
-		if err := st.updateRun(ownerActor(ctx, f.owner), runId, map[string]any{"summary": summary}); err != nil {
+		writer := ownerActor(ctx, f.owner)
+		if f.scope != "" {
+			var err error
+			writer, err = i.runOwnerActor(ctx, runId, f.owner)
+			if err != nil {
+				return written, err
+			}
+		}
+		if err := st.updateRun(writer, runId, map[string]any{"summary": summary}); err != nil {
 			return written, fmt.Errorf("work: summary fold failed for %s; journal retained: %w", runId, err)
 		}
 		written++
@@ -960,7 +969,7 @@ func (i *Integration) scanAdmitted(ctx context.Context, db bun.IDB, concept, que
 			CreatedAt: createdAt,
 			Payload:   payload,
 		}
-		if !i.admitRow(ctx, node) {
+		if !i.admitSweepRow(ctx, node) {
 			continue
 		}
 		row := map[string]any{"id": idv, "concept": concept, "createdAt": createdAt.UTC().Format(time.RFC3339Nano)}
@@ -981,6 +990,25 @@ func (i *Integration) scanAdmitted(ctx context.Context, db bun.IDB, concept, que
 		return nil, pageEnd{}, fmt.Errorf("work: read %s: %w", concept, err)
 	}
 	return out, page, nil
+}
+
+// Scheduled recovery and retention visit all journals. Apply the ordinary
+// row gate in each stored destination only for these two engine principals.
+// A person invoking the same handler keeps their signed destination.
+func (i *Integration) admitSweepRow(ctx context.Context, node memorynodes.MemoryNode) bool {
+	ac, _ := auth.AccessFromContext(ctx)
+	if auth.IsMaintenancePrincipalOf(ac, "sweepWaitingWorkRuns") || auth.IsMaintenancePrincipalOf(ac, "workJournalRetentionSweep") {
+		var fields struct {
+			Scope string `json:"workScope"`
+		}
+		if err := json.Unmarshal(node.Payload, &fields); err != nil {
+			return false
+		}
+		local := *ac
+		local.WorkScope = fields.Scope
+		ctx = auth.ContextWithAccess(ctx, &local)
+	}
+	return i.admitRow(ctx, node)
 }
 
 // ---------------------------------------------------------------------------

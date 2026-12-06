@@ -152,7 +152,7 @@ The reserved words that are not constructs: the statements of a body, the clause
 | Name | Written | What it means |
 |---|---|---|
 | `accept` | `"accept" "{" ( <name> [ "," ] )* "}"` | Write-block sugar: `accept { name, ... }` lists the public fields the mutation accepts -- each auto-binds to its same-named arg (`name` -> `name: args.name`). Every name must be a declared arg. Nested inside insert{}/update{} (or top-level, which means insert). Never mixed with loose fields. |
-| `actor` | `actor` | Reserved: the auth envelope. Closed member set (#2623): userId, role, identityId, isClusterOwner, primaryEmail, now, plus the legacy isOwner alias. Reading it requires @actor in the construct preamble (#2621). Members: actor.userId, actor.role, actor.identityId, actor.isClusterOwner, actor.primaryEmail, actor.now, actor.isOwner. |
+| `actor` | `actor` | Reserved: the auth envelope. Closed member set (#2623): userId, role, workScope, identityId, isClusterOwner, primaryEmail, now, plus the legacy isOwner alias. Reading it requires @actor in the construct preamble (#2621). Members: actor.userId, actor.role, actor.workScope, actor.identityId, actor.isClusterOwner, actor.primaryEmail, actor.now, actor.isOwner. |
 | `args` | `"args" "{" <field>* "}"  /  args` | Input-schema block: declares caller-passed args read as args.X in the body. Reserved namespace for caller-passed inputs (args.X). |
 | `asOf` | `"asOf" ( "latest" | <expression> )` | Query clause: read the stream as of a moment -- `asOf latest`, or `asOf args.at ?? latest`. Query-only (core-builtins ADR 2.3). |
 | `auth` | `"auth" "{" <auth-entry>* "}"` | Provider block: vendor auth (e.g. apiKey env("...")). |

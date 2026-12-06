@@ -17,6 +17,32 @@ and update this map when a covered path changes. User-facing behavior belongs in
 These paths are shared across goals and projects; repository names, user-specific
 paths and one task's acceptance criteria must not become routing rules.
 
+## Work history across installed deployables
+
+The verified OAuth callback selects the stable site ID and its sandbox or
+production destination. The engine stamps that scope on the first journal
+version. Shared TimescaleDB storage keeps its existing time partitions.
+Owner, account, stage and capability checks still apply within the scope.
+An older unstamped row belongs to the original OS history. A deployment
+promotion preserves each destination's site ID and history.
+
+The native Hive directory and OS browse queries check the current goal and
+run before paging. A detached worker resolves the destination using the
+latest stored run ID and owner before reloading the journal. Only the
+scheduled recovery and retention principals visit multiple scopes. A
+standing investigation rechecks the owner's consent in the destination
+that recorded it before opening work there. See
+`TestDeployableHistoryAcrossOSAndHive`, `TestStageInvestigationStandingScope`
+and `TestWorkScopeSeparatesOneOwnersConversationHistory`.
+
+Deploy the scope-aware readers and writers with scoped session issuance
+disabled. Keep product routes gated during the rollout. Retire older
+deployable browser sessions, verify both BFF deployments, identity, API,
+workers and the Meli gateway, then enable
+`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` and reopen the product.
+After the first scoped write, a rollback must retain scope-aware readers
+on every node that can serve the shared journal.
+
 ## Pipeline security findings
 
 The optional weekly security workflow consumes retained SARIF inside the

@@ -67,6 +67,8 @@ const anonymousMaxMessageBytes int64 = 5 << 20
 
 // Options configure the WebSocket bridge.
 type Options struct {
+	// RequiredWorkScope looks up the registered destination of a hosted site's upgrade.
+	RequiredWorkScope     func(context.Context, string) (scope string, required bool, err error)
 	Logger                *slog.Logger
 	Endpoint              string
 	DialTimeout           time.Duration
@@ -106,6 +108,7 @@ type Handler struct {
 	writeTimeout          time.Duration
 	pingInterval          time.Duration
 	pingTimeout           time.Duration
+	requiredWorkScope     func(context.Context, string) (string, bool, error)
 	originPatterns        []string
 	// serverMessageBytes is the server's message cap, which a request is measured
 	// against before it is forwarded (see withinServerCap). It is always the real
@@ -133,6 +136,7 @@ func New(opts Options) (*Handler, error) {
 		writeTimeout:          firstDuration(opts.WriteTimeout, defaultWriteTimeout),
 		pingInterval:          firstDuration(opts.PingInterval, defaultPingInterval),
 		pingTimeout:           firstDuration(opts.PingTimeout, defaultPingTimeout),
+		requiredWorkScope:     opts.RequiredWorkScope,
 		originPatterns:        sanitizeOriginPatterns(opts.OriginPatterns),
 		serverMessageBytes:    grpclimits.MaxMessageBytes,
 	}, nil
@@ -188,7 +192,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		identity = anonymousWebsocketIdentity()
 	}
-	// Allow any authenticated user (role check removed to support frontend client apps)
+	// A signed-in connection to a hosted deployable must carry its destination.
+	// Anonymous public reads keep their public-only actor and cannot reach personal Work.
+	if signedIn && h.requiredWorkScope != nil {
+		scope, required, err := h.requiredWorkScope(r.Context(), r.Host)
+		if err != nil {
+			http.Error(w, "Cannot verify the Work destination.", http.StatusServiceUnavailable)
+			return
+		}
+		claims, _ := auth.ClaimsFromContext(r.Context())
+		tokenScope, _ := claims["work_scope"].(string)
+		if required && tokenScope != scope {
+			http.Error(w, "Sign in to this Work destination.", http.StatusForbidden)
+			return
+		}
+	}
 
 	originPatterns := h.originPatterns
 	// Editor workers authenticate through the existing bearer subprotocol.
