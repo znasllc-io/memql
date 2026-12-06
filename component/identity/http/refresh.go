@@ -63,7 +63,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	expected, hosted, err := identity.WorkScopeForRefresh(r.Context(), s.Cfg, s.WorkSites, "", r.Header.Get("Origin"))
 	if err != nil {
-		if errors.Is(err, identity.ErrMeliWorkHost) {
+		if s.workDestinationRefused("refresh_work_destination_refused", "", r.Header.Get("Origin"), err) {
+			// Final for this credential at this origin, so the cookie and
+			// the marker go: left in place, every page load would probe
+			// again and be refused again (the loop the marker exists to
+			// break). A catalog that did not answer clears nothing.
+			live := s.effectiveTokenSettings(r.Context())
+			clearRefreshCookie(w, s.Cfg.BaseURL, live.RefreshCookieSameSite)
 			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", "Sign in to this Work destination.")
 			return
 		}
@@ -80,7 +86,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, refresh.ErrWrongWorkDestination):
-			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", refresh.ErrWrongWorkDestination.Error())
+			// The credential in this origin's cookie is for another
+			// destination, and it stays so: clear it as a stale one is
+			// cleared below, for the same reason. The session is untouched
+			// and its own destination still refreshes it.
+			live := s.effectiveTokenSettings(r.Context())
+			clearRefreshCookie(w, s.Cfg.BaseURL, live.RefreshCookieSameSite)
+			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", "Sign in to this Work destination.")
 			return
 		case errors.Is(err, refresh.ErrSessionNotFound),
 			errors.Is(err, refresh.ErrSessionRevoked),

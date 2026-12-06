@@ -177,6 +177,10 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	// Resolve the destination before consuming the code, using its exact registered PKCE callback.
 	workScope, err := identity.WorkScopeForCallback(r.Context(), s.Cfg, s.WorkSites, row.ClientId, row.RedirectURI)
 	if err != nil {
+		if s.workDestinationRefused("token_work_destination_refused", row.ClientId, row.RedirectURI, err) {
+			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "This address is not a Work destination this sign-in may use.")
+			return
+		}
 		s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Could not verify the deployable for this sign-in.")
 		return
 	}
@@ -264,7 +268,7 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 
 	expected, hosted, err := identity.WorkScopeForRefresh(r.Context(), s.Cfg, s.WorkSites, body.ClientId, r.Header.Get("Origin"))
 	if err != nil {
-		if errors.Is(err, identity.ErrMeliWorkHost) {
+		if s.workDestinationRefused("refresh_work_destination_refused", body.ClientId, r.Header.Get("Origin"), err) {
 			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "Sign in to this Work destination.")
 			return
 		}
@@ -281,7 +285,9 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		switch {
 		case errors.Is(err, refresh.ErrWrongWorkDestination):
-			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", refresh.ErrWrongWorkDestination.Error())
+			// The same answer as a refusal by origin above: to the caller
+			// the two are one thing, a credential that is not for here.
+			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "Sign in to this Work destination.")
 			return
 		case errors.Is(err, refresh.ErrSessionNotFound),
 			errors.Is(err, refresh.ErrSessionRevoked),

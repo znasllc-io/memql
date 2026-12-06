@@ -199,8 +199,8 @@ func (a *App) transportBase() {
 		// The engine is read when a connection arrives, not when the bridge is
 		// built, and WorkSites answers a nil one with no catalog: the upgrade
 		// to a deployable's address is then refused, never admitted as OS.
-		RequiredWorkScope: func(ctx context.Context, host string) (string, bool, error) {
-			return identity.WorkScopeForWebsocket(ctx, WorkSites(a.engine), host, os.Getenv("MEMQL_DOMAIN"))
+		AdmitsWork: func(ctx context.Context, host, workScope string) (bool, error) {
+			return identity.WebsocketAdmitsWork(ctx, WorkSites(a.engine), host, os.Getenv("MEMQL_DOMAIN"), workScope)
 		},
 		Logger:   a.Logger,
 		Endpoint: a.grpcServer.Address(),

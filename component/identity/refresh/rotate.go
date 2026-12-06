@@ -131,11 +131,25 @@ func (r *Rotator) effectiveTTLs(ctx context.Context) (time.Duration, time.Durati
 	return access, refreshTTL
 }
 
-// RotateInput is the per-request payload from POST /auth/refresh.
+// ErrWrongWorkDestination refuses a refresh presented somewhere other than
+// the Work destination its credential was minted for. The session is left as
+// it is: being presented at the wrong place is not evidence of theft, and the
+// credential still refreshes at its own destination.
 var ErrWrongWorkDestination = errors.New("sign in to this Work destination")
 
+// RotateInput is the per-request payload from POST /auth/refresh.
 type RotateInput struct {
-	// The browser origin may only narrow the credential recovered by its full hash.
+	// ExpectedWorkScope and RequireHostedWork say where the request came
+	// from, and can only REFUSE. The destination a new token is minted for is
+	// always the credential's own, the suffix its stored hash covers; a caller
+	// cannot name one.
+	//
+	// ExpectedWorkScope is the destination of the page that asked, decided
+	// from its Origin (identity.WorkScopeForRefresh): the empty string is
+	// MemQL OS, nil is a request that named no origin. RequireHostedWork is
+	// set when no origin was named and the client that asked signs in to
+	// deployables only, so a MemQL OS credential is not that client's.
+	// Test: TestARefreshCredentialRotatesOnlyAtTheDestinationItWasMintedFor.
 	ExpectedWorkScope     *string
 	RequireHostedWork     bool
 	PresentedRefreshToken string
@@ -306,6 +320,9 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	// the current and grace-window tokens therefore preserve the original PKCE destination.
 	_, workScope, _ := strings.Cut(plain, ".")
 	if (in.ExpectedWorkScope != nil && *in.ExpectedWorkScope != workScope) || (in.RequireHostedWork && workScope == "") {
+		// The reason goes on the person's sign-in activity, as every other
+		// blocked refresh does: the answer on the wire says only to sign in.
+		r.activityFailure(ctx, in, "wrong_work_destination", row, row.ID)
 		return nil, ErrWrongWorkDestination
 	}
 	if workScope != "" && !r.Cfg.DeployableWorkEnabled {
