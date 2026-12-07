@@ -21,7 +21,11 @@ type InviteRequest struct {
 type InvitationLinkRequest struct{ Identity string }
 
 // InvitationLinkResult carries only a guest capability, never a host capability.
-type InvitationLinkResult struct{ GuestToken string }
+type InvitationLinkResult struct {
+	GuestToken string
+	GuestLink  string `json:"-"`
+	GuestQR    []byte `json:"-"`
+}
 
 // MediaIdentityBytes is the randomness in a participant's public media identity.
 const MediaIdentityBytes = 10

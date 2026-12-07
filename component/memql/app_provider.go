@@ -89,6 +89,89 @@ const AppRefusalCode = "no_app_available"
 // name. There is deliberately no shared-app opt-in the way the fleet has one.
 const AppNoOwnerReason = "no owner: an app session acts as a person"
 
+// AppDeployableWorkReason is why an app door is shut to a call acting in a
+// deployable's Work destination.
+//
+// Work is kept apart by destination: MemQL OS, and each installed deployable.
+// An app session runs on the person's machine under a back-channel credential
+// whose subject is that person and which names NO destination, so everything
+// the app reads and writes through it is that person's MemQL OS work. Handed a
+// step of a deployable's goal, a session would feed MemQL OS work into the
+// deployable's run, and the tools it calls back with would be refused as
+// coming from another destination, so the step could record nothing.
+//
+// Like AppNoOwnerReason it is a reason the chain walk records against the app
+// entry before it moves on to the route's next source. KNOWN LIMITATION, on
+// purpose: an app never ACTS for a deployable's work. It takes no step and
+// opens no file there. Lifting that needs the destination carried through the
+// session's credential, the worker stream, the tools endpoint and the
+// session's recording, which is a design of its own. What an app does for a
+// deployable is answer (AppDoorForDeployableWork).
+const AppDeployableWorkReason = "deployable work: an app session acts in MemQL OS"
+
+// AppDoorForDeployableWork says what where the call on ctx acts does to an app
+// door. Both answers are false for a call acting in MemQL OS, and for a
+// context with no actor: whether that call may open a session at all is the
+// ownerless rule's to say (auth.ActsForNoPerson), asked beside this one.
+//
+// In a deployable there are two cases, decided by the shape of the turn:
+//
+//   - SHUT (AppDeployableWorkReason) to everything that would have the app
+//     ACT: a step handed over, which the app drives with its own tools, and a
+//     turn carrying images or files, which the app opens with one. Through the
+//     session's credential those tools act in the person's MemQL OS work.
+//   - OPEN, ON A MACHINE THAT DECLARES IT, to a TOOL-FREE turn
+//     (AppCallRequest.ToolFree): one model call with no tools, no images and
+//     no files. The app is given a prompt and returns an answer, which is what
+//     a local model does. Cockpit discovers no MemQL tools for such a turn, so
+//     the app is given nothing that carries the credential and nothing of
+//     MemQL OS reaches the deployable's call (Cockpit's own use of the
+//     credential is under KNOWN LIMIT), and the session's recording is written
+//     under the caller's own actor, which stands in the deployable on the
+//     agent that holds the machine too (the forwarded authority carries it).
+//     The condition is the second answer: a Cockpit that predates the
+//     declaration would run the same turn WITH its tools, so the agent serves
+//     it only on a machine whose live descriptor says it runs the app without
+//     them (integrations/agent/worker, appToolFreeRefusal).
+//
+// It is ONE function because every place that can open an app door for a
+// deployable asks it: the registry for the session door
+// (AppSessionRefusalHere), the router's walk for a vision turn
+// (component/router, appTurnRefusal), the app client and the session door
+// before anything is sent, and the agent's app gate, which is the last thing
+// in front of a machine and which a routed Task passes too. The registry's own
+// entry does not ask: it is the chat door's and does not know the turn.
+//
+// Trigger: the first product on a deployable. Its one model call is a
+// structured, tool-free turn pinned to the person's own app, and under the
+// earlier rule (no app door at all in a deployable) nothing could serve it.
+// Alternative not built: carrying the destination through the session, above.
+//
+// KNOWN LIMIT. The recording is the deployable's; other things an answered
+// turn leaves are not. These kinds are known to have no destination, so the
+// person reads them from every destination, MemQL OS included: the session's
+// own row (which keeps the prompt and the structured answer), what Cockpit
+// stores in the Library for it, and the router's decision record. The
+// credential is still minted and sent with every session. On a turn run
+// without tools Cockpit asks the tools endpoint for nothing, and it uses the
+// credential itself to store in the person's Library the session's
+// transcript; the files the session created or changed in its workspace that
+// Cockpit counts as output (not those under directories it excludes, such as
+// node_modules, nor its own scaffolding, nor a file that holds the session's
+// credential, which the manifest lists as left out), each as a file of its own
+// or, when there are more than 32, in stored ZIP parts
+// (app-session-<id>-outputs-NNN.zip), within its size and count limits; and,
+// when it stored such a file, left one out or failed a store, an outputs
+// manifest (app-session-<id>-outputs.json) that lists them
+// (cockpit/internal/worker/appsession). Decision map: "What a call acting in a
+// deployable does not do" (docs/internal/ops/harness-decisions.md).
+func AppDoorForDeployableWork(ctx context.Context, toolFree bool) (shut, onDeclaredMachine bool) {
+	if currentWorkScope(ctx) == "" {
+		return false, false
+	}
+	return !toolFree, toolFree
+}
+
 // AppVisionStagingRefusalCode is the stable tag for a vision call through the
 // app door whose images could not be landed in the session workspace (issue
 // memql#5523).
@@ -152,6 +235,13 @@ type AppMachine struct {
 	// has not upgraded.
 	StructuredResult bool
 	FollowUps        bool
+	// InferenceOnly is what the machine's descriptor says about running the
+	// app with no tools at all. FALSE when no descriptor was reported, unlike
+	// the two above: a turn admitted only because it runs without tools (a
+	// call acting in a deployable, AppDoorForDeployableWork) needs a machine
+	// that says so, and silence is not a declaration. Selection reads it
+	// (SelectAppForCall); the agent's gate asks the live descriptor again.
+	InferenceOnly bool
 	// Subscription is what the app REPORTED about itself: unknown, none or
 	// present. Never inferred.
 	Subscription string
@@ -251,6 +341,23 @@ type AppDoorPin struct {
 // step handover or staging files for a vision turn.
 func (req AppCallRequest) AllowsAppTurn(appID string) bool {
 	return appID != airoute.AppKimiCode || (!req.handover && len(req.Inputs) == 0 && len(req.Images) == 0)
+}
+
+// ToolFree reports whether this is a TOOL-FREE turn: one that hands the app
+// nothing to open and nothing to act on. A turn with images or inputs lands
+// files in the session's workspace, and the app reads a file with a tool. A
+// step handed over is the opposite case: the app takes the whole step and
+// drives its tools, so the request the session door selects an app with is
+// never tool-free, although it carries no image and no file of its own.
+//
+// It is the ONE test of such a turn. The agent sends
+// AppSessionStart.inference_only on it and waives an Auto goal's execution
+// destination on it (integrations/agent/worker, appTurnToolFree), and a call
+// acting in a deployable reaches an app door only when it holds
+// (AppDoorForDeployableWork). So no place can admit a turn that another then
+// runs with tools.
+func (req AppCallRequest) ToolFree() bool {
+	return !req.handover && len(req.Images) == 0 && len(req.Inputs) == 0
 }
 
 // AppCallRequest is one turn handed to an app.
@@ -518,6 +625,11 @@ func (r *ProviderRegistry) appEntry(ctx context.Context, actingUserId, appId, mo
 		entry.err = errors.New(AppNoOwnerReason)
 		return entry, true
 	}
+	// WHERE THE CALL ACTS IS NOT ASKED HERE. This entry is the chat door's,
+	// and a deployable's tool-free turn is served through it
+	// (AppDoorForDeployableWork). What a deployable's call may not do is
+	// decided where the turn is known: the session door
+	// (AppSessionRefusalHere) and the client's own call.
 	if a == nil {
 		entry.err = errors.New(appSourcesNotOnThisNode())
 		return entry, true
@@ -565,6 +677,15 @@ func (r *ProviderRegistry) appEntry(ctx context.Context, actingUserId, appId, mo
 //
 // The wildcard answers for ANY app.
 func (r *ProviderRegistry) AppSessionRefusalHere(ctx context.Context, actingUserId, appId string) string {
+	// A DEPLOYABLE'S STEP, first and with no read: a handover has the app
+	// drive its own tools, which act in MemQL OS (AppDoorForDeployableWork).
+	// Answered HERE so the walk passes the app and tries the route's next
+	// source. Left to the session door's own refusal, the app would be taken
+	// as a session winner, which has no chain behind it, and the step would
+	// park on a door that no change to a machine opens.
+	if shut, _ := AppDoorForDeployableWork(ctx, false); shut {
+		return AppDeployableWorkReason
+	}
 	if appId == airoute.AppKimiCode {
 		return "Kimi Code only supports tool-free text and structured inference"
 	}
@@ -683,6 +804,14 @@ func (p *appProvider) call(ctx context.Context, req AppCallRequest) (AppCallResu
 	// holds one anyway is refused here, before any machine is asked.
 	if auth.ActsForNoPerson(ctx, req.ActingUserId) {
 		return AppCallResult{}, &AppUnavailable{AppId: p.appId, NoOwner: true}
+	}
+	// A DEPLOYABLE'S CALL IS SERVED ONLY AS A TOOL-FREE TURN
+	// (AppDoorForDeployableWork). One that carries images is refused here,
+	// before any machine is asked and before anything is staged; the agent
+	// holding the machine asks again, and it is the one that holds the turn to
+	// a machine that declares it runs the app without tools.
+	if shut, _ := AppDoorForDeployableWork(ctx, req.ToolFree()); shut {
+		return AppCallResult{}, &AppUnavailable{AppId: p.appId, DeployableWork: true}
 	}
 	req.Pin = p.pin
 	// THE CALLING RUN AND STEP, filled only if empty -- applyCallAttribution's
@@ -1096,6 +1225,11 @@ type AppUnavailable struct {
 	// machine was asked, so there is nothing to count or consider, and the
 	// refusal says the one thing that is true.
 	NoOwner bool
+	// DeployableWork is true when the call acts in a deployable's Work
+	// destination and would have the app act there: a step, or a turn with
+	// images or files (AppDoorForDeployableWork). As with NoOwner, no machine
+	// was asked and the refusal says the one thing that is true.
+	DeployableWork bool
 	// Considered maps app id -> the reason it was ruled out.
 	Considered map[string]string
 	// Total is how many doors were looked at before filtering, which
@@ -1114,6 +1248,9 @@ func (e *AppUnavailable) Error() string {
 	}
 	if e.NoOwner {
 		return AppRefusalCode + ": " + AppNoOwnerReason
+	}
+	if e.DeployableWork {
+		return AppRefusalCode + ": " + AppDeployableWorkReason
 	}
 	var b strings.Builder
 	if e.AppId == "*" {
@@ -1163,6 +1300,8 @@ func (e *AppUnavailable) AsMap() map[string]any {
 	}
 	if e.NoOwner {
 		out["reason"] = AppNoOwnerReason
+	} else if e.DeployableWork {
+		out["reason"] = AppDeployableWorkReason
 	}
 	if e.LastError != "" {
 		out["lastError"] = e.LastError

@@ -43,6 +43,7 @@ package work
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,7 +162,19 @@ func (i *Integration) validateAnswer(ctx context.Context, owner, runId string) (
 	// (store.go RULE 2): a trusted origin inherited by a read would open every
 	// @serverOnly read to it, and the owner's actor is what must decide the
 	// rows. The writes stamp their own, at the package's one stamp site.
-	scoped := ownerActor(auth.ContextWithClientOrigin(ctx), owner)
+	//
+	// IN THE RUN'S DESTINATION. The trigger carries none, which is MemQL OS,
+	// and a run kept in an installed deployable is unreadable from there: the
+	// check failed on every such run. The engine says where the run is kept,
+	// and the owner is borrowed there (ownerActorWhereTheRunIs). A person the
+	// check runs for stays where they are acting.
+	scoped, err := i.ownerActorWhereTheRunIs(auth.ContextWithClientOrigin(ctx), runId, owner)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("work: run %s is not readable as %s; the owner the event carried does not own it", runId, owner)
+		}
+		return nil, fmt.Errorf("work: could not tell where run %s is kept, so it is not checked: %w", runId, err)
+	}
 	run, err := st.runForOwner(scoped, runId)
 	if err != nil {
 		return nil, err

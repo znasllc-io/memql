@@ -50,8 +50,10 @@ var stayingKinds = map[string]string{
 	"v1:calls:bookingPage":        "signin",
 	// A saved private room names sources of this cluster's own library and is found by ids
 	// derived on this site; it stays with the Callkey's sign-in authority.
-	"v1:calls:privateRoom":     "signin",
-	"v1:calls:commerceState":   "signin",
+	"v1:calls:privateRoom":         "signin",
+	"v1:calls:commerceState":       "signin",
+	"v1:calls:delegationBootstrap": "signin",
+	// Pending proposals and credential digests stay with this origin and pepper.
 	"v1:calls:delegationState": "signin",
 	// Viewing clocks, approval bindings and sealed-address references are valid only
 	// beside this installation's current rooms, grants, secrets and sign-in authority.

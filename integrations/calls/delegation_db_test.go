@@ -50,7 +50,9 @@ func cleanupDelegationTestRows(t *testing.T, cw *callWorld) {
 	t.Helper()
 	t.Cleanup(func() {
 		for _, site := range cw.sites {
-			_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", delegationConcept).Where("payload->>'siteId' = ?", siteConcept+":"+site).Exec(context.Background())
+			for _, concept := range []string{delegationConcept, bootstrapConcept} {
+				_, _ = cw.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("concept = ?", concept).Where("payload->>'siteId' = ?", siteConcept+":"+site).Exec(context.Background())
+			}
 		}
 	})
 }

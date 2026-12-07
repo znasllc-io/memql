@@ -81,6 +81,35 @@ func (r *Router) sessionDoorFor(ctx context.Context, req ResolveRequest, name st
 	}), true, "", nil
 }
 
+// appTurnRefusal says why the app door `name` is passed for this turn although
+// the door itself is open, or "".
+//
+// THE ENTRY THE WALK READS IS THE CHAT DOOR'S, and it does not know the turn. A
+// call acting in a deployable reaches an app only as a TOOL-FREE turn
+// (memql.AppDoorForDeployableWork). A tool turn is the session door's to refuse
+// (sessionDoorFor, through AppSessionRefusalHere). This is the other turn that
+// is known at resolution not to be tool-free: a VISION turn, whose images land
+// in the session's workspace for the app to open with a tool.
+//
+// It is asked BY THE WALK, and not left to the app client's own refusal of the
+// images, because a vision turn is resolved directly: nothing stands behind
+// its winner. An app taken as the winner and refused when called would fail
+// the call with the route's next source untried. providerLookup asks it too,
+// for the reason sessionDoorFor is asked there: a lookup by name must reach
+// the answer the walk reached.
+func appTurnRefusal(ctx context.Context, name string, mod providerModality) string {
+	if mod != modalityVision {
+		return ""
+	}
+	if _, _, isApp := memql.SplitAppReference(name); !isApp {
+		return ""
+	}
+	if shut, _ := memql.AppDoorForDeployableWork(ctx, false); shut {
+		return memql.AppDeployableWorkReason
+	}
+	return ""
+}
+
 // appDoorPin says how the app door `name` was reached on this request, for the
 // app gate on the agent node (memql.AppDoorPin).
 //

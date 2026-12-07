@@ -52,9 +52,21 @@ package identity
 // docs/superpowers/specs/2026-11-28-client-approval-and-required-accounts-design.md,
 // step 1; Task B8). A transfer of a leaver's rows FINISHES, and its answer and
 // its audit entry name every row it found as moved or as left, with the
-// reason. A row is never counted as moved because a write was attempted. Three
+// reason. A row is never counted as moved because a write was attempted. Four
 // reasons leave a row where it was:
 //
+//   - work_destination: the row is Work kept in an installed deployable. Work
+//     is kept apart by destination (MemQL OS, and each installed deployable),
+//     a stored Work row is changed only from its own destination, internal
+//     origin included, and a transfer is run from MemQL OS (below). The engine
+//     is asked BEFORE the write (WorkDestinationWriteRefusal, the function the
+//     write's own guard asks) and first, because it is the first refusal the
+//     write would meet; nothing is written. Without the question the transfer
+//     stopped at the leaver's first row in a deployable, with the concepts
+//     sorted before it moved, the rest not, and no audit entry. A leaver's
+//     Work in a deployable therefore stays theirs: whether an heir should
+//     find it in the deployable, and written by whom, is the owner's decision
+//     and is not built.
 //   - client_account: the client boundary refuses the person running the
 //     transfer a write onto the row, because it is recorded under a client
 //     account that has not admitted them, or admitted them as a Viewer, who
@@ -91,13 +103,22 @@ package identity
 // moved.
 //
 // The cluster acting for itself and the operator credential are bound by
-// neither rule, so nothing is left for the first two reasons when they run it,
-// and neither is the primary owner by the second.
+// neither the client boundary nor the rule for rows with no account, so
+// nothing is left for those two reasons when they run it, and neither is the
+// primary owner by the second. Every caller is bound by a row's destination.
 //
-// Regression tests: ownership_transfer_boundary_db_test.go, and
+// A TRANSFER IS RUN FROM MEMQL OS, and a session for a deployable is refused
+// before anything is read. It is about everything a person owns; a session for
+// a deployable changes Work in that deployable alone, so run there it would
+// move the leaver's rows of one deployable and of every kind that is not Work,
+// leave the rest, and record that the person had been handed over.
+//
+// Regression tests: ownership_transfer_boundary_db_test.go,
+// ownership_transfer_destination_db_test.go, and
 // TestTheEngineCanBeAskedTheTransfersQuestions; component/memql
-// TestUnplacedRowWriteRefusalIsWhatTheWriteReturns holds the second question
-// to the write's own answer.
+// TestUnplacedRowWriteRefusalIsWhatTheWriteReturns and
+// TestWorkDestinationWriteRefusalIsWhatTheWriteReturns hold those questions to
+// the write's own answer.
 
 import (
 	"context"
@@ -124,6 +145,9 @@ type transferResult struct {
 
 // Why a row was left where it was (see the file header).
 const (
+	// skippedWorkDestination: the row is Work kept in another destination than
+	// the session running the transfer, so nothing was written to it.
+	skippedWorkDestination = "work_destination"
 	// skippedClientAccount: the client boundary refuses the person running the
 	// transfer a write onto the row, so nothing was written to it.
 	skippedClientAccount = "client_account"
@@ -140,20 +164,31 @@ const (
 // them a Viewer (ErrClientAccountViewer), and the first sentence is true of
 // both.
 const (
-	clientAccountSentence = "recorded under a client account the person who ran the transfer is not in, or is only a Viewer of"
-	unplacedRowSentence   = "recorded under no account yet, so until it is placed in one only its owner and the primary owner may change it, and the person who ran the transfer is neither"
-	ownerKeptSentence     = "written, but read back still naming somebody other than the new owner, which the engine does to every organization's row recorded under an account"
+	workDestinationSentence = "Work kept in an installed deployable, which is changed only from a session for that deployable"
+	clientAccountSentence   = "recorded under a client account the person who ran the transfer is not in, or is only a Viewer of"
+	unplacedRowSentence     = "recorded under no account yet, so until it is placed in one only its owner and the primary owner may change it, and the person who ran the transfer is neither"
+	ownerKeptSentence       = "written, but read back still naming somebody other than the new owner, which the engine does to every organization's row recorded under an account"
 )
 
 // skippedReasons is every reason a transfer leaves a row, with its sentence, in
 // the order the audit entry's sentence names them.
 var skippedReasons = []struct{ code, sentence string }{
+	{skippedWorkDestination, workDestinationSentence},
 	{skippedClientAccount, clientAccountSentence},
 	{skippedUnplacedRow, unplacedRowSentence},
 	{skippedOwnerKept, ownerKeptSentence},
 }
 
-// clientBoundary is the one question the transfer asks the engine about a row
+// workDestination is the first question the transfer asks the engine about a
+// row before it writes it: is this stored row Work kept in another destination
+// than the caller's session? component/memql's WorkDestinationWriteRefusal
+// answers it through the function the write's own guard asks, so its refusal
+// is the one the write would meet.
+type workDestination interface {
+	WorkDestinationWriteRefusal(ctx context.Context, concept string, stored map[string]any) error
+}
+
+// clientBoundary is the next question the transfer asks the engine about a row
 // before it writes it: would the client boundary refuse this caller a write
 // onto this stored row? component/memql's ClientBoundaryWriteRefusal answers
 // it, and it is the function the engine's write guard calls, so its answer is
@@ -205,6 +240,14 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 				"are owners -- which is the case this exists for")
 	}
 
+	// RUN FROM MEMQL OS (the file header). Refused before anything is read.
+	if strings.TrimSpace(access.WorkScope) != "" {
+		return nil, fmt.Errorf(
+			"identity.transferRowOwnership is run from MemQL OS. A session for a deployable changes Work in " +
+				"that deployable alone, so a transfer run there would leave most of what the person owns and " +
+				"record that they had been handed over")
+	}
+
 	if i.engine == nil || i.db == nil {
 		return nil, fmt.Errorf("identity.transferRowOwnership needs the engine and a database; this node has neither")
 	}
@@ -222,6 +265,7 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 	// An engine that cannot be asked is asked nothing: every row is written,
 	// and a refusal from the write fails the call where it stands, which is
 	// what the transfer did before it asked.
+	destination, asksDestination := i.engine.(workDestination)
 	boundary, asksBoundary := i.engine.(clientBoundary)
 	unplaced, asksUnplaced := i.engine.(unplacedRule)
 	for _, conceptName := range transferableConcepts(onlyConcept) {
@@ -235,6 +279,14 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 			return nil, err
 		}
 		for _, row := range rows {
+			// THE ROW'S WORK DESTINATION, ASKED BEFORE THE WRITE AND FIRST: it is
+			// the first refusal the write would meet, and no caller is exempt
+			// from it. rowsOwnedBy lists the person's rows in every
+			// destination, straight from the table.
+			if asksDestination && destination.WorkDestinationWriteRefusal(ctx, conceptName, row.payload) != nil {
+				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedWorkDestination})
+				continue
+			}
 			// THE CLIENT BOUNDARY, ASKED BEFORE THE WRITE. Its refusal is one
 			// of the two failures a transfer goes past, and it is asked here,
 			// before anything is written, so that a write failing afterwards,
@@ -594,21 +646,23 @@ func (i *IdentityIntegration) assertPrincipalExists(ctx context.Context, userId 
 // THE ROWS IT LEFT ARE PART OF THE DECISION'S RECORD. The detail lists them
 // beside the rows it moved (skipped, with skippedCount, keptCount for the rows
 // the engine kept, unplacedCount for the rows the rule for rows with no account
-// refused, and skippedReason, the sentence for the reasons that occurred), and
+// refused, destinationCount for Work kept in a deployable, and skippedReason,
+// the sentence for the reasons that occurred), and
 // the outcome stays success: what could be moved was. An auditor reading only
 // rowCount would otherwise take a transfer that left half a leaver's rows for a
 // complete one. Each reason has a count of its own, the boundary's being what
-// the other two leave of skippedCount.
+// the other three leave of skippedCount.
 func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved, skipped []transferResult) error {
 	fields := map[string]any{
-		"fromUserId":    from,
-		"toUserId":      to,
-		"rowCount":      len(moved),
-		"rows":          moved,
-		"skippedCount":  len(skipped),
-		"skipped":       skipped,
-		"keptCount":     countReason(skipped, skippedOwnerKept),
-		"unplacedCount": countReason(skipped, skippedUnplacedRow),
+		"fromUserId":       from,
+		"toUserId":         to,
+		"rowCount":         len(moved),
+		"rows":             moved,
+		"skippedCount":     len(skipped),
+		"skipped":          skipped,
+		"keptCount":        countReason(skipped, skippedOwnerKept),
+		"unplacedCount":    countReason(skipped, skippedUnplacedRow),
+		"destinationCount": countReason(skipped, skippedWorkDestination),
 	}
 	if reason := skippedReason(skipped); reason != "" {
 		fields["skippedReason"] = reason

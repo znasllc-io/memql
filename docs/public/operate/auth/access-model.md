@@ -408,6 +408,16 @@ Both must pass before a request is given an identity.
    `iss`, and `aud`. Unknown `kid` triggers a one-shot JWKS refresh
    to handle rotation overlap.
 
+A session signed in to an installed deployable is a token of its own kind: its
+audience is the installation's with `:work`, and its `work_scope` claim names
+the one Work destination it acts in. The audience and the claim must agree or
+the token is refused, and a node that predates destinations refuses the
+audience, so such a token is never read as a MemQL OS session
+([Which Work destination a sign-in gets](sign-in-paths.md#which-work-destination-a-sign-in-gets)).
+It is the person's own sign-in and carries their own role. It is not a place
+to administer from: the acts reserved for a person in their own session
+(`auth.RequirePersonSession`) refuse it and say to open MemQL OS.
+
 #### 2. The credential still stands
 
 A signature says a token was minted by identity and has not expired. It cannot

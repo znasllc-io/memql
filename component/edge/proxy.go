@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/znasllc-io/memql/component/edge/visit"
 	"github.com/znasllc-io/memql/core/httpstream"
 )
 
@@ -130,6 +131,22 @@ func (h *Handler) newBFFProxy(site *Site, stamp func(*httputil.ProxyRequest)) *h
 			// origin the request actually arrived on rather than the edge's
 			// service name.
 			pr.SetXForwarded()
+			// THE BFF HEARS THE VISITOR, NOT THE INGRESS (2026-12-06;
+			// TestTheBFFHearsTheVisitor). SetXForwarded puts this hop's peer in
+			// X-Forwarded-For: the ingress controller pod. The bff's WebSocket
+			// bridge reads the header to vouch for the address MemQL OS's
+			// stream came from, and an admin action taken on that stream names
+			// it on its audit record (component/grpc, streamSourceAddress).
+			//
+			// One entry, the address the edge's own limits use
+			// (visit.ClientAddress: the right-most entry, the ingress's record,
+			// else the peer), set the way identity's relay sets it
+			// (identity_proxy.go): a caller cannot choose it whether the
+			// ingress replaces the header or appends to it. Nothing else on the
+			// bff reads the header (checked 2026-12-06).
+			if addr, ok := visit.ClientAddress(pr.In); ok {
+				pr.Out.Header.Set("X-Forwarded-For", addr.Unmap().String())
+			}
 			pr.Out.Host = pr.In.Host
 			copyWebsocketSubprotocols(pr)
 			// THE ACCESS STAMP IS THE EDGE'S ALONE, ON EVERY PATH THIS BUILDER

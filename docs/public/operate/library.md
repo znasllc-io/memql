@@ -851,6 +851,18 @@ that refuses at execute time -- the row keeps its bytes, gets no index row, and
 never appears in the Library.
 `TestEveryBackingSourceValueIsPromotable` pins the containment.
 
+**A record of Work belongs to MemQL OS.** The Library is the person's and is
+the same from every Work destination
+([Work in a deployable](deployables.md#work-in-a-deployable)), and a record
+copies its source's title. So `indexCalendarEventOnCreate` fires for a MemQL OS
+event only, the engine refuses a record whose source is a deployable's Work
+row whoever asks for one, and a session signed in to a deployable neither
+reads nor changes a record whose source is a Work row. A deployable's calendar
+events therefore have no Library record. What decides is the `sourceConceptRef`
+a record names, never its `kind`
+(`TestADeployablesSessionDoesNotReadTheLibrarysRecordOfMemQLOSWork`,
+`TestTheLibraryKeepsNoRecordOfADeployablesWork`).
+
 ---
 
 ## Related

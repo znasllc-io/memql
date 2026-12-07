@@ -108,6 +108,49 @@ func TestExecutionHopCarriesIntakeCeilingToModelReceiver(t *testing.T) {
 	}
 }
 
+// A run started inside an installed deployable is executed by a replica that
+// never saw the browser session it came from. The destination recorded with
+// the run at intake is the only thing that tells this replica which journal
+// the run's steps, model calls and observations belong to, and the replica it
+// forwards a model call to learns it from the assertion alone.
+func TestExecutionHopCarriesTheWorkDestinationToTheModelReceiver(t *testing.T) {
+	const owner, destination = "v1:identity:user:alice", "site:6a1f0c:production"
+	resolver := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+		return map[string]any{"role": "writer"}, nil
+	}), nil)
+	journal := &automations.RunJournal{RunId: "r", GoalId: "g", OwnerUserId: owner, ExecutionAuthority: map[string]any{
+		"roleCeiling": string(auth.RoleWriter), "credentialClass": auth.ForwardedClassUser, "workScope": destination,
+	}}
+	// The executing replica's own context names no person and no destination.
+	ctx, err := workExecutionContext(context.Background(), journal, nil, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ac, _ := auth.AccessFromContext(ctx); ac == nil || ac.UserId != owner || ac.WorkScope != destination {
+		t.Fatalf("the executing replica restored %+v; want the run's owner in %q", ac, destination)
+	}
+	assertion, ok := auth.ForwardedAuthorityFromContext(ctx)
+	if !ok {
+		t.Fatal("the restored run carries no assertion to forward a model call under")
+	}
+	wire := node.ForwardedAuthorityToProto(assertion, "executing-agent", "agent")
+	received, err := auth.VerifyForwardedAuthority(node.ForwardedAuthorityFromProto(wire), time.Now())
+	if err != nil || received.UserId != owner || received.WorkScope != destination {
+		t.Fatalf("the model receiver resolved %+v, %v; want the run's owner in %q", received, err, destination)
+	}
+
+	// A run recorded with no destination is an OS run, and stays one whichever
+	// replica restores it.
+	journal.ExecutionAuthority = map[string]any{"roleCeiling": string(auth.RoleWriter), "credentialClass": auth.ForwardedClassUser}
+	ctx, err = workExecutionContext(context.Background(), journal, nil, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ac, _ := auth.AccessFromContext(ctx); ac == nil || ac.WorkScope != "" {
+		t.Fatalf("an OS run was restored into %+v", ac)
+	}
+}
+
 // rerunDispatchTemplate is a three-step statement template, compiled the way
 // the dispatcher's loader compiles one.
 func rerunDispatchTemplate(t *testing.T) *automations.Automation {

@@ -60,18 +60,33 @@ func selectAppWithStore(ctx context.Context, store any, req memqlengine.AppCallR
 		return len(order)
 	}
 	sort.SliceStable(doors, func(i, j int) bool { return rank(doors[i].AppId) < rank(doors[j].AppId) })
-	for _, door := range doors {
-		if (req.AppId != "*" && req.AppId != door.AppId) || !req.AllowsAppTurn(door.AppId) {
-			continue
-		}
-		for _, m := range door.Machines {
-			if memqlengine.AppSelectionExcluded(excluded, door.AppId, m.RegistrationId) {
+	first := func(declaringOnly bool) (memqlengine.AppSelection, bool) {
+		for _, door := range doors {
+			if (req.AppId != "*" && req.AppId != door.AppId) || !req.AllowsAppTurn(door.AppId) {
 				continue
 			}
-			if m.Online && (m.LocalStream || (!localOnly && m.Forwardable)) && (req.Schema == nil || m.StructuredResult) {
-				return memqlengine.AppSelection{AppId: door.AppId, RegistrationId: m.RegistrationId}, nil
+			for _, m := range door.Machines {
+				if memqlengine.AppSelectionExcluded(excluded, door.AppId, m.RegistrationId) || (declaringOnly && !m.InferenceOnly) {
+					continue
+				}
+				if m.Online && (m.LocalStream || (!localOnly && m.Forwardable)) && (req.Schema == nil || m.StructuredResult) {
+					return memqlengine.AppSelection{AppId: door.AppId, RegistrationId: m.RegistrationId}, true
+				}
 			}
 		}
+		return memqlengine.AppSelection{}, false
+	}
+	// The engine's choice for a call acting in a deployable
+	// (MemQLEngine.SelectAppForCall): a machine that says it runs the app
+	// without tools comes first when the person has one, and the order
+	// stands when none does.
+	if _, declared := memqlengine.AppDoorForDeployableWork(ctx, req.ToolFree()); declared {
+		if chosen, ok := first(true); ok {
+			return chosen, nil
+		}
+	}
+	if chosen, ok := first(false); ok {
+		return chosen, nil
 	}
 	return memqlengine.AppSelection{}, &memqlengine.AppUnavailable{AppId: req.AppId}
 }

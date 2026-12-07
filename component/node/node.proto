@@ -408,6 +408,7 @@ message ForwardedAuthority {
   // rolling update a forward between the two releases is resolved on the
   // receiver, as every forward was before.
   string account_id = 16;
+  string work_scope = 17; // verified Work data destination across a mesh hop
 }
 
 enum ForwardedPrincipalKind {

@@ -96,3 +96,67 @@ func testAReplayedUTCPToolIsDecidedAsItsRecordingWas(t *testing.T, engine *memql
 		t.Errorf("the replay called as %+v, want a person over UTCP holding no role", caller)
 	}
 }
+
+// TestAReplayedUTCPToolReadsInTheDestinationItWasDispatchedIn: Work is kept
+// apart by destination (MemQL OS, and each installed deployable), and a
+// replayed call back into MemQL is a read of the owner's rows. The dispatcher
+// replaces the actor with the recording's -- the owner, holding no role -- and
+// the destination must survive that replacement: a recorded query tool that ran
+// with no destination would read the person's MemQL OS work into a goal served
+// in a deployable (review finding I4), and one that kept a deployable's
+// destination for a MemQL OS goal would read the deployable's.
+//
+// The destination arrives on the actor the replay dispatches under
+// (integrations/procedure's TestAServedReplayActsInItsGoalsDestination), in
+// either of the two shapes a replay builds: the owner borrowed, or the owner
+// restored with a forwarded authority.
+func TestAReplayedUTCPToolReadsInTheDestinationItWasDispatchedIn(t *testing.T) {
+	const (
+		owner  = "v1:identity:user:owner"
+		canvas = "site:canvas:production"
+	)
+	borrowed := func(destination string) context.Context {
+		ctx := auth.ContextWithUserActor(context.Background(), owner)
+		ac, _ := auth.AccessFromContext(ctx)
+		scoped := *ac
+		scoped.WorkScope = destination
+		return auth.ContextWithAccessAsGiven(ctx, &scoped)
+	}
+	restored := func(destination string) context.Context {
+		ctx, err := auth.ContextWithPersistedOwner(borrowed(destination), owner, nil, nil)
+		if err != nil {
+			t.Fatalf("restore the owner in %q: %v", destination, err)
+		}
+		return ctx
+	}
+	for _, tc := range []struct {
+		name        string
+		ctx         context.Context
+		destination string
+	}{
+		{"a MemQL OS goal, the owner borrowed", borrowed(""), ""},
+		{"a MemQL OS goal, the owner restored", restored(""), ""},
+		{"a deployable's goal, the owner borrowed", borrowed(canvas), canvas},
+		{"a deployable's goal, the owner restored", restored(canvas), canvas},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := &capturingProcedureTools{kinds: map[string]string{"listOpen": "query"}}
+			d := newTestWorkbenchDispatcher(newFakeWorkbench(), tools)
+			if _, err := d.Dispatch(tc.ctx, workbenchStep("utcp", map[string]any{"tool": "listOpen"})); err != nil {
+				t.Fatalf("the replay did not reach the registry: %v", err)
+			}
+			ac, ok := auth.AccessFromContext(tools.ctx)
+			if !ok || ac == nil {
+				t.Fatal("the replayed call reached the registry with no actor")
+			}
+			if ac.WorkScope != tc.destination {
+				t.Errorf("the replayed call read in %q, want the goal's destination %q", ac.WorkScope, tc.destination)
+			}
+			// Still the recording's actor: keeping the destination must not
+			// bring the borrowed role back with it.
+			if ac.UserId != owner || ac.Role != "" || ac.RoleStandIn || ac.Unranked {
+				t.Errorf("the replay's actor is %+v, want the recording's: the owner, holding no role", ac)
+			}
+		})
+	}
+}

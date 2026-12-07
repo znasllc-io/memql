@@ -36,8 +36,24 @@ func (s *Server) handlePasskeyWindow(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "passkey_window", webtempl.PasskeyWindow(data), data)
 }
 
-// The cluster issuer trusts its installed first-party clients. An account
-// issuer trusts its own app origin only.
+// passkeyWindowOpeners is who the window answers: the shell that renders this
+// issuer's screens, and nobody else. MemQL OS for the cluster, an account's
+// own app origin for its door.
+//
+// NOT EVERY PASSKEY CLIENT. The window hands its opener an assertion made on
+// identity's origin, for whatever request the opener prepared, and a sign-in
+// trusts an assertion made there to name any client
+// (webauthn.Ceremony.IssuersOwnPage). The list used to be
+// Config.PasskeyClientOrigins, which also holds a product's front page when
+// the installation names one: that page could begin a sign-in as MemQL OS,
+// have the prompt run here, and finish it with an assertion that reads as
+// identity's own. A product's page prompts on its own page, where the
+// assertion says whose page it was.
+//
+// An installation that cannot name its shell answers nobody; the script stops
+// on an empty list.
+//
+// Regression test: TestThePasskeyWindowDoesNotAnswerAProductsPage.
 func (s *Server) passkeyWindowOpeners(r *http.Request) []string {
 	if r != nil {
 		if doors := identity.Doors(); doors != nil {
@@ -46,7 +62,10 @@ func (s *Server) passkeyWindowOpeners(r *http.Request) []string {
 			}
 		}
 	}
-	return s.Cfg.PasskeyClientOrigins()
+	if shell := s.Cfg.ShellOrigin(); shell != "" {
+		return []string{shell}
+	}
+	return nil
 }
 
 // The frame has one purpose: accept a trusted press for a prepared work

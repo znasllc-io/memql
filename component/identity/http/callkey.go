@@ -17,12 +17,83 @@ import (
 // An approval is made by the current OS user on the first-party shell. A
 // general access token, including one delegated to an app, cannot stand in
 // for the browser session or the purpose-bound passkey assertion.
+//
+// browserPasskeyActor is the person behind an approval that is made in MemQL
+// OS and nowhere else: a request a deployable handed over to be approved
+// there. It takes a MemQL OS session from a page that is MemQL OS. See
+// passkeyActorAt for why the page is asked about as well as the session.
+// Test: TestAnApprovalMadeInMemQLOSIsRefusedFromADeployablesPage.
 func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request, allowedOrigins []string) *identity.AccessTokenClaims {
+	return s.passkeyActorAt(w, r, allowedOrigins, false)
+}
+
+// pagePasskeyActor is the person behind an approval that belongs to the page
+// that asks for it: a goal's plan, approved with a passkey from the page the
+// goal runs in. For an installed product that page is the product's, signed
+// in to its own Work destination, so this is THE ONE PLACE on the identity
+// node that takes a session for a deployable. Every other bearer route takes
+// a MemQL OS session and no other, which is what stops a deployable's page
+// from minting a personal access token, registering a passkey or approving a
+// device with the session it holds.
+//
+// It admits exactly the session for the page's own destination, MemQL OS's
+// included: see passkeyActorAt.
+//
+// Known limit: the proof this approval ends in is keyed by the person and the
+// plan, not by the destination. The decision that spends the proof is: it
+// reads the run, the goal and the approval under the caller's own session
+// (integrations/work decideGoalPlan), so a proof made for a plan of another
+// destination cannot be spent from this one.
+// Tests: TestAPlanApprovalIsMadeOnTheSessionOfThePageThatAsks,
+// TestOnlyThePlanApprovalRoutesTakeADeployablesSession. The list of callers
+// is held by TestOnlyThePlanApprovalRoutesVerifyADeployablesToken.
+func (s *Server) pagePasskeyActor(w http.ResponseWriter, r *http.Request, allowedOrigins []string) *identity.AccessTokenClaims {
+	return s.passkeyActorAt(w, r, allowedOrigins, true)
+}
+
+// passkeyActorAt admits the person behind a passkey approval asked for by a
+// page, from the session of that page.
+//
+// THE PAGE IS ASKED ABOUT, NOT ONLY THE SESSION. The request's Origin is the
+// page that asks (a browser sets it, and a page cannot forge it), and the
+// installation says which Work destination that page is: the same question a
+// refresh from that origin is asked (identity.WorkScopeForRefresh), answered
+// by the registered callbacks and the site catalog. The session must be the
+// one for that destination, exactly:
+//
+//   - MemQL OS's page presents a MemQL OS session (requireBearer);
+//   - a deployable's page, or a product's own front address, presents the
+//     session for that deployable and that destination (requireWorkBearer),
+//     and only where the approval belongs to the page (deployable). Where it
+//     is MemQL OS's alone, such a page is refused whatever it presents;
+//   - a page whose destination cannot be decided is refused: a name under
+//     the installation's domain that is nobody's, or a deployable with no
+//     registered callback, with 403; a catalog that did not answer with 503,
+//     which may pass.
+//
+// The alternative was to verify the token as either kind and act in whatever
+// destination it names. A page then runs on any session it holds: MemQL OS's
+// session on a deployable's page is exactly what a session from before
+// destinations existed is, and the allowed-origin list does not stop it,
+// because a product's front address is a general passkey client of the
+// installation (identity.Config.PasskeyClientOrigins).
+//
+// The catalog is asked after the rate limit, so a caller with no session
+// cannot make it read faster than the limit allows, and it is not asked at
+// all for the platform's own names: MemQL OS's approvals cost no read.
+//
+// Whether the session still stands is asked here in full, as it always was:
+// the browser's own refresh cookie must name the same unrevoked, unexpired
+// session, the person must be active, and the token must not be older than
+// their last change of role.
+// Test: TestAPasskeyApprovalFromAnUndecidedOriginIsRefused.
+func (s *Server) passkeyActorAt(w http.ResponseWriter, r *http.Request, allowedOrigins []string, deployable bool) *identity.AccessTokenClaims {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireSecureRequest(w, r) {
 		return nil
 	}
-	if len(r.Header.Values("Origin")) != 1 || !slices.Contains(allowedOrigins, r.Header.Get("Origin")) {
+	origin := r.Header.Get("Origin")
+	if origin == "" || len(r.Header.Values("Origin")) != 1 || !slices.Contains(allowedOrigins, origin) {
 		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request from your signed-in MemQL client.")
 		return nil
 	}
@@ -35,7 +106,31 @@ func (s *Server) browserPasskeyActor(w http.ResponseWriter, r *http.Request, all
 		s.writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "Please try again later.")
 		return nil
 	}
-	claims, ok := s.requireBearer(w, r)
+	destination, _, err := identity.WorkScopeForRefresh(r.Context(), s.Cfg, s.WorkSites, "", origin)
+	if err == nil && destination == nil {
+		// Unreachable while the origin is not empty; a destination nobody
+		// decided is a refusal, never MemQL OS.
+		err = identity.ErrWorkHost
+	}
+	if err != nil {
+		if s.workDestinationRefused("passkey_work_destination_refused", "", origin, err) {
+			s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request from your signed-in MemQL client.")
+		} else {
+			s.writeJSONError(w, http.StatusServiceUnavailable, "unavailable", "Could not verify the Work destination.")
+		}
+		return nil
+	}
+	var claims *identity.AccessTokenClaims
+	var ok bool
+	switch {
+	case *destination == "":
+		claims, ok = s.requireBearer(w, r)
+	case deployable:
+		claims, ok = s.requireWorkBearer(w, r, *destination)
+	default:
+		s.writeJSONError(w, http.StatusForbidden, "origin_refused", "Open this request from MemQL OS.")
+		return nil
+	}
 	if !ok {
 		return nil
 	}

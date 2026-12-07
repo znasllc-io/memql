@@ -109,6 +109,7 @@ var clientUnreadableConcepts = map[string]string{
 	"v1:calls:transcriptSegment":    callsTranscriptUnreadableReason,
 	"v1:calls:transcriptDelivery":   callsTranscriptUnreadableReason,
 	"v1:calls:resourceState":        callsClientUnreadableReason,
+	"v1:calls:delegationBootstrap":  callsClientUnreadableReason,
 	"v1:calls:delegationState":      callsClientUnreadableReason,
 	"v1:calls:agentAdmissionState":  callsClientUnreadableReason,
 	"v1:calls:processingRate":       callsClientUnreadableReason,

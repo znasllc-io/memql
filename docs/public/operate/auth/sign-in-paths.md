@@ -157,15 +157,34 @@ Properties worth knowing as an operator:
   than guess.
 - Challenges are server-minted, single-use, ceremony-tagged (a registration
   challenge cannot be redeemed as a login assertion), and TTL'd at 5 minutes.
-- The challenge store is **in-memory and therefore per-replica**. That is
-  correct for identity as deployed -- a ceremony is two requests seconds apart --
-  but it is the thing that has to move to the graph if identity is ever put
-  behind a round-robin mid-ceremony.
+- The challenge store is **shared**: challenges live in PostgreSQL, so the two
+  requests of a ceremony can reach different identity replicas, and a challenge
+  is redeemed once whichever replica finishes it.
 - A **sign-count regression** is refused and audited as the cloned-authenticator
   signal. A counter that is zero on both sides is NOT that case: iCloud Keychain
   and Windows Hello never implement counters and report 0 forever.
 - The login ceremony ends in the same OAuth auth code `/auth/complete` produces,
   PKCE binding intact. **No client learns which factor ran.**
+- **The ceremony answers the page that ran it, so what it hands over depends on
+  the page.** Every other sign-in sends the browser to the client's registered
+  callback; this one returns its code to its caller, who chose the client, the
+  callback and the PKCE challenge. So:
+  - On one of identity's own pages (identity's origin, or MemQL OS, which renders
+    the sign-in screen for every client) the sign-in is for whichever client the
+    page names, and it leaves identity's browser session, as a sign-in link does.
+  - On any other page the installation allows to prompt for a passkey (a
+    product's front page named in `MEMQL_IDENTITY_PLAN_FRAME_ORIGIN`) it produces
+    a code for a callback **on that page's own origin** and nothing else. A
+    callback anywhere else is refused (`403 callback_elsewhere`), the sign-in
+    that mints no code is refused (`403 first_party_elsewhere`), and identity's
+    browser session is not started. Each refusal is audited as
+    `passkey_login_denied` with the page and the client it asked for.
+
+  The page is read from the assertion the passkey signed, not from the request's
+  `Origin` header: a server can send any header, and cannot make a passkey sign
+  for a page the person was not on. Identity's passkey window (`/passkey`)
+  answers MemQL OS only, for the same reason: an assertion made there reads as
+  identity's own.
 
 The `/login` passkey button is a progressive enhancement twice over: the block
 renders hidden and only `passkey-login.js` reveals it, and it renders at all
@@ -496,6 +515,88 @@ what is PROMISED, not on what works -- the browser will still offer whatever it
 supports, cross-device transport included, and a user for whom that works gets
 it. The `/enroll` page's copy is written under the same constraint and names the
 platform authenticator only.
+
+---
+
+## Which Work destination a sign-in gets
+
+Work is kept apart by destination: MemQL OS, and each installed web
+deployable, separately for what it serves and for its sandbox
+([Work in a deployable](../deployables.md#work-in-a-deployable)). Every
+session is for exactly one destination. Identity decides which when the
+sign-in's code is exchanged, from the address the code was sent to, and the
+site catalog says which deployable answers at an address. Issuing a
+deployable's session is behind `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED`
+(default false); the refusals below apply with the switch on or off.
+
+**A client that declares its deployable** (`"site": "<label>"` on its entry in
+`MEMQL_IDENTITY_REGISTERED_CLIENTS`) is signed in to that deployable and to
+nothing else. The deployable must be installed at `<label>.<domain>`. A
+callback at the deployable's own address, its sandbox address or a live custom
+domain is placed by the site catalog, which must name the same deployable. A
+registered `https` callback at a sibling name the catalog gives to nobody is
+the product's own front address and gets what the deployable serves. Anything
+else is refused: such a client is never handed a MemQL OS session, by a
+callback, a refresh or the device grant.
+
+**Every other client is placed by the address the code is sent to**, whether
+the configuration lists it, the engine ships it, or it registered itself:
+
+| The code is sent to | The session is for |
+|---|---|
+| a scheme of the client's own, a loopback name or an IP address (a native client) | MemQL OS |
+| MemQL OS's own callback, an account's front door, or a site the platform ships | MemQL OS |
+| a name outside this cluster's domain where no deployable answers | MemQL OS |
+| an address where a deployable answers, from a client the configuration lists with exactly that callback | that deployable, or its sandbox |
+| an address where a deployable answers, from any other client | refused |
+| a name under this cluster's domain where nothing answers | refused |
+| an address identity cannot read, or a web address with no host | refused |
+
+So a client that registered itself is never given a session at a deployable's
+address, and a product's page cannot obtain a MemQL OS session by registering
+a client of its own. Registration still accepts such a callback; it is refused
+when the code is exchanged, which every sign-in passes.
+
+A refusal answers `400 invalid_grant` with "This address is not a Work
+destination this sign-in may use.", and the device grant answers
+`unauthorized_client`. Both leave a WARN line naming the client and the
+address. A site catalog that could not be read answers `503`: try again. A
+deployable's destination while the switch is off answers
+`503 temporarily_unavailable`.
+
+**A refresh is held to the page it came from.** A browser's refresh from an
+origin where the client has a registered callback must present a credential
+issued for that callback's destination. From an address a deployable answers
+at, from a name under the domain where nothing answers, and from a page whose
+browser withheld its origin (`Origin: null`), a refresh is refused. A refused
+refresh clears the session cookie, so the page sends the person through
+sign-in again, and is recorded on the person's sign-in activity as
+`wrong_work_destination`. A client that sends no `Origin` is not a browser and
+is held to the destination inside its credential.
+
+**A deployable's session is its own kind of token.** Its audience is the
+installation's with `:work`, so a node that predates destinations refuses it
+and does not read it as a MemQL OS session. Identity's own routes take a MemQL
+OS session. The exception is plan approval
+(`/auth/webauthn/goal-plan/{review,begin,finish}`), which a product shows
+inside its own page: those three routes admit the session of the page that
+asks, MemQL OS from a MemQL OS page and the deployable's own from its page.
+
+**A connection is held to the address it was opened at.** At a deployable's
+address the session must be for that deployable and that destination, sandbox
+or not, and anything else answers `403`. At a name under the domain that is
+neither one of the platform's hosts nor a deployable (a product's own front
+address) a MemQL OS session is refused. The API host admits every session.
+This stops a page at one destination from running on a session issued for
+another. It is not a limit on what the person holding a token can reach with
+it: the token's own destination is.
+
+**A passkey sign-in** is the one path that answers the page that ran it; its
+rule is under [Passkey](#passkey).
+
+Not checked in a browser: what each browser sends as `Origin` from a sandboxed
+frame, and how it reads a malformed callback address, are taken from the
+standards. The rules refuse whatever they cannot place.
 
 ---
 

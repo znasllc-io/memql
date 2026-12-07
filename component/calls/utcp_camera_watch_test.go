@@ -4,7 +4,7 @@ import "testing"
 
 func TestCameraWatchManualIncludesPrivateRoomsAndBoundedWatchTools(t *testing.T) {
 	manual := UTCPManual("https://calls.example/_memql/calls/agent")
-	if manual["manual_version"] != "2.15.0" {
+	if manual["manual_version"] != "2.16.0" {
 		t.Fatalf("manual version = %v", manual["manual_version"])
 	}
 	tools := map[string]map[string]any{}
@@ -50,7 +50,7 @@ func TestCameraWatchManualIncludesPrivateRoomsAndBoundedWatchTools(t *testing.T)
 // join, whose queue answer also carries resource and alternatives.
 func TestManualDescribesCapacityRefusalsOnTheToolsThatCanBeRefused(t *testing.T) {
 	manual := UTCPManual("https://calls.example/_memql/calls/agent")
-	if manual["manual_version"] != "2.15.0" {
+	if manual["manual_version"] != "2.16.0" {
 		t.Fatalf("manual version = %v", manual["manual_version"])
 	}
 	tools := map[string]map[string]any{}

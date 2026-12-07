@@ -1355,7 +1355,11 @@ Generated files have their own byte-retention policy, authored in
 Age starts when the run finishes. Active publication references override these
 windows. Filing or labelling a Library entry, changing its title or contents,
 retaining another version, or training the file into a knowledge domain also
-keeps it. An active or unconfirmed producer never qualifies.
+keeps it. An active or unconfirmed producer never qualifies. Library changes
+and the file's retirement take turns on one database lock, whichever replica
+makes them: a change above that reaches the database first keeps the file, and
+any change to the file that arrives once its retirement has begun is refused
+(`pipeline artifact bytes were permanently retired`) and saves nothing.
 
 Each active reference belongs to one consumer, and only that consumer releases it:
 

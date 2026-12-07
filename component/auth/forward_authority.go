@@ -46,6 +46,14 @@ import (
 // guessing at a producer it does not implement.
 const ForwardedAuthorityVersion = "v1"
 
+// Older nodes must reject a scoped hop, not silently drop its new protobuf field.
+func forwardedWorkVersion(scope string) string {
+	if scope != "" {
+		return "v2"
+	}
+	return ForwardedAuthorityVersion
+}
+
 // ForwardedPrincipalKind distinguishes a forward made on behalf of an end user
 // from one a node makes for itself. The zero value is deliberately invalid: an
 // unset field must be loud.
@@ -109,6 +117,7 @@ const canonicalUserIdPrefix = "v1:identity:user:"
 // forward. It carries the producer's ALREADY-RESOLVED, ALREADY-CLAMPED decision
 // -- not the inputs to one. The receiver verifies and binds it verbatim.
 type ForwardedAuthority struct {
+	WorkScope string
 	// RoleTestSessionID binds a temporary persona to shared, revocable state.
 	// It is an identifier, never the bearer credential.
 	RoleTestSessionID string
@@ -227,7 +236,7 @@ var (
 // is the point: the receiver's only authorization input is the assertion, so
 // there is exactly one path and it is checkable.
 func VerifyForwardedAuthority(a ForwardedAuthority, now time.Time) (*AccessContext, error) {
-	if a.Version != ForwardedAuthorityVersion {
+	if a.Version != forwardedWorkVersion(a.WorkScope) {
 		return nil, fmt.Errorf("%w: %q", ErrForwardUnsupportedContract, a.Version)
 	}
 	if a.Kind == ForwardedPrincipalUnspecified {
@@ -309,6 +318,7 @@ func VerifyForwardedAuthority(a ForwardedAuthority, now time.Time) (*AccessConte
 		badgeCredential:   a.CredentialClass == ForwardedClassBadge,
 		UserId:            a.Subject,
 		RoleTestSessionID: a.RoleTestSessionID,
+		WorkScope:         a.WorkScope,
 		PrimaryEmail:      a.PrimaryEmail,
 		Role:              a.Role,
 		IdentityId:        a.IdentityId,
@@ -403,13 +413,14 @@ func ForwardedAuthorityForUser(ac *AccessContext, class string, ceiling Role, ex
 		role = RoleReader
 	}
 	return ForwardedAuthority{
-		Version:           ForwardedAuthorityVersion,
+		Version:           forwardedWorkVersion(ac.WorkScope),
 		Kind:              ForwardedPrincipalUser,
 		Subject:           ac.UserId,
 		PrimaryEmail:      ac.PrimaryEmail,
 		Role:              role,
 		IdentityId:        ac.IdentityId,
 		RoleTestSessionID: ac.RoleTestSessionID,
+		WorkScope:         ac.WorkScope,
 		CredentialClass:   class,
 		RoleCeiling:       ceiling,
 		ExpiresAt:         expiresAt,

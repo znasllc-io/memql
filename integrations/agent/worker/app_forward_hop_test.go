@@ -481,8 +481,11 @@ func TestAPlannerCallWhoseHolderIsGoneFallsBackToTheNextSource(t *testing.T) {
 	if !errors.As(err, &refusal) {
 		t.Fatalf("err = %v, want the typed app refusal", err)
 	}
-	if why := refusal.Considered[hopMachine]; !strings.Contains(why, hopHolder) || !strings.Contains(why, "not reachable") {
-		t.Fatalf("the refusal does not say the holding agent is unreachable: %q", why)
+	// The whole reason: the outcome's code, the holder named, then the
+	// transport's own words (appForwardReason).
+	want := AppForwardHolderUnreachable + ": the agent holding its stream (" + hopHolder + ") is not reachable from this node: " + hopHolder + " is not reachable"
+	if why := refusal.Considered[hopMachine]; why != want {
+		t.Fatalf("the refusal does not say the holding agent is unreachable as the renderer does:\n got %q\nwant %q", why, want)
 	}
 
 	// And through the route: the backup serves it.
@@ -682,6 +685,9 @@ func TestAHolderThatGoesAwayMidCallFailsFast(t *testing.T) {
 	case err := <-done:
 		if err == nil || !errors.Is(err, memqlengine.ErrAppUnavailable) || !strings.Contains(err.Error(), hopHolder) {
 			t.Fatalf("err = %v, want a shut door naming the holder that went away", err)
+		}
+		if strings.Contains(err.Error(), "answered by") {
+			t.Fatalf("err = %v: the holder went away before it answered, so nothing in it was answered by the holder", err)
 		}
 		if ctx.Err() != nil {
 			t.Fatal("the call returned only because its own deadline passed")

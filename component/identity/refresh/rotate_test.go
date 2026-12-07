@@ -603,3 +603,140 @@ func TestRotationStampsThePersonsCurrentRoleAndCounter(t *testing.T) {
 		t.Errorf("claims name (%q, %q), want the session and its person", claims.SessionId, claims.Subject)
 	}
 }
+
+func TestScopedRefreshPreservesAuthenticatedDestination(t *testing.T) {
+	const scope = "site:canvas-id:sandbox"
+	plain, hash, err := NewScopedRefreshToken(scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &rotateFakeEngine{curHash: hash}
+	r, _ := newRotator(t, eng)
+	ctx := context.Background()
+	if _, err := r.Rotate(ctx, RotateInput{PresentedRefreshToken: plain}); !errors.Is(err, identity.ErrDeployableWorkDisabled) || eng.rotations != 0 {
+		t.Fatalf("disabled gated rotation %v", err)
+	}
+	r.Cfg.DeployableWorkEnabled = true
+	for _, forged := range []string{strings.Split(plain, ".")[0], strings.ReplaceAll(plain, "sandbox", "production")} {
+		if _, err := r.Rotate(ctx, RotateInput{PresentedRefreshToken: forged}); !errors.Is(err, ErrSessionNotFound) {
+			t.Fatalf("altered refresh accepted: %v", err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		result, err := r.Rotate(ctx, RotateInput{PresentedRefreshToken: plain})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if minted := tokenDestination(t, r.Issuer, result.AccessToken); minted != scope {
+			t.Fatalf("signed scope after rotate %d: %q, want %q", i, minted, scope)
+		}
+		if i != 0 {
+			plain = result.RefreshToken
+		} // repeat the original once inside grace
+	}
+}
+
+// A refresh credential is rotated only at the destination it was minted for.
+//
+// The credential carries its destination (the suffix its hash covers), and the
+// caller says where the request came from: ExpectedWorkScope is the
+// destination of the page's origin, RequireHostedWork says the client that
+// asked signs in to deployables only. Neither can GIVE a destination; they can
+// only refuse one. Without the check a MemQL OS credential presented by a
+// page on a deployable's origin mints an OS access token for that page, and a
+// deployable's credential presented on the OS origin mints that deployable's
+// token for a page of MemQL OS.
+func TestARefreshCredentialRotatesOnlyAtTheDestinationItWasMintedFor(t *testing.T) {
+	const studio, studioSandbox, office = "site:installed-studio:production", "site:installed-studio:sandbox", "site:installed-office:production"
+	at := func(scope string) *string { return &scope }
+
+	for _, test := range []struct {
+		name     string
+		minted   string
+		expected *string
+		hosted   bool
+		rotates  bool
+	}{
+		{"a deployable's credential at its own destination", studio, at(studio), false, true},
+		{"a deployable's credential at MemQL OS", studio, at(""), false, false},
+		{"a deployable's credential at its sandbox", studio, at(studioSandbox), false, false},
+		{"a deployable's credential at another deployable", studio, at(office), false, false},
+		{"a deployable's credential with no origin", studio, nil, false, true},
+		{"a deployable's credential for a client of deployables", studio, nil, true, true},
+		{"an OS credential at MemQL OS", "", at(""), false, true},
+		{"an OS credential at a deployable", "", at(studio), false, false},
+		{"an OS credential with no origin", "", nil, false, true},
+		{"an OS credential for a client of deployables", "", nil, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plain, hash, err := NewScopedRefreshToken(test.minted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng := &rotateFakeEngine{curHash: hash, retiredHashes: map[string]string{}}
+			r, audit := newRotator(t, eng)
+			r.Cfg.DeployableWorkEnabled = true
+
+			result, err := r.Rotate(context.Background(), RotateInput{
+				PresentedRefreshToken: plain, ExpectedWorkScope: test.expected, RequireHostedWork: test.hosted,
+			})
+
+			if test.rotates {
+				if err != nil {
+					t.Fatalf("Rotate = %v, want a rotation", err)
+				}
+				// The destination is the credential's, whatever was expected.
+				if minted := tokenDestination(t, r.Issuer, result.AccessToken); minted != test.minted {
+					t.Fatalf("the new token is for %q, want %q", minted, test.minted)
+				}
+				if _, minted, _ := strings.Cut(result.RefreshToken, "."); minted != test.minted {
+					t.Fatalf("the new credential is for %q, want %q", minted, test.minted)
+				}
+				return
+			}
+
+			if !errors.Is(err, ErrWrongWorkDestination) || result != nil {
+				t.Fatalf("Rotate = %v, %v, want ErrWrongWorkDestination and nothing minted", result, err)
+			}
+			if eng.rotations != 0 {
+				t.Fatal("a refused refresh rotated the credential")
+			}
+			// Being presented at the wrong place is not evidence of theft: the
+			// session stays, and its own destination can still refresh it.
+			if eng.revoked {
+				t.Fatal("a refresh from the wrong destination revoked the session")
+			}
+			// The reason is on the person's sign-in activity, as every other
+			// blocked refresh is. The answer on the wire names no reason an
+			// operator could act on.
+			activity := audit.onStream(identity.StreamActivity)
+			if len(activity) != 1 || activity[0].Action != "session_refresh_blocked" ||
+				activity[0].FailureReason != "wrong_work_destination" ||
+				activity[0].ActorUserId != testUserId || activity[0].TargetId != testSessionId {
+				t.Fatalf("activity = %+v, want one session_refresh_blocked for wrong_work_destination naming the person and the session", activity)
+			}
+			if got := audit.onStream(identity.StreamAudit); len(got) != 0 {
+				t.Fatalf("a refused refresh wrote %d audit row(s); it is a mechanic", len(got))
+			}
+		})
+	}
+}
+
+// tokenDestination verifies a minted access token and says which destination
+// it is for: "" for MemQL OS. A token is one kind or the other, so exactly one
+// of the issuer's two verifications must take it; a token both take, or
+// neither, fails the test here.
+func tokenDestination(t *testing.T, issuer *identity.JWTIssuer, token string) string {
+	t.Helper()
+	now := time.Now().UTC()
+	os, osErr := issuer.VerifyAccessToken(token, now)
+	work, workErr := issuer.VerifyWorkAccessToken(token, now)
+	switch {
+	case osErr == nil && workErr != nil:
+		return os.WorkScope
+	case workErr == nil && osErr != nil:
+		return work.WorkScope
+	}
+	t.Fatalf("the minted token is not exactly one kind of session: as MemQL OS %v, as a deployable %v", osErr, workErr)
+	return ""
+}

@@ -509,6 +509,9 @@ func rowAuthzAdmitsWrite(ctx context.Context, conceptName string, id string, pay
 }
 
 func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payload []byte, write bool) rowAuthzAdmission {
+	if !workScopeAdmitsRow(ctx, conceptName, payload) {
+		return rowAuthzDeny
+	}
 	// CONNECTOR ACTOR (epic memql#4378, D4). Answered FIRST and never
 	// falls through, in both directions.
 	//

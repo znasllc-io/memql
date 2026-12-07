@@ -210,7 +210,12 @@ func ForwardedAuthorityFromContext(ctx context.Context) (ForwardedAuthority, boo
 func BindForwardedContext(ctx context.Context, claims map[string]string, access *AccessContext, authority ForwardedAuthority) context.Context {
 	ctx = ContextWithClientOrigin(ctx)
 	ctx = ContextWithForwardedClaims(ctx, claims)
-	ctx = ContextWithAccess(ctx, access)
+	// As given: the assertion is the only authorization input here, and that
+	// includes where the call acts. ContextWithAccess would give an actor
+	// that names no destination (a MemQL OS call) the one the same person
+	// happens to stand in on ctx, and run the call in a deployable's Work on
+	// MemQL OS authority (TestAForwardedCallActsWhereItsAssertionSays).
+	ctx = ContextWithAccessAsGiven(ctx, access)
 	ctx = ContextWithCallAccount(ctx, authority.AccountId)
 	return ContextWithForwardedAuthority(ctx, authority)
 }

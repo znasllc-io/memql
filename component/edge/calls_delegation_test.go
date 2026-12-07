@@ -62,3 +62,26 @@ func TestProviderWebhookPreservesRawBodyAndAcceptsLargerDecision(t *testing.T) {
 		t.Fatalf("raw decision not forwarded, status %d", rec.Code)
 	}
 }
+
+func TestAgentBootstrapUsesCredentialCreationBudgetWithoutConsumingBody(t *testing.T) {
+	for _, test := range []struct {
+		body string
+		want bool
+	}{
+		{`{"action":"bootstrap","name":"Kimi Code"}`, true},
+		{" \n{\"action\":\"bootstrap\"}\n", true},
+		{`{"action":"bootstrap_status"}`, false},
+		{`{"action":"balance"}`, false},
+		{`{"action":"bootstrap"} {"action":"balance"}`, false},
+		{`not-json`, false},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/_memql/calls/agent", strings.NewReader(test.body))
+		if got := callsAgentIsBootstrap(req); got != test.want {
+			t.Fatalf("bootstrap classification %q = %v, want %v", test.body, got, test.want)
+		}
+		body, err := io.ReadAll(req.Body)
+		if err != nil || string(body) != test.body {
+			t.Fatalf("classification changed the body: %q, %v", body, err)
+		}
+	}
+}

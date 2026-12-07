@@ -84,6 +84,19 @@ type Config struct {
 	ActingUser string
 	Tier       Tier
 
+	// ActingWorkScope is the Work destination the session acts in: a
+	// deployable's, or "" for MemQL OS. Read once per request from the
+	// verified sign-in, like the user and the role, and put on the actor this
+	// endpoint builds (Server.withActorEnvelope).
+	//
+	// This endpoint builds its actor from who and with which role, and for as
+	// long as it was not told where, a session for a deployable read and wrote
+	// the person's MemQL OS Work through every tool here. component/auth keeps
+	// the destination of an actor rebuilt for the signed-in person as well;
+	// the endpoint states it anyway, so that what it does is written where it
+	// does it and does not rest on a rule in another package.
+	ActingWorkScope string
+
 	// AppSessionId names the delegated app session this connection IS, or ""
 	// for every other caller (epic memql#5096). Resolved once at session
 	// creation from the bearer's own claims -- the class and the credential's

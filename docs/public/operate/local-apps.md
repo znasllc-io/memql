@@ -163,6 +163,29 @@ Codex names its reset in the machine's time zone without saying which, so the
 engine reads the earliest time it could mean. An app can come back up to a day
 before its real reset; the next call then costs one more refusal and no tokens.
 
+### Work in a deployable is answered, not delegated
+
+An app session acts as the person who owns the machine, and its credential
+names no Work destination, so everything an app reads and writes through it
+is that person's MemQL OS work. A call acting in an installed deployable's
+Work destination therefore reaches an app only as a **tool-free turn**: one
+model call with no tools, no pictures and no files. It runs on a machine whose
+Cockpit says it runs the app without tools, and machine selection gives such a
+turn a machine whose registration says so when the person has one. A machine
+that does not say so is refused by name. The call then moves to the route's
+next source, not to another of the person's machines, and a call pinned to the
+app fails with that sentence.
+
+Everything else is refused, pinned or not, and the decision record says why
+(`app_deployable_work`): a step handed to an app, and a turn that carries a
+picture or a file. Those calls move to the route's next source, and a route
+that names only apps fails them with the reason.
+
+The session that answers is recorded in the deployable. Its own record (the
+prompt and the answer) and its transcript are the person's, like every app
+session's, and are read from every destination, MemQL OS included
+([Work in a deployable](deployables.md#work-in-a-deployable)).
+
 ### Signing in from Fleet
 
 A machine's Apps page in Fleet offers **Sign in** when an app reads as signed out. It
@@ -681,7 +704,8 @@ kubectl logs -n memql deploy/agent | grep 'cockpit-app container executor instal
 | `Failed to authenticate: OAuth session expired`, `Not logged in`, `401 Unauthorized` | the app's login on that machine is missing or expired, even though Fleet may show it signed in. Press **Sign in** on that machine's Apps page in Fleet, or run `claude auth login` or `codex login` on the machine. The call has already moved on where another app could take it |
 | `You've hit your usage limit` | that app's plan is out of usage. It is skipped until the reset it names, and the call moved on where another app could take it |
 | `executorBackend "..." is not registered` at task creation | the name was validated against `RegisteredExecutors()`. With an empty registry the message says so |
-| `app_holder_unreachable` / "the agent holding its stream (...) is not reachable from this node" | the registration names an agent replica this node cannot reach (restarted, or the row is stale). Nothing started; the route moved on. The machine re-registers on a live replica within a heartbeat |
+| `app_holder_unreachable: the agent holding its stream (...) is not reachable from this node`, then the transport's own words when it gave any | the registration names an agent replica this node cannot reach (restarted, or the row is stale). The transport's words say which: this node has no peer manager to send through (`agent.worker: no reachable peer for the machine's replica`), the replica is not a known peer, this node holds no connection to it, or the send failed. Nothing started; the route moved on. The machine re-registers on a live replica within a heartbeat |
+| `work_destination_mismatch` | the call acts in one Work destination (MemQL OS or one deployable) and the authority forwarded with it names another. Refused on the sending node before anything was sent; the route moved on. No known caller separates the two, so it points at a defect in the caller |
 | `app_holder_gone` | the agent holding the machine went away while the session ran. The session may have run on the machine; the call is not re-run elsewhere and the route moved on |
 | `caller_cancelled` | the caller gave up -- a cancel, or its deadline passed -- before the session opened on the machine. Nothing ran. Common when a slower first Source in the Route used up the call's deadline |
 | "a step handover opens its session on the agent holding the machine's stream" | a TOOL turn resolved on a node that does not hold the machine's stream. Chat and structured calls forward; a step does not. Expected on the planner and on the replica without the laptop |

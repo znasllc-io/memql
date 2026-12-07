@@ -17,6 +17,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/metrics"
+	"github.com/znasllc-io/memql/core/clientaddr"
 	"github.com/znasllc-io/memql/core/grpclimits"
 	"github.com/znasllc-io/memql/core/id"
 	"google.golang.org/grpc"
@@ -67,6 +68,15 @@ const anonymousMaxMessageBytes int64 = 5 << 20
 
 // Options configure the WebSocket bridge.
 type Options struct {
+	// AdmitsWork decides a signed-in upgrade from the Host it arrived at and
+	// the Work destination on its verified bearer ("" for a MemQL OS
+	// session). False refuses the upgrade with 403; an error, which is a
+	// site catalog that could not be read, refuses it with 503. Nil admits
+	// every upgrade. It is a function and not a destination to compare
+	// against because one of its answers is neither "this destination" nor
+	// "any": at a product's own front address every session but an OS one is
+	// admitted (identity.WebsocketAdmitsWork).
+	AdmitsWork            func(ctx context.Context, host, workScope string) (bool, error)
 	Logger                *slog.Logger
 	Endpoint              string
 	DialTimeout           time.Duration
@@ -106,6 +116,7 @@ type Handler struct {
 	writeTimeout          time.Duration
 	pingInterval          time.Duration
 	pingTimeout           time.Duration
+	admitsWork            func(context.Context, string, string) (bool, error)
 	originPatterns        []string
 	// serverMessageBytes is the server's message cap, which a request is measured
 	// against before it is forwarded (see withinServerCap). It is always the real
@@ -133,6 +144,7 @@ func New(opts Options) (*Handler, error) {
 		writeTimeout:          firstDuration(opts.WriteTimeout, defaultWriteTimeout),
 		pingInterval:          firstDuration(opts.PingInterval, defaultPingInterval),
 		pingTimeout:           firstDuration(opts.PingTimeout, defaultPingTimeout),
+		admitsWork:            opts.AdmitsWork,
 		originPatterns:        sanitizeOriginPatterns(opts.OriginPatterns),
 		serverMessageBytes:    grpclimits.MaxMessageBytes,
 	}, nil
@@ -199,7 +211,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		identity = anonymousWebsocketIdentity()
 	}
-	// Allow any authenticated user (role check removed to support frontend client apps)
+	// A signed-in connection to a hosted deployable must carry its destination.
+	// Anonymous public reads keep their public-only actor and cannot reach personal Work.
+	if signedIn && h.admitsWork != nil {
+		claims, _ := auth.ClaimsFromContext(r.Context())
+		tokenScope, _ := claims["work_scope"].(string)
+		admitted, err := h.admitsWork(r.Context(), r.Host, tokenScope)
+		if err != nil {
+			http.Error(w, "Cannot verify the Work destination.", http.StatusServiceUnavailable)
+			return
+		}
+		if !admitted {
+			http.Error(w, "Sign in to this Work destination.", http.StatusForbidden)
+			return
+		}
+	}
 
 	originPatterns := h.originPatterns
 	// Editor workers authenticate through the existing bearer subprotocol.
@@ -338,6 +364,22 @@ func (h *Handler) openStream(ctx context.Context, r *http.Request) (memqlv1.Memq
 
 	client := memqlv1.NewMemqlServiceClient(conn)
 	md := metadataFromRequest(r)
+	// THE STREAM LEARNS WHERE ITS REQUEST CAME FROM (2026-12-06;
+	// TestTheBridgeVouchesForTheAddressItsRequestCameFrom). This stream's peer
+	// is loopback, the bridge itself, for every browser, so on its own the
+	// stream names no address on the security records an action taken on it
+	// writes (the identity admin audit events and enrolment link rows, read
+	// through component/grpc's streamSourceAddress). The bridge vouches for
+	// the address the HTTP request came from: the
+	// right-most X-Forwarded-For entry, which the ingress writes for a direct
+	// request and the edge for one MemQL OS relays, else the peer. Its own key,
+	// never x-forwarded-for, because the stream records that one on every row a
+	// person writes (component/metadata, geo.ip). A caller cannot set it: the
+	// metadata is built here, from nothing the browser sent under that name,
+	// and the value carries this process's key (core/clientaddr).
+	if addr, ok := clientaddr.FromRequest(r); ok {
+		md.Set(clientaddr.VouchKey, clientaddr.Vouch(addr))
+	}
 	streamCtx := metadata.NewOutgoingContext(ctx, md)
 
 	stream, err := client.Stream(streamCtx)

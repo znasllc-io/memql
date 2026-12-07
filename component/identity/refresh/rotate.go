@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/memql"
 )
 
 // Sentinel errors callers branch on.
@@ -130,8 +131,27 @@ func (r *Rotator) effectiveTTLs(ctx context.Context) (time.Duration, time.Durati
 	return access, refreshTTL
 }
 
+// ErrWrongWorkDestination refuses a refresh presented somewhere other than
+// the Work destination its credential was minted for. The session is left as
+// it is: being presented at the wrong place is not evidence of theft, and the
+// credential still refreshes at its own destination.
+var ErrWrongWorkDestination = errors.New("sign in to this Work destination")
+
 // RotateInput is the per-request payload from POST /auth/refresh.
 type RotateInput struct {
+	// ExpectedWorkScope and RequireHostedWork say where the request came
+	// from, and can only REFUSE. The destination a new token is minted for is
+	// always the credential's own, the suffix its stored hash covers; a caller
+	// cannot name one.
+	//
+	// ExpectedWorkScope is the destination of the page that asked, decided
+	// from its Origin (identity.WorkScopeForRefresh): the empty string is
+	// MemQL OS, nil is a request that named no origin. RequireHostedWork is
+	// set when no origin was named and the client that asked signs in to
+	// deployables only, so a MemQL OS credential is not that client's.
+	// Test: TestARefreshCredentialRotatesOnlyAtTheDestinationItWasMintedFor.
+	ExpectedWorkScope     *string
+	RequireHostedWork     bool
 	PresentedRefreshToken string
 	SourceIP              string
 	UserAgent             string
@@ -176,6 +196,7 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	}
 	tokenHash := hashRefreshToken(plain)
 
+	ctx = memql.ContextWithFreshRead(ctx) // A recently revoked session must never rotate from a cached row.
 	row, err := r.Store.LookupAuthSessionByRefreshTokenHash(ctx, tokenHash)
 	if err != nil {
 		return nil, fmt.Errorf("refresh: lookup: %w", err)
@@ -295,7 +316,19 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	// log the rotation rows already move to.
 
 	// Mint a new refresh token + new access token.
-	newRefreshPlain, newRefreshHash, err := newRefreshToken()
+	// The database matched the hash of the whole opaque token, including its scope. Both
+	// the current and grace-window tokens therefore preserve the original PKCE destination.
+	_, workScope, _ := strings.Cut(plain, ".")
+	if (in.ExpectedWorkScope != nil && *in.ExpectedWorkScope != workScope) || (in.RequireHostedWork && workScope == "") {
+		// The reason goes on the person's sign-in activity, as every other
+		// blocked refresh does: the answer on the wire says only to sign in.
+		r.activityFailure(ctx, in, "wrong_work_destination", row, row.ID)
+		return nil, ErrWrongWorkDestination
+	}
+	if workScope != "" && !r.Cfg.DeployableWorkEnabled {
+		return nil, identity.ErrDeployableWorkDisabled
+	}
+	newRefreshPlain, newRefreshHash, err := NewScopedRefreshToken(workScope)
 	if err != nil {
 		return nil, fmt.Errorf("refresh: mint refresh token: %w", err)
 	}
@@ -345,6 +378,7 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		return nil, ErrPersonInactive
 	}
 	tokenInput := identity.IssueInput{
+		WorkScope:       workScope,
 		UserId:          row.UserId,
 		SessionId:       row.ID,
 		Email:           user.PrimaryEmail,
@@ -615,15 +649,20 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 	return ErrTokenMismatch, true
 }
 
-// newRefreshToken returns the plaintext URL-safe base64 token and its
-// SHA-256 hex hash.
-func newRefreshToken() (plain, hash string, err error) {
+// NewScopedRefreshToken binds the destination to the random bearer by hashing the entire token.
+// Old unscoped tokens have no suffix and share the same rotation path.
+// A credential with a destination is stored under a digest of its own; see
+// hashRefreshToken.
+func NewScopedRefreshToken(scope string) (plain, hash string, err error) {
 	const tokenBytes = 32
 	buf := make([]byte, tokenBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return "", "", err
 	}
 	plain = base64.RawURLEncoding.EncodeToString(buf)
+	if scope != "" {
+		plain += "." + scope
+	}
 	hash = hashRefreshToken(plain)
 	return plain, hash, nil
 }
@@ -632,10 +671,41 @@ func newRefreshToken() (plain, hash string, err error) {
 // token. Identical algorithm to the access-token hash; we just pin a
 // dedicated function so future moves to a different KDF don't have to
 // touch the rotation flow.
+//
+// A CREDENTIAL FOR A DEPLOYABLE IS DIGESTED UNDER A LABEL OF ITS OWN. Its
+// destination is the text after the dot, and the session row is found by
+// this digest. A build from before destinations digests the whole string
+// with no label: it found the row of a deployable's session, knew nothing of
+// the suffix, and rotated it into a plain credential and a MemQL OS access
+// token. So while replicas of both builds run (a roll, a rollback) a
+// deployable's session became the person's MemQL OS session in one refresh.
+// Under the label the older build finds no session and answers "sign in
+// again".
+//
+// A credential with no destination is digested exactly as it always was, so
+// every MemQL OS session keeps refreshing across an upgrade and a rollback.
+// The two cannot collide: what is digested under the label always has a
+// destination after its first dot, and anything presented with one is
+// digested under the label.
+//
+// What this does not do: an older replica still signs a deployable's page in
+// with a MemQL OS session when the page starts over there, as it did before
+// destinations existed. Deployable Work stays switched off until every
+// identity replica runs a build that knows it.
+// Test: TestADeployablesCredentialIsStoredUnderADigestAnOlderBuildCannotCompute.
 func hashRefreshToken(plain string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(plain)))
+	plain = strings.TrimSpace(plain)
+	if _, destination, _ := strings.Cut(plain, "."); destination != "" {
+		plain = workRefreshDigestLabel + plain
+	}
+	sum := sha256.Sum256([]byte(plain))
 	return hex.EncodeToString(sum[:])
 }
+
+// workRefreshDigestLabel separates the digest of a deployable's refresh
+// credential from the digest of a MemQL OS one. Changing it signs every
+// deployable session out.
+const workRefreshDigestLabel = "memql-work-refresh-v1\x00"
 
 // HashRefreshToken exposes the hash function for callers (the magic-
 // link verifier mints the very first refresh token; the Issuer side
@@ -645,7 +715,7 @@ func HashRefreshToken(plain string) string { return hashRefreshToken(plain) }
 // NewRefreshToken exposes the token-mint function for callers that
 // need to issue a fresh refresh token outside of rotate (e.g. the
 // /oauth/token handler, on auth-code redemption).
-func NewRefreshToken() (plain, hash string, err error) { return newRefreshToken() }
+func NewRefreshToken() (plain, hash string, err error) { return NewScopedRefreshToken("") }
 
 // SessionLogger returns the rotator's slog handle so handlers can
 // log under a consistent surface. Keeps the field private.

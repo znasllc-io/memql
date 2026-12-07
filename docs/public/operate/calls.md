@@ -796,7 +796,7 @@ whole installation. Each refusal is counted as a `booking_refused` capacity even
 
 **An agent gets the same refusal.** The agent route answers a refusal with the same body
 the other calls routes use, so the wait is `retryAfterMs` (with `Retry-After` in whole
-seconds), not a seconds field. Since manual version 2.15.0 the `callkey_start`,
+seconds), not a seconds field. Since manual version 2.16.0 the `callkey_start`,
 `callkey_schedule`, `callkey_reschedule` and `callkey_join` tools publish the refusal under
 `refusal` (`reason`, `resource`, `alternatives`, `fitsNowMinutes`, `retryAfterMs`), and a
 join that waits for capacity carries `resource` and `alternatives` on its `queue` answer. A
@@ -3886,6 +3886,35 @@ across a month boundary. Retry effectful operations with the same
 releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
+
+**Agent bootstrap, guest QR codes and capacity refusals in the manual (version 2.16.0).**
+Two changes were each written as 2.15.0, on main and on the capacity branch, and neither was
+released, so they reach agents together as 2.16.0, on top of 2.14.0:
+
+- `callkey_bootstrap` and `callkey_bootstrap_status`. An agent with no credential proposes its
+  first grant: `callkey_bootstrap` takes no `Authorization`, a self-declared `name`, an
+  `idempotencyKey`, the proposal and an optional portrait, and answers the pending proposal
+  (reviewable for 30 minutes at its `approvalPath`), a pending credential and `pollAfterMs`.
+  That credential answers only `callkey_bootstrap_status` until the verified adult owner
+  approves the exact proposal with a passkey, through the same proposal review as any other;
+  approval saves the grant under that same credential, and a rejection or an expiry grants
+  nothing. A deployable keeps at most 100 such proposals, and the edge counts a bootstrap
+  request against the unlock budget rather than the agent budget. Bootstrapping reserves no
+  money and opens nothing: the grant it creates quotes, starts, books and joins through the
+  same paths as any other grant, so every capacity and allowance decision above applies to it.
+- `guestLink` and `guestQrPng`. `callkey_invitation_link` returns the owned call's guest link
+  and a 512-pixel PNG QR code of that link alone (base64), drawn by the engine and never sent
+  to a third-party encoder; `callkey_schedule` and `callkey_reschedule` add the same two
+  fields when the booking has a guest invitation. The QR code is the guest link: a person who
+  scans it joins exactly as one who follows the link does, takes a seat under the call's own
+  limit, and never gains host authority.
+- The capacity refusal fields: `refusal` on `callkey_start`, `callkey_schedule`,
+  `callkey_reschedule` and `callkey_join`, and `resource` and `alternatives` on a waiting
+  join's `queue` answer ([Booking holds capacity](#booking-holds-capacity)).
+
+The 2.16.0 manual has 91 tools. Regression tests (`component/calls`):
+`TestBootstrapManualSeparatesCreationFromPendingCredential`,
+`TestManualDescribesCapacityRefusalsOnTheToolsThatCanBeRefused`.
 
 **Signals and catalog categories in the manual (version 2.12.0).** The
 application-message protocol gains `kind:"signal"` and `kind:"clear"`

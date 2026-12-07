@@ -2043,6 +2043,7 @@ type ForwardedAuthority struct {
 	// rolling update a forward between the two releases is resolved on the
 	// receiver, as every forward was before.
 	AccountId     string `protobuf:"bytes,16,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	WorkScope     string `protobuf:"bytes,17,opt,name=work_scope,json=workScope,proto3" json:"work_scope,omitempty"` // verified Work data destination across a mesh hop
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2185,6 +2186,13 @@ func (x *ForwardedAuthority) GetRoleTestSessionId() string {
 func (x *ForwardedAuthority) GetAccountId() string {
 	if x != nil {
 		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ForwardedAuthority) GetWorkScope() string {
+	if x != nil {
+		return x.WorkScope
 	}
 	return ""
 }
@@ -5317,7 +5325,7 @@ const file_node_proto_rawDesc = "" +
 	"\fcontinuation\x18\x06 \x01(\bR\fcontinuation\x1a7\n" +
 	"\tAuthEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x03\x10\x04R\tpartition\"\x85\x05\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x03\x10\x04R\tpartition\"\xa4\x05\n" +
 	"\x12ForwardedAuthority\x12)\n" +
 	"\x10contract_version\x18\x01 \x01(\tR\x0fcontractVersion\x12T\n" +
 	"\x0eprincipal_kind\x18\x02 \x01(\x0e2-.znasllc.memql.node.v1.ForwardedPrincipalKindR\rprincipalKind\x12\x18\n" +
@@ -5338,7 +5346,9 @@ const file_node_proto_rawDesc = "" +
 	"\tlast_name\x18\x0e \x01(\tR\blastName\x12/\n" +
 	"\x14role_test_session_id\x18\x0f \x01(\tR\x11roleTestSessionId\x12\x1d\n" +
 	"\n" +
-	"account_id\x18\x10 \x01(\tR\taccountId\"p\n" +
+	"account_id\x18\x10 \x01(\tR\taccountId\x12\x1d\n" +
+	"\n" +
+	"work_scope\x18\x11 \x01(\tR\tworkScope\"p\n" +
 	"\x11AiForwardResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12(\n" +

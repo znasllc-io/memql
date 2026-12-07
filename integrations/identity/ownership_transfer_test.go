@@ -313,6 +313,10 @@ func TestTransferLeavesSharedCalendarEventsWithTheirAuthor(t *testing.T) {
 // pluginContext).
 func TestTheEngineCanBeAskedTheTransfersQuestions(t *testing.T) {
 	var engine memql.IntegrationEngineAccess = (*memql.MemQLEngine)(nil)
+	if _, asks := engine.(workDestination); !asks {
+		t.Fatal("the engine no longer answers WorkDestinationWriteRefusal as the transfer asks it, so every " +
+			"transfer would stop at the leaver's first row of Work kept in an installed deployable")
+	}
 	if _, asks := engine.(clientBoundary); !asks {
 		t.Fatal("the engine no longer answers ClientBoundaryWriteRefusal as the transfer asks it, so every " +
 			"transfer would skip nothing and stop at the first row the boundary refuses its caller")

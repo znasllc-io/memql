@@ -19,10 +19,18 @@ type AgentProposalRequest struct {
 }
 type AgentProposal struct {
 	AgentProposalRequest
-	ID              string    `json:"id"`
-	RequestingAgent string    `json:"requestingAgent"`
-	Status          string    `json:"status"`
-	ExpiresAt       time.Time `json:"expiresAt"`
-	ApprovalPath    string    `json:"approvalPath"`
-	ReviewDigest    string    `json:"reviewDigest"`
+	ID              string         `json:"id"`
+	RequestingAgent string         `json:"requestingAgent"`
+	Status          string         `json:"status"`
+	ExpiresAt       time.Time      `json:"expiresAt"`
+	ApprovalPath    string         `json:"approvalPath"`
+	ReviewDigest    string         `json:"reviewDigest"`
+	Bootstrap       bool           `json:"bootstrap,omitempty"`
+	Portrait        *PortraitImage `json:"portrait,omitempty"`
+}
+
+type AgentBootstrapResult struct {
+	Proposal    AgentProposal `json:"proposal"`
+	Credential  string        `json:"credential"`
+	PollAfterMs int           `json:"pollAfterMs"`
 }

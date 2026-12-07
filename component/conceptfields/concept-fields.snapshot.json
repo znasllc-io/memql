@@ -637,7 +637,8 @@
         "recurrence",
         "source",
         "startsAt",
-        "title"
+        "title",
+        "workScope"
       ],
       "required": [
         "accountId",
@@ -732,7 +733,8 @@
         "source",
         "startsAt",
         "title",
-        "workId"
+        "workId",
+        "workScope"
       ],
       "required": [
         "ownerUserId",
@@ -900,6 +902,23 @@
         "label",
         "ownerUserId",
         "siteId"
+      ]
+    },
+    {
+      "concept": "v1:calls:delegationBootstrap",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "ownerUserId",
+        "siteId",
+        "stateData",
+        "tokenDigest"
+      ],
+      "required": [
+        "ownerUserId",
+        "siteId",
+        "stateData",
+        "tokenDigest"
       ]
     },
     {
@@ -4985,7 +5004,8 @@
         "ownerUserId",
         "recordedAt",
         "sourceHash",
-        "turnId"
+        "turnId",
+        "workScope"
       ],
       "required": [
         "content",
@@ -5008,6 +5028,7 @@
         "ownerUserId",
         "request",
         "sourceRunId",
+        "workScope",
         "workload"
       ],
       "required": [
@@ -5292,7 +5313,8 @@
         "accountId",
         "ownerUserId",
         "title",
-        "transcript"
+        "transcript",
+        "workScope"
       ],
       "required": [
         "ownerUserId",
@@ -10691,7 +10713,8 @@
         "requestedAt",
         "runId",
         "stepKey",
-        "subject"
+        "subject",
+        "workScope"
       ],
       "required": [
         "artifactHash",
@@ -10749,7 +10772,8 @@
         "responsibilityId",
         "routing",
         "statement",
-        "status"
+        "status",
+        "workScope"
       ],
       "required": [
         "origin",
@@ -10803,7 +10827,8 @@
         "runId",
         "served",
         "settings",
-        "stepKey"
+        "stepKey",
+        "workScope"
       ],
       "required": [
         "model",
@@ -10832,7 +10857,8 @@
         "kind",
         "ownerUserId",
         "runId",
-        "stepKey"
+        "stepKey",
+        "workScope"
       ],
       "required": [
         "content",
@@ -10903,7 +10929,8 @@
         "triggeredBy",
         "validation",
         "variables",
-        "waitingOn"
+        "waitingOn",
+        "workScope"
       ],
       "required": [
         "automationName",
@@ -10974,7 +11001,8 @@
         "stepType",
         "symptom",
         "tokens",
-        "version"
+        "version",
+        "workScope"
       ],
       "required": [
         "attempt",

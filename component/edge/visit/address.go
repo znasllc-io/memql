@@ -4,10 +4,10 @@
 package visit
 
 import (
-	"net"
 	"net/http"
 	"net/netip"
-	"strings"
+
+	"github.com/znasllc-io/memql/core/clientaddr"
 )
 
 // ipv6KeyBits is the prefix an IPv6 address is keyed on: one subscriber is
@@ -24,21 +24,12 @@ const ipv6KeyBits = 64
 // THE COST: the right-most entry is the visitor only when the ingress is the
 // first proxy to see them. Behind another proxy, visitors share that proxy's
 // address. The second result is false when neither source yields an address.
+//
+// The rule itself is core/clientaddr's, which the bff's WebSocket bridge uses
+// too (2026-12-06), so the edge and the bff never disagree about who a
+// visitor is either.
 func ClientAddress(r *http.Request) (netip.Addr, bool) {
-	if entry := rightMostForwarded(r); entry != "" {
-		if addr, err := netip.ParseAddr(entry); err == nil && addr.Zone() == "" {
-			return addr, true
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = strings.TrimSpace(r.RemoteAddr)
-	}
-	// The peer's own zone is nobody's to choose and says nothing about who this is.
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.WithZone(""), true
-	}
-	return netip.Addr{}, false
+	return clientaddr.FromRequest(r)
 }
 
 // AddressKey is what one visitor is counted under: an IPv4 address, an
@@ -49,26 +40,4 @@ func AddressKey(a netip.Addr) string {
 		return netip.PrefixFrom(a, ipv6KeyBits).Masked().String()
 	}
 	return a.String()
-}
-
-// rightMostForwarded is the right-most non-empty X-Forwarded-For entry across
-// every header line, last line first (an ingress may add its own line rather
-// than extend the caller's). It scans from the right without splitting, since
-// the header's length is the caller's to choose.
-func rightMostForwarded(r *http.Request) string {
-	lines := r.Header.Values("X-Forwarded-For")
-	for i := len(lines) - 1; i >= 0; i-- {
-		rest := lines[i]
-		for {
-			comma := strings.LastIndexByte(rest, ',')
-			if entry := strings.TrimSpace(rest[comma+1:]); entry != "" {
-				return entry
-			}
-			if comma < 0 {
-				break
-			}
-			rest = rest[:comma]
-		}
-	}
-	return ""
 }

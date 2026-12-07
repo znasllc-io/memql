@@ -85,7 +85,7 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `POST /auth/magic-link` | none | Issue a magic link (or an access request). The one route wrapped in the anti-abuse stack |
+| `POST /auth/magic-link` | none | Issue a magic link (or an access request) and bind it to the browser that asked, with the `memql_ml` cookie. Takes only a body typed `application/json`: any other type, or none, is refused `415 unsupported_media_type` before the body is read ([below](#requests-from-another-site)). The one route in this table wrapped in the anti-abuse stack |
 | `GET /auth/complete` | the link | Consume a magic link, redirect to the client with an auth code |
 | `POST /oauth/token` | none | Redeem an auth code, a refresh token, or a `device_code` for tokens |
 | `POST /auth/refresh` | refresh token | Rotate the refresh token. Refused when the session is revoked or past its limits, and when the session's person is no longer active (see [What ends a session early](#what-ends-a-session-early)) |
@@ -94,7 +94,7 @@ UI (`component/identity/web`). `/.well-known/jwks.json` is mounted by
 | `GET /auth/oidc/callback` | the provider's redirect, plus the state cookie `/start` set | Complete it. Every outcome is a redirect: a success to the page that asked for the sign-in, or the cluster's shell; a refusal to `/login?oidc_error=<reason>` |
 | `POST /register` | none | RFC 7591 dynamic client registration. Gated on `MEMQL_IDENTITY_OAUTH_DCR_ENABLED` (**default false**, memql#3719); answers `403 registration_disabled` when off |
 | `POST /auth/webauthn/register/{begin,finish}` | Bearer JWT of a person's own session that still stands **or** `Authorization: Enrolment mql_enr_<...>` | Passkey registration (memql#3406, enrolment authorization memql#3408). Both steps ask about the session, so one signed out between them does not finish |
-| `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407) |
+| `POST /auth/webauthn/login/{begin,finish}` | none -- this pair IS the authentication | Usernameless passkey login; ends in the same auth code a magic link produces (memql#3407). It answers the page that ran it: a page that is neither identity's nor MemQL OS gets a code for a callback on its own origin and nothing else ([sign-in-paths.md](sign-in-paths.md#passkey)) |
 | `POST /device/code` | none | RFC 8628 device authorization request (memql#3410). Answers `temporarily_unavailable` when no device-code store is wired |
 | `POST /pair/codes` | Bearer JWT of a person's own session that still stands | Mint a worker-pairing code |
 | `POST /pair/redeem` | `Authorization: Pair <code>` | Redeem a pairing code for a worker token |
@@ -147,7 +147,10 @@ from one of three places (`component/identity/web/origin.go`):
 
 `/login` and `/auth/landing` are held to it although they skip the CSRF
 token, and `/admin/establish` makes the same check itself
-([What ends a session early](#what-ends-a-session-early)). A refusal is logged
+([What ends a session early](#what-ends-a-session-early)). On `/login` the
+check runs before the anti-abuse stack, so a post it refuses spends none of
+its IP address's sign-in budget
+([Optional anti-abuse knobs](#optional-anti-abuse-knobs)). A refusal is logged
 as `identity-web: refusing a request from another origin`, with the path, the
 `Origin` and the `Sec-Fetch-Site`.
 
@@ -182,6 +185,37 @@ Nothing here was tried in a real browser, and the forged sign-in was measured
 in its pieces (the link issued and bound, `/auth/landing` taking the post, the
 sibling's finish signing the browser in), not run in one piece.
 
+**The JSON API's sign-in start.** `POST /auth/magic-link` binds a link to the
+browser that asks, as `POST /login` does, but it belongs to the auth-flow API,
+whose browser callers are clients on another origin, so the check above does
+not fit it. It reads only a body typed `application/json` (case and a
+`charset` parameter do not matter) and refuses any other type, or none, with
+`415 unsupported_media_type` before the body is read; nothing is written and
+no cookie is set. A browser sends JSON typed that way to another origin only
+after a CORS preflight, which identity answers only for an origin on its
+allowlist ([Cross-origin access](#cross-origin-access-cors)), so a page
+elsewhere cannot have a body read there, and a program that types its body is
+not affected. The refusal is logged as `identity-http: refusing a magic-link
+request whose body is not typed application/json`, with the type, the
+`Origin`, the `Sec-Fetch-Site` and the client's IP address. It answers inside
+the CORS middleware, as every answer of the route does, so a client on the
+allowlist that sends the wrong type can read why. It answers before the
+anti-abuse stack, so a refused request spends none of its IP address's
+sign-in budget ([Optional anti-abuse knobs](#optional-anti-abuse-knobs)).
+
+Until 2026-12-06 the route read any body as JSON. A page on any site could
+post its author's own address there as `text/plain`, a form type, multipart
+or an untyped Blob, none of which asks first, or as a form posted with
+`enctype="text/plain"` whose one field spells a JSON object, and identity
+issued a link for the author's account and set `memql_ml` for the visitor's
+browser. A browser keeps that cookie from a top-level form post on any site
+and from a script on a deployable under the cluster's domain. Since
+`/auth/landing` and `/auth/magic-link/finish` refuse posts from other origins,
+no way was found to finish such a link, so this closes the start as defense in
+depth. The requests are in
+`component/identity/http/magic_link_foreign_origin_test.go`; no browser was
+tried.
+
 ## Required environment variables
 
 Identity-tagged binary:
@@ -195,7 +229,8 @@ Identity-tagged binary:
 | `MEMQL_IDENTITY_ALLOW_EPHEMERAL_KEY`     | dev / single-node only    | Opt into per-pod ephemeral file keys (no shared seed). Default `false`. Only safe for one replica or a shared key volume. |
 | `MEMQL_IDENTITY_KEY_DIR`                 | recommended               | Where the on-disk Ed25519 key files live (file-key mode). Default `var/identity/keys`. |
 | `MEMQL_IDENTITY_KEY_ENCRYPTION_KEY`      | yes in non-localhost prod | Master secret (>=16 bytes) wrapping the on-disk private key (file-key mode).            |
-| `MEMQL_IDENTITY_REGISTERED_CLIENTS`      | yes for production        | JSON array of `{clientId, redirectURIs[]}` -- explicit, no wildcards.                  |
+| `MEMQL_IDENTITY_REGISTERED_CLIENTS`      | yes for production        | JSON array of `{clientId, redirectURIs[]}` -- explicit, no wildcards. A product's client may add `"site": "<label>"`, the one deployable it signs in to ([sign-in-paths.md](sign-in-paths.md#which-work-destination-a-sign-in-gets)); two different values for one client refuse boot. |
+| `MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` | no (`false`)              | Lets identity issue and renew a session for an installed deployable, whose Work is kept apart from MemQL OS. Turn it on only after every node runs a version that knows about destinations ([Work in a deployable](../deployables.md#work-in-a-deployable)). |
 | `MEMQL_IDENTITY_REGISTRATION_MODE`       | recommended               | `open` / `domain_restricted` / `invite_only` / `waitlist`. Default `open`.             |
 | `MEMQL_IDENTITY_INTERNAL_DOMAINS`        | recommended               | Comma-separated. Matches assign `internal=true` + `INTERNAL_DEFAULT_ROLE`.             |
 | `MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE`   | recommended               | `owner` / `admin` / `developer` / `writer` / `reader`. Default `writer`.                |
@@ -421,9 +456,10 @@ revoke the client's sessions as well rather than relying on CORS to stop it.
 
 Each rejection emits an audit event with `category=auth`,
 `action=magic_link_blocked`, and a `failureReason` matching the
-specific defense (`rate_limit` / `disposable_email` / `mx_invalid`
-/ `turnstile` / `risk_threshold`). Surface these in your log
-pipeline to tune thresholds.
+specific defense (`rate_limited` / `turnstile_failed` /
+`disposable_domain` / `no_mx_record` / `risk_threshold_exceeded` /
+`unreadable_body`, the constants in `component/identity/abuse/middleware.go`).
+Surface these in your log pipeline to tune thresholds.
 
 **Both issue paths run this stack** (memql#4303). It wraps
 `POST /auth/magic-link` and `POST /login` -- the browser form -- because
@@ -434,6 +470,73 @@ and `application/x-www-form-urlencoded`; without that, gating `/login`
 would have *looked* done (the per-IP limiter runs before the body is read)
 while Turnstile, the blocklist and the MX check silently saw an empty
 address.
+
+**A request refused before it is read spends no budget** (2026-12-06). The stack counts a request against its IP address's budget
+before it reads anything else, so on each route it runs after the route's
+own refusal: on `/login` after the origin check
+([Requests from another site](#requests-from-another-site)), and on
+`/auth/magic-link` after the media-type check. It used to run first, so a
+page on any site could have its visitors' browsers post until their
+addresses' budgets were spent, and each visitor, with everybody else behind
+the same address, got no link until the budget refilled. On `/login` the
+stack still runs before the CSRF check, which can parse the form, so it can
+read the body and put it back. Its refusal of a post from MemQL OS now
+reaches the OS with the CORS headers it needs to read it. The tests are
+`TestAPostRefusedForItsOriginSpendsNoSignInBudget`
+(`component/identity/web/foreign_origin_test.go`) and
+`TestARequestRefusedForItsTypeSpendsNoSignInBudget`
+(`component/identity/http/magic_link_foreign_origin_test.go`).
+
+**The stack judges a body only whole** (2026-12-06). Every check keys on
+the address and the Turnstile token the stack reads from at most 16 KiB of
+the body, and the handler reads the body again by its own rules:
+`/auth/magic-link` decodes the first JSON value and ignores what follows
+it, and both routes ignore fields they do not use. So the stack refuses a
+body it cannot read whole: one longer than 16 KiB gets `413`, and one it
+cannot read or parse gets `400`, each audited as `unreadable_body`. It used
+to pass such a body on unchecked, so one stray character after the JSON
+object, a second object, padding past 16 KiB or a Turnstile field of the
+wrong type got a link for an address the blocklist refuses. The routes'
+callers send none of these. The per-IP budget counts such a request, as it
+counts every request the stack reads. The tests are
+`TestTheStackRefusesABodyItCannotReadWhole`
+(`component/identity/abuse/unreadable_body_test.go`),
+`TestTheAbuseChecksJudgeEveryAddressTheJSONAPIIssuesFor`
+(`component/identity/http/magic_link_abuse_body_test.go`) and
+`TestTheAbuseChecksJudgeEveryAddressTheSignInFormIssuesFor`
+(`component/identity/web/login_abuse_body_test.go`).
+
+**Each route answers a refusal in its own form** (2026-12-06). One instance
+of the stack serves both routes, with the web server's renderer set for
+`/login`, so a person refused on the sign-in page reads identity's error
+page. `/auth/magic-link` answers its clients the JSON envelope instead:
+`request_blocked`, a `message` and an `errorId`. Every answer of that route,
+these included, is written inside the CORS middleware, so a browser client
+on the allowlist can read it. The renderer used to answer both routes, and
+the stack ran outside the CORS middleware, so a client on the allowlist got
+the error page with no CORS headers: its browser withheld the refusal, and
+the client saw a failed request where identity had refused one. The envelope
+does not say which check refused, by design; the status narrows it (`429`
+for the budget, `413` for a body over 16 KiB, `400` for the rest) and the
+audit event's `failureReason` names it. A browser client cannot read the
+`Retry-After` header of a `429`, because identity exposes no response header
+to other origins. The tests are
+`TestAnAllowlistedClientCanReadTheAntiAbuseRefusals`
+(`component/identity/http/magic_link_abuse_refusal_test.go`) and
+`TestTheJSONAPIKeepsItsEnvelopeWhenTheBrowserRendererIsSet`
+(`component/identity/abuse/form_body_test.go`).
+
+**Which address the budget keys on** (2026-12-06). The stack keys on the
+first `X-Forwarded-For` entry. On identity's own host that is the address the
+front door saw: ingress-nginx, at its default settings, replaces whatever the
+caller sent with the address that connected. MemQL OS's sign-in arrives
+through the edge, which hands identity the address its own limits use, alone
+([Identity hears the visitor's address](../memql-os.md#cross-origin-xhr-only)).
+It used to hand over its own peer, the ingress controller pod, so every sign-in
+from MemQL OS drew on the budget of one of a few pods, which anybody could
+spend. An ingress set to trust forwarded headers (`use-forwarded-headers` in
+ingress-nginx) would let a caller choose the first entry on identity's own
+host; the edge's relay would still hand identity the front door's record.
 
 ### Audit actions the magic-link flow emits
 
@@ -477,7 +580,8 @@ replicas, and a challenge can be redeemed once.
 
 - The cluster passkey RP ID comes from the hostname of
   `MEMQL_IDENTITY_BASE_URL`. OS can prompt via a configured related origin
-  or open the prompt on the identity host. A verified account front door
+  or open the prompt on the identity host; that window answers MemQL OS and
+  no other passkey client. A verified account front door
   has its own reserved RP scope. Existing credentials retain the RP ID at
   which they were registered.
 - Enrolment tokens are 15 minutes by default with a 24-hour ceiling; a longer
@@ -1172,6 +1276,13 @@ every request.
   `v1:identity:auditEvent` (in addition to slog). Retention is
   controlled by `MEMQL_IDENTITY_AUDIT_LOG_RETENTION_DAYS` (default 365).
   Routine mechanics land on a SECOND concept -- see below.
+- An identity admin action (`IdentityAdminMsg`) records the address it came
+  from on every audit event it writes, and an enrolment link's row records
+  the same address. The stream hands it over, never the message: the address
+  the bff's WebSocket bridge vouched for (MemQL OS's streams come from the
+  bridge over loopback), else the right-most `X-Forwarded-For` entry, else
+  the peer (`streamSourceAddress`, `component/grpc/source_address.go`;
+  [MemQL OS](../memql-os.md#cross-origin-xhr-only)).
 
 ## Two logs: decisions, and mechanics
 

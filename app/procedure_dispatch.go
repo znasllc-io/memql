@@ -466,6 +466,15 @@ func runProcedureUTCP(
 	// UTCP marker lets a recorded @autoInjected value stand where the server has
 	// none, and the server's own owner and agent still win over recorded ones
 	// as ARGUMENTS -- which values a replay may be handed, not who is calling.
+	//
+	// IN THE GOAL'S DESTINATION. Work is kept apart by destination (MemQL OS,
+	// and each installed deployable), and a replay dispatches under the
+	// owner's actor in its goal's. ContextWithAccess keeps that destination on
+	// an actor it is handed for the same person, so the recording's actor
+	// reads where the goal is. ContextWithAccessAsGiven here, or a context
+	// that is not the dispatch's, reads the owner's MemQL OS rows into a goal
+	// served in a deployable
+	// (TestAReplayedUTCPToolReadsInTheDestinationItWasDispatchedIn).
 	callCtx := auth.ContextWithUserActor(ctx, req.OwnerUserId)
 	callCtx = auth.ContextWithAccess(callCtx, &auth.AccessContext{UserId: req.OwnerUserId})
 	callCtx = memql.WithUTCPHumanCaller(callCtx, "")

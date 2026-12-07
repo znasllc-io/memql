@@ -13,7 +13,9 @@ func TestMediaCleanupReceiptHasHumanAgentParity(t *testing.T) {
 	status := &calls.MediaCleanupStatus{State: "pending", PendingSignals: 1, Reason: "handshake_outcome_unknown"}
 	view := calls.SeatCall{MediaCleanup: status}
 	human := h.sessionReply(calls.Session{}, view)
-	agent := h.agentReply(view).(callsAgentSessionReply)
+	agentResult, err := h.agentReply(view)
+	require.NoError(t, err)
+	agent := agentResult.(callsAgentSessionReply)
 	require.Equal(t, status, human.MediaCleanup)
 	require.Equal(t, human.MediaCleanup, agent.MediaCleanup)
 	require.Nil(t, h.sessionReply(calls.Session{}, calls.SeatCall{}).MediaCleanup)

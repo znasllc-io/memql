@@ -100,9 +100,15 @@ func UTCPManual(endpoint string) map[string]any {
 			if action == "start" {
 				description += " A private-room start names privateRoomId and its matching private quote, no title or call configuration. Only the exact room-approved watch agent with host authority may open while the owner is away. No guest or host link is returned. The agent hosts only the approved watch; a code guest may enter only while the human owner is present and is removed when the owner leaves."
 			}
+			if action == "schedule" || action == "reschedule" {
+				description += " When a scheduled call has a guest invitation, its response includes guestLink and guestQrPng, a base64 PNG QR containing only that guest link, never host authority. A private room has neither."
+			}
 		case "join":
 			description = "Join a scheduled call owned by this grant as its host, or name privateRoomId to enter that exact owner-approved private room while the owner is present. Private entry needs join scope and the accepted room grant, not callId or a second door review; the agent is non-hosting while the owner is present. Fresh admission requires exact current acceptance and a new idempotency key. A join into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Reconnect may reuse the same occupying admission; a left admission cannot be replayed. Use request_join for another host's guest invitation."
 			output = agentJoinOutputSchema()
+		case "invitation_link":
+			description = "Return the current owned call's guest capability as guestToken, its canonical guestLink and guestQrPng, a base64-encoded 512-pixel PNG QR for that exact link. No host token or host QR is included. The QR is locally generated and no invitation is sent to a third-party encoder. Treat both link and QR as the same guest credential; an ended or closed room does not admit a new participant."
+			output = map[string]any{"type": "object", "properties": map[string]any{"guestToken": map[string]any{"type": "string"}, "guestLink": map[string]any{"type": "string", "format": "uri"}, "guestQrPng": map[string]any{"type": "string", "contentEncoding": "base64"}}, "required": []string{"guestToken", "guestLink", "guestQrPng"}, "additionalProperties": false}
 		case "request_join":
 			description = "Request guest admission to an open adults-only configured call. Requires join scope and a current human-approved purpose. This creates no media or spend; an eligible human host must review even if unlocked. A request into a transcribed call whose transcription has not been stopped also needs the grant's transcriptNotice (transcription_consent_required without it). Review expires in 10 minutes, earlier if the call ends. Declared purpose is untrusted text, not a verified intent verdict."
 			output = dtoSchema(reflect.TypeOf(AgentJoinStatus{}))
@@ -142,7 +148,8 @@ func UTCPManual(endpoint string) map[string]any {
 	tools = append(tools, observationUTCPTools(endpoint)...)
 	tools = append(tools, presentationUTCPTools(endpoint)...)
 	tools = append(tools, cameraWatchUTCPTools(endpoint)...)
-	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.15.0", "tools": tools}
+	tools = append(tools, bootstrapUTCPTools(endpoint)...)
+	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.16.0", "tools": tools}
 }
 
 // AgentPolicyDocument publishes conduct and messaging metadata independently of

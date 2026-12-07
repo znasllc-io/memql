@@ -47,6 +47,17 @@ type fakeDispatcher struct {
 	authorities []forwardedSeen
 	// internal records whether each dispatch ran under internal origin.
 	internal []bool
+	// destinations is the Work destination each dispatch's actor acted in.
+	destinations []string
+}
+
+// destinationOf is the Work destination a seam was called in: "" is MemQL OS,
+// and so is a call that carries no actor at all.
+func destinationOf(ctx context.Context) string {
+	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
+		return ac.WorkScope
+	}
+	return ""
 }
 
 type forwardedSeen struct {
@@ -66,6 +77,7 @@ func (d *fakeDispatcher) Dispatch(ctx context.Context, req DispatchRequest) (Dis
 	fa, present := auth.ForwardedAuthorityFromContext(ctx)
 	d.authorities = append(d.authorities, forwardedSeen{present: present, subject: fa.Subject, credentialClass: fa.CredentialClass})
 	d.internal = append(d.internal, auth.OriginFromContext(ctx).IsInternal())
+	d.destinations = append(d.destinations, destinationOf(ctx))
 	if err := d.fail[req.StepKey]; err != nil {
 		return DispatchResult{}, err
 	}
@@ -116,6 +128,8 @@ type fakeProber struct {
 	calls       int
 	authorities []forwardedSeen
 	internal    []bool
+	// destinations is the Work destination each probe's actor acted in.
+	destinations []string
 }
 
 func (p *fakeProber) Probe(ctx context.Context, _ work.ReplayTarget, _, _ string, _ proc.Preconditions) (proc.Preconditions, error) {
@@ -125,6 +139,7 @@ func (p *fakeProber) Probe(ctx context.Context, _ work.ReplayTarget, _, _ string
 	fa, present := auth.ForwardedAuthorityFromContext(ctx)
 	p.authorities = append(p.authorities, forwardedSeen{present: present, subject: fa.Subject, credentialClass: fa.CredentialClass})
 	p.internal = append(p.internal, auth.OriginFromContext(ctx).IsInternal())
+	p.destinations = append(p.destinations, destinationOf(ctx))
 	return p.observed, p.err
 }
 

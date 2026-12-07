@@ -167,8 +167,8 @@ var unattendedCallers = []unattendedCaller{
 		wrappers: []unattendedWrapper{
 			{name: "asOwner", calls: 9},
 			{name: "rowsAs", calls: 9},
-			{name: "readAs", calls: 51},
-			{name: "writeAs", calls: 48},
+			{name: "readAs", calls: 52},
+			{name: "writeAs", calls: 49},
 			{name: "bookingsAs", calls: 3},
 			{name: "policyContext", calls: 2},
 		},

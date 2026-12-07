@@ -561,6 +561,21 @@ concept delegationState {
   @relationship(type="references", as="delegationSite", field="siteId", target=site, direction="outgoing")
 }
 
+/// A pre-approval agent request and its pending-credential digest. No account or
+/// spending authority is attached until the reviewed grant is created separately.
+// @no-displayCard: opaque credential digests and proposal state are not a human-facing identity.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account, via="siteId", stays="signin")
+concept delegationBootstrap {
+  siteId string!
+  ownerUserId string!
+  tokenDigest string! @maxLength(64) @pattern("^[0-9a-f]{64}$")
+  stateData string! @maxLength(1048576)
+  accountId string
+  @relationship(type="references", as="bootstrapSite", field="siteId", target=site, direction="outgoing")
+}
+
 /// Bounded private skill library or authoritative session-run journal.
 // @no-displayCard: private native authorization, run instructions and publisher lease state are projected only through the authenticated Calls surface.
 @serverWritten

@@ -14,6 +14,7 @@ import (
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/guestqr"
 	"github.com/znasllc-io/memql/core/id"
 	"github.com/znasllc-io/memql/integrations/calls/providers"
 )
@@ -316,7 +317,7 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, PortraitID: req.PortraitID}) {
 			return nil, callrules.ErrInvalid
 		}
-	} else if req.PortraitData != "" || req.PortraitID != "" {
+	} else if (req.PortraitData != "" || req.PortraitID != "") && req.Action != "bootstrap" {
 		return nil, callrules.ErrInvalid
 	}
 	if req.Action == "private_lease" && !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, PrivateRoomID: req.PrivateRoomID, ResourceID: req.ResourceID}) {
@@ -328,6 +329,15 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 	}
 	if !s.commerceConfig(site.SiteID).enabled() {
 		return nil, accountRefusal("commerce_disabled")
+	}
+	if req.Action == "bootstrap" {
+		if token != "" {
+			return nil, callrules.ErrInvalid
+		}
+		return s.agentBootstrap(ctx, site, req)
+	}
+	if req.Action == "bootstrap_status" {
+		return s.agentBootstrapStatus(ctx, site, token, req)
 	}
 	scope := agentRequestScope(req)
 	if scope == "" {
@@ -468,7 +478,20 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		if e != nil {
 			return nil, e
 		}
-		return s.InvitationLink(ctx, sess, callrules.InvitationLinkRequest{Identity: current.Identity})
+		invitation, e := s.InvitationLink(ctx, sess, callrules.InvitationLinkRequest{Identity: current.Identity})
+		if e != nil {
+			return nil, e
+		}
+		host, e := s.store.publicHost(ctx, site.OwnerUserID, site.AccountID, site.SiteID)
+		if e != nil {
+			return nil, e
+		}
+		invitation.GuestLink = callrules.GuestLink(host, invitation.GuestToken)
+		invitation.GuestQR, e = guestqr.PNG(invitation.GuestLink)
+		if e != nil {
+			return nil, callrules.ErrInvalid
+		}
+		return invitation, nil
 	case "rename", "archive_preview", "archive", "restore":
 		row, e := s.store.historyByID(memql.ContextWithFreshRead(ctx), site.OwnerUserID, site.AccountID, req.CallID)
 		if e != nil {

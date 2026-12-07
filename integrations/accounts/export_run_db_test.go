@@ -839,6 +839,60 @@ func TestExportRunWritesTheAccountsFile(t *testing.T) {
 	require.Empty(t, f.store.aborted)
 }
 
+// AN EXPORT IS THE ACCOUNT'S DATA, WHEREVER ITS WORK IS KEPT. Work is kept
+// apart by destination (MemQL OS, and each installed deployable) for the
+// people using it; an export is the account's own copy of everything it holds
+// and leaves nothing of that out. Each row keeps its destination stamp in its
+// payload, so whoever reads the file can tell the destinations apart again. An
+// export is started from MemQL OS only (auth.RequirePersonSession, and
+// inMemQLOSOnly over this plug-in's calls).
+func TestExportRunCarriesWorkFromEveryDestinationWithItsStamp(t *testing.T) {
+	f := newRunFixture(t)
+	f.schema(t)
+	f.user(t, "u-member", "Mia Member", "user")
+	f.put(t, accountConcept, canonicalPrefix+acme, 1, "system", map[string]any{"name": "Acme"}, nil)
+
+	const member = "v1:identity:user:u-member"
+	kept := []struct{ id, destination string }{
+		{"v1:work:goal:in-os", ""},
+		{"v1:work:goal:in-canvas", "site:canvas:production"},
+		{"v1:work:goal:in-sandbox", "site:canvas:sandbox"},
+	}
+	for i, g := range kept {
+		payload := acmeIn(map[string]any{"ownerUserId": member, "title": "Plan", "status": "active"})
+		if g.destination != "" {
+			payload["workScope"] = g.destination
+		}
+		f.put(t, "v1:work:goal", g.id, 2+i, member, payload, nil)
+	}
+	// A child follows its goal's account and carries the stamp itself.
+	f.put(t, "v1:work:run", "v1:work:run:in-canvas", 9, member, acmeIn(map[string]any{
+		"goalId": "v1:work:goal:in-canvas", "ownerUserId": member, "status": "succeeded", "workScope": "site:canvas:production",
+	}), nil)
+
+	res, err := f.run(t, f.export(acme, false), "")
+	require.NoError(t, err)
+	ms := members(t, f.store.committed[res.ObjectKey])
+
+	stamps := map[string]any{}
+	for _, line := range partLines(t, ms, "rows/work/goal") {
+		stamp, stamped := line["payload"].(map[string]any)["workScope"]
+		if !stamped {
+			stamp = "(none)"
+		}
+		stamps[line["id"].(string)] = stamp
+	}
+	require.Equal(t, map[string]any{
+		"v1:work:goal:in-os":      "(none)",
+		"v1:work:goal:in-canvas":  "site:canvas:production",
+		"v1:work:goal:in-sandbox": "site:canvas:sandbox",
+	}, stamps, "every destination's goals, each with the stamp it was stored with")
+
+	runs := partLines(t, ms, "rows/work/run")
+	require.Len(t, runs, 1)
+	require.Equal(t, "site:canvas:production", runs[0]["payload"].(map[string]any)["workScope"])
+}
+
 func TestExportRunRowPartsAreTheSameOnASecondRun(t *testing.T) {
 	f := newRunFixture(t)
 	f.seedAcme(t)

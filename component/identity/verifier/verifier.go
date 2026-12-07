@@ -54,6 +54,7 @@ const (
 // produce. Mirrors pat.Claims plus a precomputed claims map for the
 // auth-context bridge.
 type VerifiedClaims struct {
+	WorkScope  string
 	UserId     string
 	Email      string
 	Name       string
@@ -273,7 +274,10 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 		return ed25519.PublicKey(pub), nil
 	},
 		jwt.WithIssuer(v.issuer),
-		jwt.WithAudience(v.audience),
+		// Either of the two audiences this installation mints: its own, and
+		// the one a session for a deployable carries (auth.WorkAudience). Which of
+		// them, and whether the token's destination agrees, is decided below.
+		jwt.WithAudience(v.audience, auth.WorkAudience(v.audience)),
 		jwt.WithValidMethods([]string{"EdDSA"}),
 		jwt.WithLeeway(30*time.Second),
 		jwt.WithTimeFunc(func() time.Time { return now }),
@@ -291,6 +295,23 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 	}
 	cm := map[string]any(mc)
 
+	// THE DESTINATION IS READ ONCE, HERE, FROM THE AUDIENCE AND THE CLAIM
+	// TOGETHER (auth.SessionDestination). The claim is taken as it was signed: a
+	// value that is not a clean string is refused, never trimmed into "no
+	// destination", because handlers downstream read this same map.
+	audiences, err := mc.GetAudience()
+	if err != nil {
+		return nil, fmt.Errorf("verifier: validate token: %w", err)
+	}
+	claimed, _ := cm["work_scope"].(string)
+	if raw, present := cm["work_scope"]; present && (raw != any(claimed) || claimed == "") {
+		return nil, fmt.Errorf("verifier: validate token: %w", auth.ErrSessionDestination)
+	}
+	workScope, err := auth.SessionDestination(audiences, v.audience, claimed)
+	if err != nil {
+		return nil, fmt.Errorf("verifier: validate token: %w", err)
+	}
+
 	// Resolve the class claim with the backward-compat fallback:
 	// missing -> ClassUser. Centralized so downstream filters can
 	// switch on it without re-applying the fallback.
@@ -300,6 +321,7 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 	}
 	out := &VerifiedClaims{
 		UserId:          stringClaim(cm, "sub"),
+		WorkScope:       workScope,
 		Email:           stringClaim(cm, "email"),
 		Name:            stringClaim(cm, "name"),
 		Role:            stringClaim(cm, "role"),

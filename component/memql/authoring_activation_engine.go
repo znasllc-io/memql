@@ -123,6 +123,14 @@ func (e *MemQLEngine) activateApprovedBundleWithStore(ctx context.Context, store
 // arms the bundle in the deps it is given and broadcasts nothing; the engine's
 // activateApprovedBundleWithStore adds the broadcast.
 func ActivateApprovedBundleWithStore(ctx context.Context, store ActivationStore, owner, bundleId string, deps AuthoredRuntimeDeps) (ActivationResult, error) {
+	// A STORED JOB IS MANAGED FROM MEMQL OS (work_stored_jobs.go). An
+	// automation armed here fires later as its author on a context that names
+	// no Work destination, so a call acting in a deployable arms nothing.
+	// Asked first: it needs no read, and a refused call must leave the store,
+	// the registry and the scheduler untouched.
+	if err := StoredJobRefusal(ctx); err != nil {
+		return ActivationResult{}, err
+	}
 	if deps.Registry == nil {
 		return ActivationResult{}, fmt.Errorf("authoring: activation requires an authored runtime registry")
 	}
@@ -460,6 +468,13 @@ func (e *MemQLEngine) RetireActiveBundle(ctx context.Context, owner, bundleId st
 // a retire used to stop the bundle on this node only, and every replica that
 // had armed it at boot kept firing it.
 func (e *MemQLEngine) retireActiveBundleWithStore(ctx context.Context, store ActivationStore, owner, bundleId string, deps AuthoredRuntimeDeps) error {
+	// A STORED JOB IS MANAGED FROM MEMQL OS (work_stored_jobs.go), and turning
+	// one off is managing it: an automation armed in MemQL OS is MemQL OS
+	// work, which a call acting in a deployable does not switch. Asked first,
+	// as activation asks it: no read, no lock, nothing torn down.
+	if err := StoredJobRefusal(ctx); err != nil {
+		return err
+	}
 	// The same lock as activation and every peer broadcast.
 	e.arming.applying.Lock()
 	defer e.arming.applying.Unlock()

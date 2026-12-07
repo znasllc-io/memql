@@ -102,7 +102,7 @@ type httpHead struct {
 
 func (h *httpHead) configForRequest(r *http.Request) Config {
 	cfg := h.base
-	cfg.ActingUser, cfg.ActingRole, cfg.AppSessionId = "", "", ""
+	cfg.ActingUser, cfg.ActingRole, cfg.AppSessionId, cfg.ActingWorkScope = "", "", "", ""
 	if id, err := auth.UserIdentityFromContext(r.Context()); err == nil {
 		cfg.ActingUser = id.Subject
 		cfg.ActingRole = id.Role
@@ -112,6 +112,7 @@ func (h *httpHead) configForRequest(r *http.Request) Config {
 			cfg.ActingUser = ""
 			return cfg
 		}
+		cfg.ActingWorkScope = auth.ClaimedWorkScope(claims)
 		cfg.AppSessionId = AppSessionFromClaims(claims)
 		if claims["class"] == appSessionClass {
 			cfg.ActingRole = ""

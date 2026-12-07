@@ -53,6 +53,7 @@ import (
 //	             its next re-check for a stream that is already open. See
 //	             memql#106 and verifier/standing.go.
 type AccessTokenClaims struct {
+	WorkScope       string            `json:"work_scope,omitempty"`
 	Email           string            `json:"email,omitempty"`
 	Name            string            `json:"name,omitempty"`
 	GivenName       string            `json:"given_name,omitempty"`
@@ -187,6 +188,7 @@ func NewJWTIssuer(km *KeyManager, cfg Config) (*JWTIssuer, error) {
 // IssueInput is the per-call payload for IssueAccessToken. Caller
 // supplies the user identity; the issuer fills in iat/exp/iss/aud/jti.
 type IssueInput struct {
+	WorkScope       string
 	UserId          string
 	Email           string
 	Name            string
@@ -246,7 +248,19 @@ func (j *JWTIssuer) IssueAccessToken(in IssueInput, now time.Time) (string, time
 	if class == ClassUser {
 		class = ""
 	}
+	// A SESSION FOR A DEPLOYABLE IS MINTED UNDER AN AUDIENCE OF ITS OWN
+	// (auth.WorkAudience has the reason). The destination is taken as
+	// given: a value SessionDestination would refuse is refused here, before
+	// anything is signed, so identity never issues a token no node accepts.
+	audience := j.audience
+	if in.WorkScope != "" {
+		audience = auth.WorkAudience(j.audience)
+	}
+	if _, err := auth.SessionDestination([]string{audience}, j.audience, in.WorkScope); err != nil {
+		return "", time.Time{}, fmt.Errorf("identity: Work destination %q cannot be issued: %w", in.WorkScope, err)
+	}
 	claims := AccessTokenClaims{
+		WorkScope:       in.WorkScope,
 		Email:           in.Email,
 		Name:            in.Name,
 		GivenName:       in.GivenName,
@@ -262,7 +276,7 @@ func (j *JWTIssuer) IssueAccessToken(in IssueInput, now time.Time) (string, time
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    j.issuer,
 			Subject:   in.UserId,
-			Audience:  jwt.ClaimStrings{j.audience},
+			Audience:  jwt.ClaimStrings{audience},
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
@@ -280,15 +294,53 @@ func (j *JWTIssuer) IssueAccessToken(in IssueInput, now time.Time) (string, time
 	return signed, expiresAt, nil
 }
 
-// VerifyAccessToken parses and validates a signed access token against
-// the issuer's KeyManager. Returns the claims on success. Used both
-// by the identity service itself (for refresh and admin requests) and
-// — once Phase 2/5 lands — by every other node's auth interceptor
-// against a JWKS-fetched public-key set.
+// VerifyAccessToken verifies a token this issuer signed AS A MEMQL OS
+// SESSION, and refuses every other. It is what identity's own routes ask of a
+// bearer: the sign-in pages, the device approval, personal access tokens,
+// machine pairing, passkey enrolment, the admin pages.
+//
+// A SESSION FOR A DEPLOYABLE IS REFUSED HERE, by its audience. Every one of
+// those routes acts for the person across the whole installation (it mints a
+// code for any client, a passkey, a token), so a deployable's token accepted
+// here was exchanged for a MemQL OS one in two requests. The refusal is in
+// the one function they all call so that a route added later has it without
+// being told to. The route that does serve a deployable asks
+// VerifyWorkAccessToken, by name.
+// Tests: TestADeployableSessionIsItsOwnKindOfToken,
+// TestEveryIdentityBearerRouteRefusesADeployableSession.
 //
 // Strict checks: signature with the kid'd key, iss match, aud match,
 // exp/nbf bounds, EdDSA algorithm only (downgrade-attack-proof).
 func (j *JWTIssuer) VerifyAccessToken(raw string, now time.Time) (*AccessTokenClaims, error) {
+	claims, err := j.verifySigned(raw, now)
+	if err != nil {
+		return nil, err
+	}
+	if claims.WorkScope != "" {
+		return nil, errors.New("this token is a session for a deployable, not for MemQL OS")
+	}
+	return claims, nil
+}
+
+// VerifyWorkAccessToken verifies a token this issuer signed AS A SESSION FOR
+// A DEPLOYABLE and refuses a MemQL OS one. The caller still has to hold the
+// destination in the claims to the address the request came from; this only
+// says the token is of that kind.
+func (j *JWTIssuer) VerifyWorkAccessToken(raw string, now time.Time) (*AccessTokenClaims, error) {
+	claims, err := j.verifySigned(raw, now)
+	if err != nil {
+		return nil, err
+	}
+	if claims.WorkScope == "" {
+		return nil, errors.New("this token is a MemQL OS session, not a session for a deployable")
+	}
+	return claims, nil
+}
+
+// verifySigned validates the signature, issuer, time bounds and audience, and
+// holds the audience to the destination claim (auth.SessionDestination).
+// It returns a token of either kind; the two exported methods each take one.
+func (j *JWTIssuer) verifySigned(raw string, now time.Time) (*AccessTokenClaims, error) {
 	parsed, err := jwt.ParseWithClaims(raw, &AccessTokenClaims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodEd25519); !ok {
 			return nil, fmt.Errorf("unexpected signing method %v (expected EdDSA)", t.Method.Alg())
@@ -311,7 +363,7 @@ func (j *JWTIssuer) VerifyAccessToken(raw string, now time.Time) (*AccessTokenCl
 		return nil, fmt.Errorf("unknown kid %q", kid)
 	},
 		jwt.WithIssuer(j.issuer),
-		jwt.WithAudience(j.audience),
+		jwt.WithAudience(j.audience, auth.WorkAudience(j.audience)),
 		jwt.WithValidMethods([]string{"EdDSA"}),
 		jwt.WithLeeway(30*time.Second),
 		jwt.WithTimeFunc(func() time.Time { return now }),
@@ -325,6 +377,9 @@ func (j *JWTIssuer) VerifyAccessToken(raw string, now time.Time) (*AccessTokenCl
 	claims, ok := parsed.Claims.(*AccessTokenClaims)
 	if !ok {
 		return nil, errors.New("unexpected claims type")
+	}
+	if _, err := auth.SessionDestination(claims.Audience, j.audience, claims.WorkScope); err != nil {
+		return nil, err
 	}
 	return claims, nil
 }
