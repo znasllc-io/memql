@@ -1331,6 +1331,7 @@ type callsScheduledReply struct {
 	HostToken  string `json:"hostToken"`
 	GuestLink  string `json:"guestLink"`
 	HostLink   string `json:"hostLink"`
+	GuestQR    []byte `json:"guestQrPng,omitempty"`
 	ICS        string `json:"ics"`
 }
 

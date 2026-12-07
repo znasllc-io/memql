@@ -29,6 +29,8 @@ func TestSpotlightTransportClosedPayloadAndSharedSessionProjection(t *testing.T)
 	h := &callsHandler{now: rig.clock.now}
 	current := calls.SeatCall{Spotlight: &calls.Spotlight{Revision: "revision", Participant: &calls.SpotlightParticipant{Seat: "seat", Identity: "generation", DisplayName: "Name"}}}
 	require.Equal(t, current.Spotlight, h.sessionReply(calls.Session{}, current).Spotlight)
-	require.Equal(t, current.Spotlight, h.agentReply(current).(callsAgentSessionReply).Spotlight)
+	agent, err := h.agentReply(current)
+	require.NoError(t, err)
+	require.Equal(t, current.Spotlight, agent.(callsAgentSessionReply).Spotlight)
 	require.Nil(t, h.sessionReply(calls.Session{}, calls.SeatCall{}).Spotlight)
 }

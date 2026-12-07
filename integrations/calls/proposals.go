@@ -119,7 +119,17 @@ func (s *Service) reviewAgentProposal(ctx context.Context, site callrules.SiteRe
 	if err != nil {
 		return out, err
 	}
-	if d == nil || d.SiteID != site.SiteID || d.KeyID != h.row.KeyID {
+	if d == nil {
+		b, e := s.store.bootstrap(fresh, site.OwnerUserID, site.AccountID, parts[0])
+		if e != nil {
+			return out, e
+		}
+		if b == nil {
+			return out, callrules.ErrNotFound
+		}
+		return s.reviewBootstrapProposal(ctx, site, token, req, b)
+	}
+	if d.SiteID != site.SiteID || d.KeyID != h.row.KeyID {
 		return out, callrules.ErrNotFound
 	}
 	var entry *delegationProposal

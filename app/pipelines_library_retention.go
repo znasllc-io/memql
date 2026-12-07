@@ -51,18 +51,68 @@ func emptyPipelineLibraryList(value any) bool {
 	return ok && len(items) == 0
 }
 
-// Called under the upload owner's transaction lock. The additional metadata
-// lock is shared by the Library write fence. The ordinary finalizer must not
-// take this lock before its independent engine writes, which take it themselves.
-// A user's filing/edit wins before retirement, or the permanent
-// retirement fence wins and the delayed edit is refused. No stale cache or
+// pipelineLibraryLockKey is the transaction lock that one pipeline file's
+// Library edits and its retirement share. Only this half is Go: the writers'
+// half is the pipeline_library_retirement_fence trigger (migration
+// 20261020020000_pipeline_artifact_library_fence), which derives the same key
+// from the same text (the first eight bytes of its SHA-256, read as a signed
+// big-endian integer), so a search of the Go code finds only this function.
+// The edit_wins and edit_waits_for_retirement cases fail if the two differ.
+func pipelineLibraryLockKey(fileID string) int64 {
+	key := sha256.Sum256([]byte("pipeline-artifact-library:" + fileID))
+	return int64(binary.BigEndian.Uint64(key[:8]))
+}
+
+// checkPipelineLibraryRetirement decides, under one file's Library lock,
+// whether its owner's Library changes keep it. Retirement, cleanup and legacy
+// log adoption call it under the upload owner's transaction lock.
+//
+// EVERY LIBRARY WRITER TAKES THE SAME LOCK, through the trigger named on
+// pipelineLibraryLockKey: before each insert or payload update of a
+// v1:library:file, a v1:library:fileVersion or a v1:library:artifact naming a
+// Library file, whatever code writes it, the trigger takes the lock in the
+// writer's transaction, then reads the journal and refuses the write once the
+// file is retiring or retired. (Triggers do not fire in a
+// session_replication_role=replica session; only tests use one.) So an edit
+// and a retirement take turns:
+//   - An edit whose transaction holds the lock first is waited for. Every
+//     caller opens its transaction at the server's default isolation, READ
+//     COMMITTED (no deployment changes it), so each read below takes a new
+//     snapshot and sees the edit committed during the wait.
+//   - An edit that comes second waits, reads 'retiring' and fails with
+//     "pipeline artifact bytes were permanently retired", saving nothing.
+//
+// The decision reads each row's newest version by createdAt, the version every
+// Library reader shows, so an edit that is not the newest version keeps
+// nothing. Library rows are not among the concepts executeWrite fences, so a
+// version takes its createdAt from its own writer's clock, and an edit is the
+// newest version only while its writer's clock is behind the previous
+// writer's by less than the time between the two writes. That a person edits
+// long after the version they change, on nodes kept in step by NTP, is assumed
+// rather than measured. The tests' raw-SQL edits broke it: they took the
+// database's clock right after an engine write took the host's, and the
+// database ran behind (the failures of 2026-12-06). Known limitation: the lock
+// covers the write, not the read an update merges into, so two updates of one
+// row at once can drop one's change, as on any unfenced concept, and a
+// dropped filing or label no longer keeps the file.
+//
+// Regression tests, under TestPipelineLibraryDB: TestPipelineRetentionLibraryDB's
+// edit_wins (retirement waits for an uncommitted edit, then keeps the file),
+// edit_waits_for_retirement and retirement_wins (an edit made during or after
+// the decision is refused), and TestPipelineLegacyLogDB's user edit cases (the
+// same for adoption). With the trigger's lock removed, edit_wins,
+// edit_waits_for_retirement and "user edit in flight at the check" fail
+// (checked 2026-12-06).
+//
+// The ordinary finalizer must not hold this lock while it waits for its
+// engine writes on other connections: the trigger takes the lock for those
+// writes, so they would wait for the finalizer forever. No stale cache or
 // process-local state decides which bytes may disappear.
 // staged-data: MUST-NOT-GATE -- every historical owner/source and retained
 // version must participate in the preservation decision. Hiding staged history
 // could permit byte retirement or expose a differently owned older head.
 func checkPipelineLibraryRetirement(ctx context.Context, tx *sql.Tx, intent pipelineUploadIntent) error {
-	key := sha256.Sum256([]byte("pipeline-artifact-library:" + intent.FileID))
-	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", int64(binary.BigEndian.Uint64(key[:8]))); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", pipelineLibraryLockKey(intent.FileID)); err != nil {
 		return err
 	}
 	file, err := pipelineLibraryRow(ctx, tx, "v1:library:file", "v1:library:file:"+intent.FileID)

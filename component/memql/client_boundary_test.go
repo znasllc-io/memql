@@ -234,7 +234,7 @@ func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
 	records := map[string]bool{"v1:platform:siteAccessSession": true}
 	for _, kind := range []string{
 		"agentAdmissionState", "agentPortrait", "bookingPage", "cameraReportAddress", "cameraViewing", "commerceState", "credential",
-		"delegationState", "familyState", "history", "historyReceipt", "historySync",
+		"delegationBootstrap", "delegationState", "familyState", "history", "historyReceipt", "historySync",
 		"invitationBudget", "invitationLink", "invitationReceipt", "key", "mediaSignalState",
 		"messageReceipt", "observationState", "policy", "privateRoom", "processingRate", "processingReceipt",
 		"processingState", "queueEntry", "reportAccessAudit", "reportCase", "resourceState",
@@ -1017,7 +1017,7 @@ func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
 		"an HTTP route's actor from a token minted before a demotion": tokenActor(demoted(), auth.RoleDeveloper),
 		"a hop forwarded from a stream that resolved them before it":  forwarded(demoted(), auth.RoleDeveloper),
 		"a first sign-in whose token says owner and has no user row":  tokenActor(unwritten(), auth.RoleOwner),
-		"an UTCP session whose role is pinned to an operator's":        auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
+		"an UTCP session whose role is pinned to an operator's":       auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
 		"the same for a person with no user row":                      auth.ContextWithAccess(unwritten(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
 	} {
 		require.True(t, judged(ctx), "%s", name)

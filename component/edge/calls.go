@@ -461,6 +461,14 @@ func (h *Handler) serveCallsSurface(w http.ResponseWriter, r *http.Request, site
 			budget = callsOpAccountRead
 		}
 	}
+	if route.op == callsOpAgent {
+		if !boundCallsBody(w, r, route.maxBody) {
+			return
+		}
+		if callsAgentIsBootstrap(r) {
+			budget = callsOpUnlock
+		}
+	}
 	if allowed, wait := h.callsRate.allow(budget, site.ID, accessClientAddress(r)); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 		writeCallsRefusal(w, callsRefusalLimited(wait))
@@ -497,6 +505,26 @@ func boundCallsBody(w http.ResponseWriter, r *http.Request, limit int64) bool {
 		return false
 	}
 	return true
+}
+
+func callsAgentIsBootstrap(r *http.Request) bool {
+	if r.Body == nil || r.ContentLength < 0 || r.ContentLength > memql.CallsWorkflowBodyBytes {
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	var request struct {
+		Action string `json:"action"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if err = decoder.Decode(&request); err != nil {
+		return false
+	}
+	var extra any
+	return request.Action == "bootstrap" && decoder.Decode(&extra) == io.EOF
 }
 
 // callsAccountIsLogout recognizes only {"action":"logout"}, with JSON whitespace

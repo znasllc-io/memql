@@ -348,9 +348,11 @@ func (a *App) integrationsIdentity() {
 	// ONE abuse stack, BOTH issue paths (memql#4303). The same instance
 	// httpSrv wraps around POST /auth/magic-link now also wraps the browser's
 	// POST /login, so a rule tightened for one cannot leave the other behind.
-	// The rejection renders as the web error page rather than the API's JSON
-	// envelope -- a person who trips the rate limit should read a sentence,
-	// not a payload.
+	// On POST /login the rejection renders as the web error page rather than
+	// the API's JSON envelope -- a person who trips the rate limit should read
+	// a sentence, not a payload. POST /auth/magic-link keeps the envelope its
+	// clients parse: the renderer is asked for /login only (reject,
+	// component/identity/abuse/middleware.go).
 	abuseMW.RenderReject = webSrv.RenderAbuseRejection
 	// The new-sign-in notice (memql#4305). Fired from createSessionRow, the
 	// one place an authSession row is created, so the token exchange, the

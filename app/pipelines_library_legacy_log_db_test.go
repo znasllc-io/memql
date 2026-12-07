@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/core/id"
@@ -94,11 +96,15 @@ func testPipelineLegacyLogEnrollmentListDB(t *testing.T, replicas pipelineDBRepl
 
 func testPipelineLegacyLogDB(t *testing.T, replicas pipelineDBReplicas) {
 	for _, tc := range []struct {
-		name         string
-		keep, fenced bool
+		name                   string
+		keep, inFlight, fenced bool
 	}{
 		{name: "adopt and retire"},
+		// The edit commits while the bytes are verified, before the check.
 		{name: "user edit during verification", keep: true},
+		// The edit is still uncommitted when adoption checks, so adoption
+		// must wait behind its Library lock and then see it.
+		{name: "user edit in flight at the check", keep: true, inFlight: true},
 		// The step's other artifacts were retired first, which fenced its
 		// scope; the log's adoption still enters it (20261108150100).
 		{name: "adopt into a scope retention already fenced", fenced: true},
@@ -122,14 +128,55 @@ func testPipelineLegacyLogDB(t *testing.T, replicas pipelineDBReplicas) {
 					t.Fatal(err)
 				}
 			}
-			if keep {
+			edit := func(db pipelineLibraryTestSQL) error {
+				return appendPipelineLibraryTestVersion(ctx, db, pipelineLibraryArtifactID(stored.FileID), map[string]any{"labels": []string{"keep"}})
+			}
+			var committed chan error
+			stopWaiting := func() {}
+			switch {
+			case tc.inFlight:
+				// The edit's transaction holds the lock until adoption is seen
+				// waiting for it, then commits. If adoption never waits, it
+				// returns first, stopWaiting ends the wait, and the edit's
+				// result reports it.
+				waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				stopWaiting = cancel
+				committed = make(chan error, 1)
 				u.afterVerify = func() {
-					if err := appendPipelineLibraryTestVersion(ctx, db, pipelineLibraryArtifactID(stored.FileID), map[string]any{"labels": []string{"keep"}}); err != nil {
+					tx, err := db.BeginTx(ctx, nil)
+					if err != nil {
+						committed <- err
+						return
+					}
+					if err := edit(tx); err != nil {
+						_ = tx.Rollback()
+						committed <- err
+						return
+					}
+					go func() {
+						if err := waitForPipelineLibraryLockWaiter(waitCtx, db, stored.FileID, nil); err != nil {
+							_ = tx.Rollback()
+							committed <- fmt.Errorf("adoption did not wait for the uncommitted Library edit: %w", err)
+							return
+						}
+						committed <- tx.Commit()
+					}()
+				}
+			case keep:
+				u.afterVerify = func() {
+					if err := edit(db); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			r, err := peer.AdoptLegacyRunLog(ctx, scope, stored.FileID)
+			stopWaiting()
+			if committed != nil {
+				if err := <-committed; err != nil {
+					t.Fatal(err)
+				}
+			}
 			if keep {
 				if !errors.Is(err, pipelinesteps.ErrArtifactRetained) {
 					t.Fatal("verification race ignored user edit", err)

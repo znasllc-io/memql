@@ -56,7 +56,9 @@ func TestTranscriptStatusReachesHumanAndAgentReplies(t *testing.T) {
 	status := &calls.TranscriptCallStatus{Status: "stopped", StoppedAt: "2026-11-30T12:00:00Z", HistoryID: "history-entry"}
 	view := calls.SeatCall{Transcript: status}
 	human := h.sessionReply(calls.Session{}, view)
-	agent := h.agentReply(view).(callsAgentSessionReply)
+	agentResult, err := h.agentReply(view)
+	require.NoError(t, err)
+	agent := agentResult.(callsAgentSessionReply)
 	require.Equal(t, status, human.Transcript)
 	require.Equal(t, status, agent.Transcript)
 	for _, reply := range []any{human, agent} {
@@ -72,7 +74,9 @@ func TestTranscriptStatusReachesHumanAndAgentReplies(t *testing.T) {
 	none, err := json.Marshal(h.sessionReply(calls.Session{}, calls.SeatCall{}))
 	require.NoError(t, err)
 	require.NotContains(t, string(none), `"transcript"`)
-	agentNone, err := json.Marshal(h.agentReply(calls.SeatCall{}))
+	agentNoneResult, err := h.agentReply(calls.SeatCall{})
+	require.NoError(t, err)
+	agentNone, err := json.Marshal(agentNoneResult)
 	require.NoError(t, err)
 	require.NotContains(t, string(agentNone), `"transcript"`)
 }

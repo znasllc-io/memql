@@ -371,6 +371,16 @@ shape delegationState callsDelegationFull {
   stateData
 }
 
+/// Native-only pre-approval projection; no credential plaintext is stored.
+@row
+shape delegationBootstrap callsBootstrapFull {
+  row.id
+  row.createdAt
+  siteId
+  tokenDigest
+  stateData
+}
+
 /// Native-only journal projection.
 @row
 shape workflowState callsWorkflowStateFull {

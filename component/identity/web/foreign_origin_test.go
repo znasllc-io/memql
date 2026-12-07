@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/identity"
+	"github.com/znasllc-io/memql/component/identity/abuse"
 )
 
 // A PAGE ON ANOTHER ORIGIN CANNOT ACT THROUGH IDENTITY'S PAGES (2026-12-06,
@@ -193,6 +195,12 @@ type loginFixture struct {
 }
 
 func newLoginFixture(t *testing.T) *loginFixture {
+	return newLoginFixtureWith(t, nil)
+}
+
+// newLoginFixtureWith lets a test change the server before Mount builds the
+// route chains.
+func newLoginFixtureWith(t *testing.T, configure func(*Server)) *loginFixture {
 	t.Helper()
 	lf := &loginFixture{flowFixture: newFlowFixture(t), mux: http.NewServeMux()}
 	s := lf.server
@@ -203,8 +211,24 @@ func newLoginFixture(t *testing.T) *loginFixture {
 		lf.issued = append(lf.issued, in.Email)
 		return IssueMagicLinkResult{RequestId: "ml-req-login", BindingNonce: "nonce-for-this-browser", ExpiresAt: time.Now().Add(10 * time.Minute)}, nil
 	}
+	if configure != nil {
+		configure(s)
+	}
 	s.Mount(lf.mux)
 	return lf
+}
+
+// withSignInBudget attaches the anti-abuse stack as production wires it
+// (app/integrations_identity.go), with every check but the per-IP budget left
+// off, and a budget of perHour links.
+func withSignInBudget(perHour int) func(*Server) {
+	return func(s *Server) {
+		s.Abuse = &abuse.Middleware{
+			Logger:       slog.Default(),
+			IPLimiter:    abuse.NewIPRateLimiter(perHour, nil),
+			RenderReject: s.RenderAbuseRejection,
+		}
+	}
 }
 
 func setsCookie(rec *httptest.ResponseRecorder, name string) bool {
@@ -282,6 +306,77 @@ func TestAPageOnAnotherSiteCannotStartASignInInThePersonsBrowser(t *testing.T) {
 			t.Fatalf("POST /login with no browser headers: status %d, issued %v; body %s", rec.Code, lf.issued, rec.Body.String())
 		}
 	})
+}
+
+// A POST REFUSED FOR ITS ORIGIN SPENDS NONE OF THE VISITOR'S SIGN-IN BUDGET
+// (2026-12-06, server.go).
+//
+// The anti-abuse stack (component/identity/abuse) gives each IP address a few
+// links an hour (MEMQL_IDENTITY_RATE_LIMIT_PER_IP_PER_HOUR, 10 by default) and
+// counts a post before it looks at anything else. It wrapped the whole route,
+// so it also counted the posts refuseOtherOrigins went on to refuse. A page on
+// any site could have each visitor's browser post until that address's budget
+// was spent, and the visitor, with everybody else behind the same address, was
+// then told "Too many sign-in attempts" until it refilled. Measured with only
+// these tests applied to afc395681: the visitor's own post was refused 429.
+func TestAPostRefusedForItsOriginSpendsNoSignInBudget(t *testing.T) {
+	const budget = 2
+	lf := newLoginFixtureWith(t, withSignInBudget(budget))
+	for i := 1; i <= budget+1; i++ {
+		req := formPost("/login", url.Values{"form": {"email"}, "email": {"author@attacker.test"}})
+		req.Header.Set("Origin", "https://attacker.test")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := httptest.NewRecorder()
+		lf.mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("post %d from another site: status %d, want 403", i, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	lf.mux.ServeHTTP(rec, fromIdentitysOwnPage("/login", url.Values{"form": {"email"}, "email": {"person@example.test"}}, ""))
+	if len(lf.issued) != 1 {
+		t.Fatalf("the visitor's own post after %d refused ones: status %d, issued %v; want one link",
+			budget+1, rec.Code, lf.issued)
+	}
+}
+
+// THE BUDGET STILL COUNTS EVERY POST THAT IS READ, AND MEMQL OS CAN READ THE
+// REFUSAL.
+//
+// The stack runs after the origin check now, inside the wrappers every page
+// has, and still before the CSRF check, which may read the form. It counts a
+// post from identity's own page and one from MemQL OS as it did. Its refusal
+// now reaches MemQL OS through nativeUI, with the CORS headers that let the OS
+// read it; it used to be written outside nativeUI, with none, so the browser
+// kept it from the OS.
+func TestTheSignInBudgetStillCountsEveryPostThatIsRead(t *testing.T) {
+	const budget = 2
+	lf := newLoginFixtureWith(t, withSignInBudget(budget))
+	login := url.Values{"form": {"email"}, "email": {"person@example.test"}}
+	posts := []struct {
+		from  string
+		build func() *http.Request
+	}{
+		{"identity's own sign-in page", func() *http.Request { return fromIdentitysOwnPage("/login", login, "") }},
+		{"MemQL OS", func() *http.Request { return fromMemQLOS(lf.server, "/login", login, "") }},
+	}
+	for i, post := range posts {
+		rec := httptest.NewRecorder()
+		lf.mux.ServeHTTP(rec, post.build())
+		if len(lf.issued) != i+1 {
+			t.Fatalf("post %d of %d, from %s: status %d, issued %v. Body: %s",
+				i+1, budget, post.from, rec.Code, lf.issued, rec.Body.String())
+		}
+	}
+	over := fromMemQLOS(lf.server, "/login", login, "")
+	rec := httptest.NewRecorder()
+	lf.mux.ServeHTTP(rec, over)
+	if rec.Code != http.StatusTooManyRequests || len(lf.issued) != budget {
+		t.Fatalf("post %d: status %d, issued %d links; want 429 and %d", budget+1, rec.Code, len(lf.issued), budget)
+	}
+	if got, want := rec.Header().Get("Access-Control-Allow-Origin"), over.Header.Get("Origin"); got != want {
+		t.Errorf("the refusal's Access-Control-Allow-Origin is %q, want %q: MemQL OS cannot read it", got, want)
+	}
 }
 
 // NOR CAN A SIBLING SITE FINISH ONE THERE.

@@ -39,8 +39,6 @@ type EnrolmentLink struct {
 	// TTLSeconds overrides the default lifetime. 0 uses enrolment.DefaultTTL;
 	// anything above enrolment.MaxTTL is clamped down to it.
 	TTLSeconds int
-	// SourceIP is the origin address, for the audit trail and the row.
-	SourceIP string
 }
 
 // IssueEnrolmentLink mints a single-use enrolment token for another user and
@@ -146,7 +144,9 @@ func (s *Service) IssueEnrolmentLink(ctx context.Context, in EnrolmentLink) Resu
 	}
 
 	store := &enrolment.Store{Engine: s.Engine, Logger: s.Logger}
-	if err := store.Create(ctx, enrolmentID, userID, hash, act.userID, expiresAt, in.SourceIP); err != nil {
+	// The row names the address the request came from, as its audit event
+	// does (ContextWithSourceIP, source_ip.go).
+	if err := store.Create(ctx, enrolmentID, userID, hash, act.userID, expiresAt, sourceIPFrom(ctx)); err != nil {
 		return s.finish(ctx, identity.AuditCategoryAdmin, "enrolment_link_issued", act, userID,
 			user.PrimaryEmail, detail, "", err)
 	}
