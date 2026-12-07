@@ -219,11 +219,12 @@ func CapacityCredentialNoticeBuild(args CapacityCredentialNoticeArgs) string {
 // CapacityDimensionNotices -- What the owner is told about the installation's call capacity, and when (design 2026-11-30-calls-capacity.md, plan task E11; docs/public/operate/calls.md, "Capacity notices").
 // WHY IT IS LOGIC AND NOT GO. The thresholds, the cadences and every word of a notice are policy: the owner changes them here, in a release of the DSL, and nothing in the Go reads a percentage. Go supplies numbers (callsCapacityReport: percents already whole, ages already in seconds, so this reads no clock) and sends what these compose (callsCapacityNotify). No prompt and no model: the notices are string composition, so the calls no-vendor gates stay as they are.
 // ONE CAPACITY. The report is the installation's pool under the envelope of the default commerce destination (callsCapacity's rule); each body names that destination so its limits are never taken for another's.
-// CADENCES (each notice kind keeps its own last-sent age, in the report):   running hot ahead      the busiest time ahead is 80%, 90% or 100% full: once at each level it                          reaches, and again after a week while it stays there   over capacity ahead    more is booked ahead than the pool carries: daily   at capacity now        the pool is full right now: hourly per dimension, with the refusals counted                          since the last such notice   transcription          behind (dropped speech or a lagging worker) or unavailable (a transcribed                          call open two minutes with no worker leasing it): hourly each   credential             a speech worker credential ends within 7 days: daily A level that falls and later rises again waits for the weekly repeat unless it passes the last level told; that keeps a pool hovering at 80% from sending a notice every time it crosses.
+// CADENCES (each notice kind keeps its own last-sent age, in the report):   running hot ahead      the busiest time ahead is 80%, 90% or 100% full: once at each level it                          reaches, again when ANOTHER DAY becomes the busiest at that level (the design's                          "when another day crosses"), and again after a week while it stays there   over capacity ahead    more is booked ahead than the pool carries: daily   at capacity now        calls were TURNED AWAY (a booking refused, an instant start refused, a start                          made to wait, a booked call kept past its time) or the pool is full right                          now: hourly per dimension, with the counts since the last such notice. The                          events trigger it at any fill: a 50-seat call is refused or made to wait                          well below 100% whenever it is larger than what is free, and the owner                          must hear that (final review I1). The subject says which of the two it is.   capacity envelope      the commerce envelope is stale or invalid, so every new call is refused                          until it is renewed: daily (final review I3a; it is data in the report, so                          the other notices keep going)   transcription          behind (dropped speech or a lagging worker) or unavailable (a transcribed                          call open two minutes with no worker leasing it): hourly each   credential             a speech worker credential ends within 7 days: daily A level that falls and later rises again waits for the weekly repeat unless it passes the last level told or another day becomes the busiest: the day is stored in the level the send records (level + 1000 * the day's number since 1970), which the report reads back as last.hot.level and last.hot.dayKey. No migration: the log's level column is a plain integer nothing else reads for hot.
 // Returns {hot, over, atcap}: each nil, or {kind, subject, body, level, mention}.
 type CapacityDimensionNoticesArgs struct {
 	Dim         any
 	Destination string
+	NearDays    any
 }
 
 // CapacityDimensionNotices calls the engine logic capacityDimensionNotices.
@@ -242,11 +243,42 @@ func CapacityDimensionNoticesBuild(args CapacityDimensionNoticesArgs) string {
 	}
 	b.WriteString("destination: ")
 	b.WriteString(quoteMemQL(args.Destination))
+	if b.Len() > 31 {
+		b.WriteString(", ")
+	}
+	b.WriteString("nearDays: ")
+	b.WriteString(renderMemQLValue(args.NearDays))
 	b.WriteString(")")
 	return b.String()
 }
 
-// CapacityMonthlyReport -- The monthly capacity report, with the look-ahead: the busiest day of each of the next eight weeks and every dimension's peak now, in the near term and beyond. Returns {subject, body}.
+// CapacityEnvelopeNotice -- The envelope notice: the commerce envelope is stale or invalid, so every new call is refused until it is renewed. Daily. The report carries it as data (envelope.refused names the reason) so the other notices keep going while it stands (final review I3a). Returns nil or {kind, subject, body, level, mention}.
+type CapacityEnvelopeNoticeArgs struct {
+	Envelope    any
+	Destination string
+}
+
+// CapacityEnvelopeNotice calls the engine logic capacityEnvelopeNotice.
+func (qc *QueryClient) CapacityEnvelopeNotice(ctx context.Context, args CapacityEnvelopeNoticeArgs) (*Result, error) {
+	call := CapacityEnvelopeNoticeBuild(args)
+	return qc.executeNamed(ctx, "capacityEnvelopeNotice", call)
+}
+
+func CapacityEnvelopeNoticeBuild(args CapacityEnvelopeNoticeArgs) string {
+	var b strings.Builder
+	b.WriteString("logic capacityEnvelopeNotice(")
+	b.WriteString("envelope: ")
+	b.WriteString(renderMemQLValue(args.Envelope))
+	if b.Len() > 29 {
+		b.WriteString(", ")
+	}
+	b.WriteString("destination: ")
+	b.WriteString(quoteMemQL(args.Destination))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CapacityMonthlyReport -- The monthly capacity report, with the look-ahead: the busiest day of each of the next eight weeks and every dimension's peak now, in the near term and beyond. It is DUE from 15:00 UTC on the 20th until it has been sent once for that month: the automation fires every 30 minutes and this decides, from monthly.ageSeconds (the last send, -1 for never) and monthly.periodSeconds (the seconds since the most recent 20th at 15:00 UTC), so a fire missed to a rollout or a failed send is made up by the next one (final review I3b). The claim and the dedupe in callsCapacityNotify keep it to one send, and a retry waits the claim's 30 minutes. With the envelope refused there are no limits to report: it waits, and the envelope notice says why. Returns {due, subject, body}.
 type CapacityMonthlyReportArgs struct {
 	Report any
 }
@@ -266,7 +298,7 @@ func CapacityMonthlyReportBuild(args CapacityMonthlyReportArgs) string {
 	return b.String()
 }
 
-// CapacityTranscriptionNotices -- Transcription notices. behind: the speech worker dropped speech, or reports its oldest waiting speech at least a minute old. unavailable: a transcribed call (a hold with a talk load) has been open two minutes with no live worker lease. Hourly each. A silent transcribed call counts as unserved (the documented approximation, calls.md). Returns {behind, unavailable}: each nil, or {kind, subject, body, level, mention}.
+// CapacityTranscriptionNotices -- Transcription notices. behind: the speech worker dropped speech, or reports its oldest waiting speech at least a minute old. unavailable: a transcribed call (a hold with a talk load) has been open two minutes with no live worker lease, OR the speech workers that reported in the last two minutes carry less in all than the configured talk load (the ledger would book calls a worker then refuses, processing_manager_capacity; final review M2). Hourly each. A silent transcribed call counts as unserved (the documented approximation, calls.md). Returns {behind, unavailable}: each nil, or {kind, subject, body, level, mention}.
 type CapacityTranscriptionNoticesArgs struct {
 	Transcription any
 	Destination   string

@@ -230,6 +230,39 @@ func (s *Store) deleteHoldsEndedBefore(ctx context.Context, t time.Time, limit i
 	return int(n), err
 }
 
+// deleteCapacityEventsBefore removes at most limit events older than t (see trimSideTables).
+func (s *Store) deleteCapacityEventsBefore(ctx context.Context, t time.Time, limit int) (int, error) {
+	return s.deleteBatch(ctx,
+		`DELETE FROM calls_capacity_events WHERE id IN (SELECT id FROM calls_capacity_events WHERE at < ? ORDER BY at LIMIT ?)`, t, limit)
+}
+
+// deleteRoomLeasesExpiredBefore removes at most limit room-lease rows whose lease expired before
+// t (see trimSideTables).
+func (s *Store) deleteRoomLeasesExpiredBefore(ctx context.Context, t time.Time, limit int) (int, error) {
+	return s.deleteBatch(ctx,
+		`DELETE FROM calls_processing_room_leases WHERE room_id IN (SELECT room_id FROM calls_processing_room_leases WHERE expires_at < ? ORDER BY expires_at LIMIT ?)`, t, limit)
+}
+
+// deleteWorkersNotReportedSince removes at most limit manager rows whose last report is older
+// than t (see trimSideTables).
+func (s *Store) deleteWorkersNotReportedSince(ctx context.Context, t time.Time, limit int) (int, error) {
+	return s.deleteBatch(ctx,
+		`DELETE FROM calls_processing_workers WHERE manager_id IN (SELECT manager_id FROM calls_processing_workers WHERE at < ? ORDER BY at LIMIT ?)`, t, limit)
+}
+
+func (s *Store) deleteBatch(ctx context.Context, statement string, t time.Time, limit int) (int, error) {
+	db, err := s.ledger()
+	if err != nil {
+		return 0, err
+	}
+	res, err := db.ExecContext(ctx, statement, t.UTC(), limit)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
 // recordCapacityEvent counts one refusal or warning for reports.
 func (s *Store) recordCapacityEvent(ctx context.Context, kind, dimension, siteID string, at time.Time) error {
 	db, err := s.ledger()
@@ -338,8 +371,9 @@ func (s *Store) touchWorkerReport(ctx context.Context, r workerReport) error {
 }
 
 // addWorkerDropped counts one dropped range against a manager, creating its row when it
-// has not reported yet (a drop can be published by a lease that outlived the row's age
-// cleanup). It does not move the row's report time: that is when the manager last asked.
+// has not reported yet (a drop can be published by a lease that outlived the row's trim,
+// deleteWorkersNotReportedSince, which removes a manager silent for a week). It does not
+// move the row's report time: that is when the manager last asked.
 func (s *Store) addWorkerDropped(ctx context.Context, managerID string, at time.Time) error {
 	db, err := s.ledger()
 	if err != nil {

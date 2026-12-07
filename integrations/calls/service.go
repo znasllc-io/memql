@@ -716,6 +716,20 @@ func (s *Service) openRoom(ctx context.Context, site callrules.SiteRef, server M
 	// shorter call is refused capacity_reserved.
 	opening, err := s.holdOpening(ctx, site, o, shapeOf(o, policy, funding), load.capacityLine(heldBack), load, policy, now)
 	if err != nil {
+		// A start turned away for lack of capacity is counted, once per opening attempt (this
+		// runs on the opening only; a waiting opener's poll is capacityTurn and records
+		// nothing). The dimension is the one the refusal names (its Resource, the one the
+		// ledger found short); every capacity refusal holdOpening builds sets one; were one
+		// ever to name none it is counted under seats, the dimension every opening needs, so it is
+		// never dropped from the count (final review I1). Best effort: it never changes the refusal.
+		var turned *callrules.Refusal
+		if errors.As(err, &turned) && (turned.Reason == callrules.ReasonCapacityFull || turned.Reason == callrules.ReasonCapacityReserved) {
+			dimension := turned.Resource
+			if dimension == "" {
+				dimension = string(callrules.DimSeats)
+			}
+			s.noteCapacityEvent(ctx, eventStartRefused, dimension, site.SiteID, now)
+		}
 		return refuseJoin(callrules.ReasonOf(err)), out, seatRow{}, err
 	}
 	window, ok, retry := callrules.CountJoinAttempt(callrules.JoinWindow{}, now, policy.RoomJoinsPerMinute, callrules.JoinWindowLength)

@@ -10,16 +10,6 @@
           {
             "kind": "builtin",
             "name": "callsCapacityReport"
-          },
-          {
-            "args": {
-              "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
-              "kind": "monthly_report",
-              "mention": false,
-              "subject": "Calls capacity: monthly report"
-            },
-            "kind": "builtin",
-            "name": "callsCapacityNotify"
           }
         ],
         "result": {
@@ -37,16 +27,6 @@
           {
             "kind": "builtin",
             "name": "callsCapacityReport"
-          },
-          {
-            "args": {
-              "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
-              "kind": "monthly_report",
-              "mention": false,
-              "subject": "Calls capacity: monthly report"
-            },
-            "kind": "builtin",
-            "name": "callsCapacityNotify"
           }
         ],
         "result": {

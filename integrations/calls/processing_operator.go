@@ -513,10 +513,14 @@ func (s *Service) processingLeaseFor(ctx context.Context, site callrules.SiteRef
 		if load > 0 && (!alive || !carriesSpeech(j.Lease.Tracks)) {
 			switch {
 			case report.OldestLag >= processingManagerLagBound:
-				s.noteCapacityEvent(fresh, "transcription_refused", "lag", site.SiteID, now)
+				if s.transcriptionRefusedDue(roomID, report.ManagerID, now) {
+					s.noteCapacityEvent(fresh, "transcription_refused", "lag", site.SiteID, now)
+				}
 				return none, accountRefusal("processing_manager_behind")
 			case leasedOther+load > report.capacityHundredths():
-				s.noteCapacityEvent(fresh, "transcription_refused", string(callrules.DimTalkLoad), site.SiteID, now)
+				if s.transcriptionRefusedDue(roomID, report.ManagerID, now) {
+					s.noteCapacityEvent(fresh, "transcription_refused", string(callrules.DimTalkLoad), site.SiteID, now)
+				}
 				return none, accountRefusal("processing_manager_capacity")
 			}
 		}

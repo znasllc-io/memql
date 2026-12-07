@@ -196,7 +196,7 @@ func (cw *callWorld) runPass(in *Integration) []passResult {
 	}
 	destination := report["destination"]
 	for _, d := range report["dimensions"].([]any) {
-		plan := cw.runLogic("capacityDimensionNotices", map[string]any{"dim": d, "destination": destination})
+		plan := cw.runLogic("capacityDimensionNotices", map[string]any{"dim": d, "destination": destination, "nearDays": report["nearTermDays"]})
 		send(plan["over"])
 		send(plan["hot"])
 		send(plan["atcap"])
@@ -204,10 +204,31 @@ func (cw *callWorld) runPass(in *Integration) []passResult {
 	speech := cw.runLogic("capacityTranscriptionNotices", map[string]any{"transcription": report["transcription"], "destination": destination})
 	send(speech["unavailable"])
 	send(speech["behind"])
+	send(cw.runLogic("capacityEnvelopeNotice", map[string]any{"envelope": report["envelope"], "destination": destination}))
 	for _, c := range report["credentials"].([]any) {
 		send(cw.runLogic("capacityCredentialNotice", map[string]any{"credential": c}))
 	}
 	return out
+}
+
+// runMonthly is one reportCallsCapacityMonthly fire through integration in, at the world's clock:
+// the report, the logic's verdict on whether the month's report is due, and the send. It answers
+// the notify result, or nil when the report was not due.
+func (cw *callWorld) runMonthly(in *Integration) *passResult {
+	cw.t.Helper()
+	ctx := automationCtx(noticeMonthlyAutomation, cw.suffix)
+	nodes, err := in.handleCapacityReport(ctx, nil, 0)
+	require.NoError(cw.t, err)
+	plan := cw.runLogic("capacityMonthlyReport", map[string]any{"report": nodeMap(cw.t, nodes[0].Payload)})
+	if due, _ := plan["due"].(bool); !due {
+		return nil
+	}
+	got, err := in.handleCapacityNotify(ctx, map[string]any{"kind": noticeMonthlyKind, "subject": plan["subject"], "body": plan["body"], "mention": false}, 0)
+	require.NoError(cw.t, err)
+	r := nodeMap(cw.t, got[0].Payload)
+	reason, _ := r["reason"].(string)
+	sent, _ := r["sent"].(bool)
+	return &passResult{Kind: noticeMonthlyKind, Sent: sent, Reason: reason, Result: r}
 }
 
 func sentKinds(results []passResult) []string {
@@ -223,7 +244,8 @@ func sentKinds(results []passResult) []string {
 func levelOf(results []passResult, kind string) int {
 	for _, r := range results {
 		if r.Kind == kind {
-			return r.Level
+			// A hot notice records its level with the busiest day's number beside it.
+			return r.Level % hotDayFactor
 		}
 	}
 	return -1
@@ -305,7 +327,7 @@ func TestAtCapacityNowHourlyWithCounts(t *testing.T) {
 			body = c.Body
 		}
 	}
-	require.Contains(t, body, "2 bookings refused, 1 calls made to wait")
+	require.Contains(t, body, "2 bookings refused, 0 starts turned away, 1 call made to wait")
 
 	cw.clock.Advance(30 * time.Minute)
 	require.NotContains(t, sentKinds(cw.runPass(cw.calls)), "atcap:seats", "told twice inside the hour")
@@ -319,7 +341,7 @@ func TestAtCapacityNowHourlyWithCounts(t *testing.T) {
 			body = c.Body
 		}
 	}
-	require.Contains(t, body, "1 bookings refused, 0 calls made to wait", "the counts restart at the previous notice")
+	require.Contains(t, body, "1 booking refused, 0 starts turned away, 0 calls made to wait", "the counts restart at the previous notice, and one is not \"1 bookings\"")
 }
 
 // TestTranscriptionUnavailableAfterTwoMinutesWithoutALease: a transcribed call open less than
@@ -475,6 +497,7 @@ func TestMonthlyReportCarriesTheLookAhead(t *testing.T) {
 	require.NoError(t, err)
 	report := nodeMap(t, nodes[0].Payload)
 	plan := cw.runLogic("capacityMonthlyReport", map[string]any{"report": report})
+	require.Equal(t, true, plan["due"], "a monthly report never sent is due")
 	got, err := cw.calls.handleCapacityNotify(ctx, map[string]any{"kind": noticeMonthlyKind, "subject": plan["subject"], "body": plan["body"], "mention": false}, 0)
 	require.NoError(t, err)
 	require.Equal(t, true, nodeMap(t, got[0].Payload)["sent"])
@@ -532,9 +555,9 @@ func TestTheNoticeAutomationsCallWhatThePassRuns(t *testing.T) {
 	src := readDSL(t, "automations.memql")
 	for _, want := range []string{
 		`@trigger(schedule="0 */5 * * * *", node="bff", lease="calls-capacity-notices")`,
-		`@trigger(schedule="0 0 15 20 * *", node="bff", lease="calls-capacity-monthly")`,
+		`@trigger(schedule="0 */30 * * * *", node="bff", lease="calls-capacity-monthly")`,
 		"automation notifyCallsCapacity", "automation reportCallsCapacityMonthly",
-		"logic capacityDimensionNotices(", "logic capacityTranscriptionNotices(", "logic capacityCredentialNotice(", "logic capacityMonthlyReport(",
+		"logic capacityDimensionNotices(", "logic capacityTranscriptionNotices(", "logic capacityCredentialNotice(", "logic capacityEnvelopeNotice(", "logic capacityMonthlyReport(",
 		"builtin callsCapacityReport()", "builtin callsCapacityNotify(",
 	} {
 		require.Contains(t, src, want)

@@ -116,7 +116,7 @@ automation applyMediaEvent {
 
 /// Tell the owner what the installation's call capacity needs, every five minutes (design 2026-11-30-calls-capacity.md, task E11).
 ///
-/// WHY A PASS AND NOT A REACTION. Capacity is a ledger read at an instant, and what the owner needs is a few notices on a cadence (hot ahead, over capacity ahead, at capacity now, transcription behind or unavailable, a credential ending), not one per refusal. The report is the numbers; capacityDimensionNotices, capacityTranscriptionNotices and capacityCredentialNotice (dsl/calls/logic.memql) decide and word each; callsCapacityNotify claims the kind under its own gate, mails the named primary owner (4 a day at most) and stages the Discord post. A notice that fails to send is tried again after 30 minutes by the claim, not by this pass.
+/// WHY A PASS AND NOT A REACTION. Capacity is a ledger read at an instant, and what the owner needs is a few notices on a cadence (hot ahead, over capacity ahead, at capacity now, transcription behind or unavailable, a credential ending), not one per refusal. The report is the numbers; capacityDimensionNotices, capacityTranscriptionNotices and capacityCredentialNotice (dsl/calls/logic.memql) decide and word each; callsCapacityNotify claims the kind under its own gate, mails the named primary owner (4 a day at most) and stages the Discord post. A notice that fails to send is tried again by a later pass once the claim's 30 minutes have gone (the pass runs every five minutes, so within about 35), not by this pass. The report treats a stale or invalid commerce envelope as data (capacityEnvelopeNotice tells the owner daily) so the other kinds, a credential ending among them, still go.
 ///
 /// PLACED on one bff replica behind the cluster lease `calls-capacity-notices`; a lease that changes hands mid-pass costs a repeat the kind's gate refuses. Every notify is `on error continue`: one kind failing must not silence the others.
 @trigger(schedule="0 */5 * * * *", node="bff", lease="calls-capacity-notices")
@@ -124,7 +124,7 @@ automation applyMediaEvent {
 automation notifyCallsCapacity {
   report := builtin callsCapacityReport()
   for dim in report.dimensions {
-    plan := logic capacityDimensionNotices(dim: dim, destination: report.destination)
+    plan := logic capacityDimensionNotices(dim: dim, destination: report.destination, nearDays: report.nearTermDays)
     if plan.over != nil {
       builtin callsCapacityNotify(kind: plan.over.kind, subject: plan.over.subject, body: plan.over.body, mention: plan.over.mention, level: plan.over.level) on error continue
     }
@@ -142,6 +142,10 @@ automation notifyCallsCapacity {
   if speech.behind != nil {
     builtin callsCapacityNotify(kind: speech.behind.kind, subject: speech.behind.subject, body: speech.behind.body, mention: speech.behind.mention, level: speech.behind.level) on error continue
   }
+  envelope := logic capacityEnvelopeNotice(envelope: report.envelope, destination: report.destination)
+  if envelope != nil {
+    builtin callsCapacityNotify(kind: envelope.kind, subject: envelope.subject, body: envelope.body, mention: envelope.mention, level: envelope.level) on error continue
+  }
   for credential in report.credentials {
     notice := logic capacityCredentialNotice(credential: credential)
     if notice != nil {
@@ -150,13 +154,17 @@ automation notifyCallsCapacity {
   }
 }
 
-/// Send the monthly capacity report, with the look-ahead, at 15:00 UTC on the 20th.
+/// Send the monthly capacity report, with the look-ahead, once a month, from 15:00 UTC on the 20th.
+///
+/// WHY EVERY 30 MINUTES AND NOT ONE FIRE A MONTH (final review I3b). A scheduled fire runs only on the replica holding the lease at that instant and nothing catches up a missed one, so a single fire at 15:00 on the 20th lost the month's report to a failed send, a report error or a rollout that moved the lease at that moment. Now it fires every 30 minutes and capacityMonthlyReport (dsl/calls/logic.memql) decides from numbers the report supplies whether this month's report is due (from the 20th at 15:00 UTC until it has been sent once); callsCapacityNotify's claim and dedupe keep it to one send, and a failed send is made up by a later fire.
 ///
 /// The one notice with no cadence of its own to read and no share of the four-a-day email cap; its own lease `calls-capacity-monthly` and its own automation name (the notify builtin refuses the monthly kind from any other automation and any other kind from this one).
-@trigger(schedule="0 0 15 20 * *", node="bff", lease="calls-capacity-monthly")
+@trigger(schedule="0 */30 * * * *", node="bff", lease="calls-capacity-monthly")
 @mode(single)
 automation reportCallsCapacityMonthly {
   report := builtin callsCapacityReport()
   plan := logic capacityMonthlyReport(report: report)
-  builtin callsCapacityNotify(kind: "monthly_report", subject: plan.subject, body: plan.body, mention: false)
+  if plan.due {
+    builtin callsCapacityNotify(kind: "monthly_report", subject: plan.subject, body: plan.body, mention: false)
+  }
 }

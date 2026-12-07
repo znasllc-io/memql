@@ -449,12 +449,30 @@ rows (`integrations/calls/capacity_reconcile.go`):
   restores their holds**, so right after a release an operator can run `callsCapacityAudit`
   once instead of waiting for 04:50 (and check the result with `callsCapacity`).
 
+### Retention of the capacity tables
+
+The speech worker's leases and the notices write three side tables beside the ledger's holds,
+and the hold repair pass (every few minutes, `repairHolds`) trims each in batches, like the holds:
+
+| Table | Kept | Why |
+|---|---|---|
+| `calls_processing_room_leases` | until a day after the lease expired | an expired row counts for nothing already; the day lets a diagnosis see who held a room. The notice pass reads this table by `expires_at` with no index on it (none was added: the trim keeps the table near a day of transcribed rooms) |
+| `calls_capacity_events` | 35 days | nothing reads past 24 hours today; 35 days leaves a month's events for a report and a week of slack |
+| `calls_processing_workers` | until a week after the manager last reported | a running worker reports every few seconds; this drops only managers that are gone |
+
+A saturated or lagging worker asks again every second, so a refused lease (`transcription_refused`)
+is recorded at most once a minute per room and manager on a replica. Tests:
+`TestDeleteCapacityEventsBeforeTrimsInBatches`, `TestDeleteRoomLeasesExpiredBeforeTrimsInBatches`,
+`TestDeleteWorkersNotReportedSinceTrimsInBatches`, `TestTheRepairPassTrimsTheSideTablesByTheirRetention`.
+Not measured: the notice pass's database cost at production size (do it before switch-on).
+
 ### Capacity notices
 
 The owner hears about capacity by email and Discord instead of finding out from a refusal
 (plan task E11). Two engine automations, placed on one bff replica each behind a cluster
 lease, do it: `notifyCallsCapacity` every five minutes (lease `calls-capacity-notices`) and
-`reportCallsCapacityMonthly` at 15:00 UTC on the 20th (lease `calls-capacity-monthly`).
+`reportCallsCapacityMonthly` every 30 minutes (lease `calls-capacity-monthly`), which sends the
+monthly report once a month, from 15:00 UTC on the 20th (below).
 
 **One capacity, named.** The report is the installation-wide pool under the envelope of the
 installation's default commerce destination, as `callsCapacity` is (Ruling 32); every notice
@@ -465,21 +483,52 @@ says "default destination" so its limits are not taken for the production destin
 with its day, the capacity, the refusals counted since the last at-capacity notice, and how
 many seconds ago each kind of notice last went; the speech worker's reports; transcribed calls
 with no lease; worker credentials ending within 7 days; the busiest day of each of the next 8
-weeks. The thresholds, cadences and wording are in `dsl/calls/logic.memql` and use no prompt
+weeks. "Busiest time ahead" and "over capacity ahead" look 90 days ahead (bookings go a year
+ahead, but a longer look would read more of the ledger on every five-minute pass). The
+near-term window the notices name, in days, is the default destination's policy (14 days),
+the one the report is under; a site's own window needs a site and the report has none.
+The thresholds, cadences and wording are in `dsl/calls/logic.memql` and use no prompt
 and no model:
 
 | Notice | When | Repeats |
 |---|---|---|
-| running hot ahead (`hot:<dim>`) | busiest time ahead at 80%, 90% or 100% | when the level rises, or after a week |
+| running hot ahead (`hot:<dim>`) | busiest time ahead at 80%, 90% or 100% | when the level rises, when another day becomes the busiest at that level, or after a week |
 | over capacity ahead (`over:<dim>`) | more than 100% reserved ahead | daily |
-| at capacity now (`atcap:<dim>`) | the pool is full right now; counts the refusals, waits and overruns since the last one | hourly per dimension |
+| at capacity now (`atcap:<dim>`) | calls were turned away (a booking refused, an instant start refused, a start made to wait, a booked call kept past its time) at ANY fill, or the pool is full right now; counts each since the last one | hourly per dimension |
+| envelope refused (`envelope_refused`) | the default destination's commerce envelope is stale or invalid, so new calls are refused until it is renewed | daily |
 | transcription behind / unavailable | a worker dropped speech or its oldest speech is a minute old; a transcribed call open two minutes with no live lease | hourly each |
 | credential ending (`credential:<id>`) | a worker credential ends within 7 days | daily |
-| monthly report (`monthly_report`) | the 20th, with the look-ahead | monthly |
+| monthly report (`monthly_report`) | due from 15:00 UTC on the 20th until it has been sent once that month, with the look-ahead | monthly |
 
 A level that falls and rises again waits for the weekly repeat unless it passes the last level
-told, so a pool hovering at 80% is not told on every crossing. **Known approximation:**
-"unavailable" counts a transcribed call (a hold with a talk load) with no live lease; a
+told or another day becomes the busiest (the design's "when another day crosses"; the hot
+notice records the day beside its level), so a pool hovering at 80% on one day is not told on
+every crossing.
+
+**A turn-away is counted where it happens, once per opening attempt.** A booking refused
+(`booking_refused`), a start made to wait (`start_waited`) and a booked call kept past its time
+(`overrun`) were already counted. An instant start turned away at once (`start_refused`:
+`capacity_full`, or `capacity_reserved` when it fits now only for a shorter time, and an agent's
+watch with nothing free) is now counted too, under the dimension the refusal names; a waiting
+opener's repeated poll is not a new refusal. The subject says which case it is ("are at
+capacity now", or "calls were turned away for lack of seats" when the pool is not full).
+
+**A refused envelope is data, not a failure.** When the default destination's commerce
+envelope is stale or invalid every new call is refused, and that is when the owner most needs
+telling. The report then carries `envelope.refused` (the reason), leaves the capacity sections
+(dimensions, look-ahead) empty because limits cannot be worded under an envelope that is not in
+force, and still builds the transcription and credential sections, so an expiring worker
+credential or a worker that is down is told as before. A ledger that cannot be read is still an
+error. **The monthly report.** The automation fires every 30 minutes and the DSL decides it is
+due: from 15:00 UTC on the 20th until it has been sent once for that month, from the report's
+`monthly.ageSeconds` and `monthly.periodSeconds`. A fire lost to a rollout or a failed send is
+made up by a later one, and the claim and dedupe keep it to one send. With the envelope refused
+it waits (there are no limits to report) and the envelope notice says why. A fresh installation
+that has never sent one gets its first report on its first fire. Tested:
+`TestTheMonthlyReportSurvivesAMissedFireAndGoesOnce`,
+`TestARefusedEnvelopeStillSendsTheCredentialNotice`. **Known approximation:**
+"unavailable" fires too when the speech workers that reported in the last two minutes carry
+less in all than the configured talk load; it counts a transcribed call (a hold with a talk load) with no live lease; a
 transcribed call nobody speaks in has the same hold, so a silent one can read as unserved and
 cost one hourly notice.
 
@@ -494,12 +543,12 @@ exact without the gate: two different kinds sent at once from two replicas again
 at 3 yield one mail and one capped notice, never a fifth. A failed or timed-out send gives its
 place back (the cap counts mails sent), and the outcome is written even when the caller's
 context was cancelled mid-send (a shutdown, a lost lease), under its own 5 second bound, so the
-kind is retried after 30 minutes. One rule covers a process that dies mid-send: a reservation
+kind is retried by the first pass after 30 minutes. One rule covers a process that dies mid-send: a reservation
 with no recorded outcome (`pending`, migration `20261206040000`) older than the send bound plus
 a minute counts as a failed send. It no longer counts toward the day's cap, and the kind is sent
 again on the next pass; an owner may hear twice, never not at all. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
 any real cadence), and sends nothing. A failed send records nothing and is tried again after 30
-minutes. **Known limit:** a failed mail also skips the Discord post for that window; posting on
+minutes (the five-minute pass reaches it within about 35; the monthly report by its next 30-minute fire). **Known limit:** a failed mail also skips the Discord post for that window; posting on
 failure would repeat the post at every 30-minute retry (each claim has its own request id), and
 recording a Discord-only notice would stop the mail from being retried. Mail goes to the person the primary account names as its owner, an active user holding
 the owner role (`MemQLEngine.NamedPrimaryOwner`), and nobody else; with none, or no address,
@@ -4326,8 +4375,8 @@ A renewal of a lease the manager holds is never refused for either. The decision
 under the room's gate and the manager's (`calls.manager.<id>`), against load recorded in
 `calls_processing_room_leases`, so any replica decides the same. A live lease also
 belongs to its manager: another `managerId` is refused `processing_lease_busy` even when
-it names the lease. Until E10 a lease owner is still the operator identity (the worker
-credential id is empty, so `worker:<credentialId>:<managerId>` cannot be formed).
+it names the lease. A lease taken with a worker credential is owned by
+`worker:<credentialId>:<managerId>` (`TestWorkerLeaseOwnerCarriesTheCredentialAndManager`).
 
 Dropped speech is reported as a `publish` event of kind `incomplete`, `reason`
 `catch_up_dropped`, with `start_sample` and `end_sample` on the track's 16 kHz clock

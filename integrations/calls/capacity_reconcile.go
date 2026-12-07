@@ -185,6 +185,46 @@ type repairState struct {
 	mu               sync.Mutex
 	lastBookingJudge time.Time
 	bookingReads     atomic.Int64
+	// refusedAt is when a transcription_refused event was last recorded for a room and a
+	// manager (transcriptionRefusedDue).
+	refusedAt map[string]time.Time
+}
+
+// transcriptionRefusedEvery is how often one room and manager may add a transcription_refused
+// event. A saturated or lagging speech worker asks for the same room on every poll (about a
+// second), and each refusal used to write a row: the events table grew by a row per room per
+// poll and the notice pass counts it every five minutes (final review I2). One a minute keeps the
+// evidence (the refusal happened, and for how long) at a sixtieth of the rows. The limit is per
+// replica (a refusal may land on any bff), so at most one row per replica per minute, which still
+// bounds the table.
+const transcriptionRefusedEvery = time.Minute
+
+// transcriptionRefusedDue says whether a transcription_refused event for this room and manager
+// should be written at now, and records that it is. Entries older than the interval are dropped
+// when the map grows, so it holds only rooms refused in the last minute.
+func (s *Service) transcriptionRefusedDue(roomID, managerID string, now time.Time) bool {
+	st := s.repair
+	if st == nil {
+		return true
+	}
+	key := roomID + "|" + managerID
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if at, ok := st.refusedAt[key]; ok && now.Sub(at) < transcriptionRefusedEvery {
+		return false
+	}
+	if st.refusedAt == nil {
+		st.refusedAt = map[string]time.Time{}
+	}
+	if len(st.refusedAt) >= 256 {
+		for k, at := range st.refusedAt {
+			if now.Sub(at) >= transcriptionRefusedEvery {
+				delete(st.refusedAt, k)
+			}
+		}
+	}
+	st.refusedAt[key] = now
+	return true
 }
 
 // bookingJudgeDue says whether this replica judges the holds of bookings still to come on
@@ -231,6 +271,10 @@ func (s *Service) repairHoldsWith(ctx context.Context, now time.Time, seen *repa
 			break
 		}
 	}
+	// The three side tables the speech worker's leases and the notices write get their trims
+	// here too (final review I2). A failure is the pass's first error but does not stop the
+	// repairs below: a trim is housekeeping, a repair is correctness.
+	note(s.trimSideTables(ctx, now))
 	open, err := s.openRooms(ctx, seen)
 	if err != nil {
 		return removed, extended, trimmed, err
@@ -599,4 +643,52 @@ func (s *Service) capacityDays(ctx context.Context, from time.Time, days int) ([
 		})
 	}
 	return out, nil
+}
+
+// The retention of the three side tables (docs/public/operate/calls.md, "Retention of the
+// capacity tables"; final review I2). Each is trimmed in batches by the repair pass, the way the
+// holds are, so a trim never holds a long statement.
+//
+//   - calls_processing_room_leases: a row whose lease expired more than a day ago. An expired
+//     lease row already counts for nothing (every read filters on expires_at > now); it is kept a
+//     day only so a diagnosis can see which manager held a room. liveLeasedRooms reads the table
+//     by expires_at with no index on it (Ruling 44): this trim keeps the table near a day of
+//     transcribed rooms, which the notice pass reads in full every five minutes cheaply.
+//   - calls_capacity_events: a row older than capacityEventsKept (35 days, Ruling 43): longer
+//     than any window a report reads today (24 hours) and than a monthly report that would count
+//     the month's events, with a week of slack.
+//   - calls_processing_workers: a row whose manager has not reported for a week. A worker that
+//     is still running reports every few seconds, so this only drops managers that are gone.
+const (
+	capacityEventsKept  = 35 * 24 * time.Hour
+	leaseRowsKeptAfter  = 24 * time.Hour
+	workerRowsKeptAfter = 7 * 24 * time.Hour
+)
+
+// trimSideTables runs the three trims at now, each until a batch comes back short, and answers
+// the first error (a failing table does not stop the others).
+func (s *Service) trimSideTables(ctx context.Context, now time.Time) error {
+	var first error
+	for _, trim := range []struct {
+		cut time.Time
+		run func(context.Context, time.Time, int) (int, error)
+	}{
+		{now.Add(-leaseRowsKeptAfter), s.store.deleteRoomLeasesExpiredBefore},
+		{now.Add(-capacityEventsKept), s.store.deleteCapacityEventsBefore},
+		{now.Add(-workerRowsKeptAfter), s.store.deleteWorkersNotReportedSince},
+	} {
+		for {
+			n, err := trim.run(ctx, trim.cut, repairPage)
+			if err != nil {
+				if first == nil {
+					first = err
+				}
+				break
+			}
+			if n < repairPage {
+				break
+			}
+		}
+	}
+	return first
 }

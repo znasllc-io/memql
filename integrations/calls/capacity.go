@@ -144,6 +144,34 @@ func (s *Service) capacityOn(ctx context.Context, siteID string) (callrules.Capa
 	return capacityFrom(seats, s.talkLoad, commerce), nil
 }
 
+// capacityOrRefusal is capacityOn for the capacity report: an admission refusal (an envelope
+// that does not parse, a stale one, a missing limit) is answered as the refusal's reason with
+// the media seats and talkers alone, and only a store failure is an error. The report treats the
+// refusal as data (capacity_notices.go, final review I3a) and never words limits from the
+// seats-only capacity it returns here.
+func (s *Service) capacityOrRefusal(ctx context.Context, siteID string) (callrules.Capacity, string, error) {
+	commerce := s.commerceConfig(siteID)
+	refused := ""
+	if commerce.enabled() {
+		if err := commerce.admission(s.now()); err != nil {
+			refused = callrules.ReasonOf(err)
+			if refused == "" {
+				refused = "admission_unavailable"
+			}
+			commerce = CommerceConfig{}
+		}
+	}
+	servers, err := s.store.MediaServersNotRemoved(ctx)
+	if err != nil {
+		return callrules.Capacity{}, "", err
+	}
+	seats := 0
+	for _, server := range servers {
+		seats += server.Seats
+	}
+	return capacityFrom(seats, s.talkLoad, commerce), refused, nil
+}
+
 // ---------------------------------------------------------------------------
 // reservations in booking and moving (design 2026-11-30-calls-capacity.md,
 // "The reservation ledger", E4)
@@ -216,7 +244,7 @@ func (s *Service) reserveBooking(ctx context.Context, b bookingRow, demand callr
 			return holdRow{}, err
 		}
 		if dim, fits := callrules.Shortfall(holdsExcept(rows, b.ID), window, demand, capacity); !fits {
-			s.noteCapacityEvent(ctx, "booking_refused", string(dim), b.SiteID, now)
+			s.noteCapacityEvent(ctx, eventBookingRefused, string(dim), b.SiteID, now)
 			wide, err := s.store.holdsOverlapping(ctx, mediaPool, callrules.Interval{
 				Start: window.Start, End: window.Start.Add(alternativeSpan + window.End.Sub(window.Start)),
 			})
@@ -375,6 +403,16 @@ func (s *Service) releaseBookingQuietly(ctx context.Context, b bookingRow) {
 			"booking", b.ID, "generation", b.CapacityGeneration, "err", err)
 	}
 }
+
+// The capacity events the notices count (capacity_notices.go), by kind.
+const (
+	eventBookingRefused = "booking_refused"
+	// eventStartRefused is an instant start turned away at once: capacity_full (a call larger
+	// than the installation, or an agent's watch with nothing free) or capacity_reserved (it
+	// fits now only for a shorter time). Recorded once per opening attempt, in service.go, and
+	// never by a waiting opener's poll, so a repeated poll is not a new refusal.
+	eventStartRefused = "start_refused"
+)
 
 // noteCapacityEvent counts a refusal or warning for reports. It never fails the
 // decision it describes.

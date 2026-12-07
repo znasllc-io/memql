@@ -345,8 +345,11 @@ func TestInstantStartIntoReservedTimeOffersAShorterCall(t *testing.T) {
 		now := cw.clock.Now()
 		cw.fill(now.Add(30*time.Minute), 60, 120, 0)
 		rooms := len(cw.rowsOf(roomConcept))
+		eventsBefore := cw.capacityEvents()
 		_, err := configuredStart(t, cw, k, 4, 60, "cap-reserved-start-01")
 		requireReason(t, err, callrules.ErrConflict, callrules.ReasonCapacityReserved)
+		// The turned-away start is counted once, under the resource the refusal names (I1).
+		require.Equal(t, 1, cw.capacityEvents()[eventStartRefused+":seats"]-eventsBefore[eventStartRefused+":seats"])
 		var refusal *callrules.Refusal
 		require.True(t, errors.As(err, &refusal))
 		require.Equal(t, "seats", refusal.Resource)

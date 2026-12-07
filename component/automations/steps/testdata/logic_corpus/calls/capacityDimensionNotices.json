@@ -6,17 +6,15 @@
         "actor": "admin",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 0
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor admin | 2 rows": {
@@ -24,17 +22,15 @@
         "actor": "admin",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 2
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor developer | 0 rows": {
@@ -42,17 +38,15 @@
         "actor": "developer",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 0
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor developer | 2 rows": {
@@ -60,17 +54,15 @@
         "actor": "developer",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 2
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor owner | 0 rows": {
@@ -78,17 +70,15 @@
         "actor": "owner",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 0
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor owner | 2 rows": {
@@ -96,17 +86,15 @@
         "actor": "owner",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 2
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor user | 0 rows": {
@@ -114,17 +102,15 @@
         "actor": "user",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 0
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 0 | actor user | 2 rows": {
@@ -132,17 +118,15 @@
         "actor": "user",
         "args": {
           "destination": "s-destination",
-          "dim": "s-dim"
+          "dim": "s-dim",
+          "nearDays": "s-nearDays"
         },
         "rows": 2
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor admin | 0 rows": {
@@ -155,11 +139,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor admin | 2 rows": {
@@ -172,11 +153,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor developer | 0 rows": {
@@ -189,11 +167,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor developer | 2 rows": {
@@ -206,11 +181,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor owner | 0 rows": {
@@ -223,11 +195,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor owner | 2 rows": {
@@ -240,11 +209,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor user | 0 rows": {
@@ -257,11 +223,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     },
     "schema args 1 | actor user | 2 rows": {
@@ -274,11 +237,8 @@
       },
       "outcome": {
         "calls": null,
-        "result": {
-          "atcap": null,
-          "hot": null,
-          "over": null
-        }
+        "refused": true,
+        "result": null
       }
     }
   }

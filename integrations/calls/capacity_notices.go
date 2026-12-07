@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/znasllc-io/memql/component/auth"
 	callrules "github.com/znasllc-io/memql/component/calls"
@@ -37,6 +38,16 @@ import (
 // dsl/calls/logic.memql, composed by the two automations in dsl/calls/automations.memql. No
 // prompt and no model: the notices are string composition (the no-vendor gates hold).
 //
+// # A refused envelope is data (final review I3a)
+//
+// When the default destination's commerce envelope is stale or invalid, capacityOn refuses and
+// every new opening is refused too: the very moment the owner most needs a notice. The report
+// therefore does not fail on it. It answers envelope.refused (the reason), leaves the capacity
+// sections (dimensions, look-ahead) empty because the seats alone would word limits under an
+// envelope that is not in force, and still builds the transcription and credential sections,
+// which have nothing to do with money. The DSL sends a daily envelope_refused notice. A store
+// failure is still an error: nothing can be said from a ledger that cannot be read.
+//
 // # One capacity, named
 //
 // The report is the installation-wide pool under the envelope of the installation's default
@@ -57,7 +68,10 @@ import (
 // noticeSendTimeout: a gate held across a hung mail would fail every other kind with a busy gate
 // and hold one of the process's callsGateShare slots, slowing call admission. A send that fails or
 // times out releases its reservation, so the cap counts mails sent; the claim stays and the kind is
-// tried again after 30 minutes. The outcome is written under context.WithoutCancel with its own
+// tried again by the first pass after noticeRetryAfter (30 minutes): the five-minute pass runs
+// every five minutes, so within about 35, and the monthly report's automation fires every 30
+// minutes and decides itself whether the month's report is still due, so a failed send or a
+// missed fire is made up by a later one and is still one send (final review I3b). The outcome is written under context.WithoutCancel with its own
 // bound (noticeOutcomeTimeout), so a cancelled caller still gives the place back. A process that
 // dies mid-send leaves a pending reservation; one older than abandonedAfter counts as a failed send
 // (out of the cap, its claim no longer holds the kind), so the notice is sent again. Two ways an
@@ -105,6 +119,7 @@ const (
 	noticeRetryAfter    = 30 * time.Minute
 	noticeEmailsPerDay  = 4
 	noticeMonthlyKind   = "monthly_report"
+	noticeEnvelopeKind  = "envelope_refused"
 	noticeDiscordSecret = "CALLS_NOTIFY_DISCORD"
 	noticeMentionVar    = "CALLS_NOTIFY_DISCORD_MENTION"
 	// noticeAutomation and noticeMonthlyAutomation are the only callers.
@@ -118,7 +133,7 @@ const (
 )
 
 // noticeKindShape holds kinds to the ones the report can name.
-var noticeKindShape = regexp.MustCompile(`^(hot|over|atcap):(seats|calls|talk_load)$|^transcription_(behind|unavailable)$|^credential:[A-Za-z0-9_-]{1,64}$|^monthly_report$`)
+var noticeKindShape = regexp.MustCompile(`^(hot|over|atcap):(seats|calls|talk_load)$|^transcription_(behind|unavailable)$|^credential:[A-Za-z0-9_-]{1,64}$|^monthly_report$|^envelope_refused$`)
 
 // notifierHolder is the installed notifier, atomic so app/ installing it and a pass do not race.
 type notifierHolder struct {
@@ -292,6 +307,12 @@ func (s *Store) noticeEmailsSince(ctx context.Context, since, now time.Time) (in
 }
 
 // liveLeasedRooms is the rooms a speech manager holds a live lease on at now.
+//
+// NO INDEX ON expires_at (Ruling 44). The (manager_id, expires_at) index cannot serve a filter on
+// expires_at alone, so this reads the whole table. That is cheap because the table is kept small:
+// deleteRoomLeasesExpiredBefore (capacity_reconcile.go) removes a row a day after its lease
+// expired, leaving about a day of transcribed rooms. An index would be one more thing every lease
+// write maintains for a read that runs every five minutes over a trimmed table.
 func (s *Store) liveLeasedRooms(ctx context.Context, now time.Time) (map[string]bool, error) {
 	db, err := s.ledger()
 	if err != nil {
@@ -319,6 +340,18 @@ func (s *Store) liveLeasedRooms(ctx context.Context, now time.Time) (map[string]
 
 // percentOf is load as a whole percent of capacity. A capacity of zero is a real zero for seats
 // and talk load: any load is then over it (reported as 1000), none is 0.
+// hotDayFactor separates the level from the day number in a hot notice's recorded level.
+const hotDayFactor = 1000
+
+// dayKey is a day's number since 1970, the key the hot notice records beside its level. A
+// zero day (no load found) is 0 and never matches a recorded day.
+func dayKey(day time.Time) int {
+	if day.IsZero() {
+		return 0
+	}
+	return int(day.Unix() / 86400)
+}
+
 func percentOf(load, capacity int) int {
 	if capacity <= 0 {
 		if load > 0 {
@@ -387,21 +420,57 @@ type peakAt struct {
 // duration the DSL compares is a whole number of seconds so the DSL reads no clock.
 func (s *Service) capacityReport(ctx context.Context, now time.Time) (map[string]any, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
-	capacity, err := s.capacityOn(fresh, "")
+	// AN ADMISSION REFUSAL IS DATA, A STORE FAILURE IS AN ERROR (final review I3a). An envelope
+	// that is stale or invalid refuses every new opening, which is exactly when the owner needs
+	// telling, and it has nothing to do with an expiring speech worker credential or a worker that
+	// is down. So the refusal does not fail the report: the capacity sections (dimensions, the
+	// look-ahead) are left empty, because the seats alone would word limits under an envelope that
+	// is not in force, and the envelope, transcription and credential sections are still built.
+	capacity, refused, err := s.capacityOrRefusal(fresh, "")
 	if err != nil {
 		return nil, err
 	}
+	// The near-term window is the DEFAULT destination's, which is what this report is under
+	// (Ruling 32; a site's own capacityNearTermDays needs a site, and the report has none), and
+	// the report names it in days so no body claims a window it did not use (final review M5).
 	near := callrules.DefaultPolicy().CapacityNearTerm
-	end := now.Add(reportHorizonDays * 24 * time.Hour)
-	rows, err := s.store.holdsOverlapping(ctx, mediaPool, callrules.Interval{Start: now, End: end})
-	if err != nil {
-		return nil, err
-	}
-	holds := holdsExcept(rows, "")
 	last, err := s.store.lastNotices(ctx, now)
 	if err != nil {
 		return nil, err
 	}
+	dimOut, look := []map[string]any{}, []map[string]any{}
+	if refused == "" {
+		dimOut, look, err = s.capacityDimensionsReport(ctx, now, capacity, near, last)
+		if err != nil {
+			return nil, err
+		}
+	}
+	trans, err := s.transcriptionReport(ctx, now, last)
+	if err != nil {
+		return nil, err
+	}
+	creds, err := s.credentialsReport(ctx, now, last)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"destination": defaultDestination, "now": now.Format(time.RFC3339), "nearTermDays": int(near / (24 * time.Hour)),
+		"dimensions": dimOut, "transcription": trans, "credentials": creds, "lookAhead": look,
+		"envelope": map[string]any{"refused": refused, "lastAgeSeconds": ageSeconds(last[noticeEnvelopeKind].At, now)},
+		"monthly":  map[string]any{"ageSeconds": ageSeconds(last[noticeMonthlyKind].At, now), "periodSeconds": int(now.Sub(monthlyPeriodStart(now)).Seconds())},
+	}, nil
+}
+
+// capacityDimensionsReport is the capacity sections of the report: every dimension's load now,
+// its peaks in the near term and beyond, the events since its last at-capacity notice and the
+// last send of each kind, and the look-ahead of the busiest day of each of the next eight weeks.
+func (s *Service) capacityDimensionsReport(ctx context.Context, now time.Time, capacity callrules.Capacity, near time.Duration, last map[string]noticeLast) ([]map[string]any, []map[string]any, error) {
+	end := now.Add(reportHorizonDays * 24 * time.Hour)
+	rows, err := s.store.holdsOverlapping(ctx, mediaPool, callrules.Interval{Start: now, End: end})
+	if err != nil {
+		return nil, nil, err
+	}
+	holds := holdsExcept(rows, "")
 
 	dims := []callrules.Dimension{callrules.DimSeats, callrules.DimCalls, callrules.DimTalkLoad}
 	nowLoad := callrules.PeakLoad(holds, callrules.Interval{Start: now, End: now.Add(time.Second)})
@@ -468,7 +537,7 @@ func (s *Service) capacityReport(ctx context.Context, now time.Time) (map[string
 		// counted by it (capacityEventCounts is at-or-after).
 		counts, err := s.store.capacityEventCounts(ctx, since.Add(time.Microsecond))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		key := string(dim)
 		hot, over, atcap := last["hot:"+key], last["over:"+key], last["atcap:"+key]
@@ -478,30 +547,27 @@ func (s *Service) capacityReport(ctx context.Context, now time.Time) (map[string
 			"now":   map[string]any{"load": loadOf(nowLoad, dim), "percent": pct(loadOf(nowLoad, dim)), "text": dimText(dim, loadOf(nowLoad, dim))},
 			"near":  map[string]any{"load": n.load, "percent": pct(n.load), "day": n.day.Format("2006-01-02"), "text": dimText(dim, n.load)},
 			"far":   map[string]any{"load": f.load, "percent": pct(f.load), "day": f.day.Format("2006-01-02"), "text": dimText(dim, f.load)},
-			"ahead": map[string]any{"load": ahead.load, "percent": pct(ahead.load), "day": ahead.day.Format("2006-01-02"), "text": dimText(dim, ahead.load)},
+			"ahead": map[string]any{"load": ahead.load, "percent": pct(ahead.load), "day": ahead.day.Format("2006-01-02"), "dayKey": dayKey(ahead.day), "text": dimText(dim, ahead.load)},
 			// Events since this dimension's last at-capacity notice (24 hours when none).
 			"events": map[string]any{
-				"refused":  counts["booking_refused:"+key],
-				"waited":   counts["start_waited:"+key],
-				"overrun":  counts["overrun:"+key],
-				"sinceAge": ageSeconds(since, now),
+				// refused is the bookings refused; startsRefused the instant starts turned away
+				// (capacity_full, capacity_reserved), each counted once per opening attempt.
+				"refused":       counts[eventBookingRefused+":"+key],
+				"startsRefused": counts[eventStartRefused+":"+key],
+				"waited":        counts["start_waited:"+key],
+				"overrun":       counts["overrun:"+key],
+				"sinceAge":      ageSeconds(since, now),
 			},
 			"last": map[string]any{
-				"hot":   map[string]any{"ageSeconds": ageSeconds(hot.At, now), "level": hot.Level},
+				// The hot notice records level + hotDayFactor * the busiest day's number (logic.memql),
+				// so a second day crossing the same level is told again (final review M1).
+				"hot":   map[string]any{"ageSeconds": ageSeconds(hot.At, now), "level": hot.Level % hotDayFactor, "dayKey": hot.Level / hotDayFactor},
 				"over":  map[string]any{"ageSeconds": ageSeconds(over.At, now)},
 				"atcap": map[string]any{"ageSeconds": ageSeconds(atcap.At, now)},
 			},
 		})
 	}
 
-	trans, err := s.transcriptionReport(ctx, now, last)
-	if err != nil {
-		return nil, err
-	}
-	creds, err := s.credentialsReport(ctx, now, last)
-	if err != nil {
-		return nil, err
-	}
 	look := make([]map[string]any, 0, lookAheadWeeks)
 	for w, wd := range weeks {
 		if wd.day.IsZero() {
@@ -512,11 +578,19 @@ func (s *Service) capacityReport(ctx context.Context, now time.Time) (map[string
 			"percent": wd.percent, "text": dimText(wd.dim, loadOf(wd.load, wd.dim)),
 		})
 	}
-	return map[string]any{
-		"destination": defaultDestination, "now": now.Format(time.RFC3339), "nearTermDays": int(near / (24 * time.Hour)),
-		"dimensions": dimOut, "transcription": trans, "credentials": creds, "lookAhead": look,
-		"monthly": map[string]any{"ageSeconds": ageSeconds(last[noticeMonthlyKind].At, now)},
-	}, nil
+	return dimOut, look, nil
+}
+
+// monthlyPeriodStart is the 15:00 UTC on the 20th that opened the month's report window: this
+// month's when it has passed, last month's otherwise. The DSL reads the seconds since it
+// (report.monthly.periodSeconds) beside the age of the last monthly send, so the report is due
+// from that moment until it has been sent once, whichever fire of the automation gets it there.
+func monthlyPeriodStart(now time.Time) time.Time {
+	t := time.Date(now.UTC().Year(), now.UTC().Month(), 20, 15, 0, 0, 0, time.UTC)
+	if now.Before(t) {
+		t = t.AddDate(0, -1, 0)
+	}
+	return t
 }
 
 // uncoveredAfter is how long a transcribed call may be open with no live lease before it is
@@ -544,8 +618,9 @@ func (s *Service) transcriptionReport(ctx context.Context, now time.Time, last m
 		return nil, err
 	}
 	workers := make([]map[string]any, 0, len(reports))
-	maxLag, maxBacklog := 0, 0
+	maxLag, maxBacklog, reported := 0, 0, 0
 	for _, r := range reports {
+		reported += r.Capacity
 		lag := int(r.OldestLag.Seconds())
 		maxLag, maxBacklog = max(maxLag, lag), max(maxBacklog, r.BacklogSeconds)
 		workers = append(workers, map[string]any{
@@ -584,7 +659,7 @@ func (s *Service) transcriptionReport(ctx context.Context, now time.Time, last m
 		}
 	}
 	return map[string]any{
-		"configured": s.talkLoad > 0, "rooms": needing, "uncoveredRooms": uncovered, "oldestUncoveredSeconds": oldest,
+		"configured": s.talkLoad > 0, "talkLoad": s.talkLoad, "reportedCapacity": reported, "rooms": needing, "uncoveredRooms": uncovered, "oldestUncoveredSeconds": oldest,
 		"behindEvents": counts[eventTranscriptionBehind+":"+behindDimension], "maxLagSeconds": maxLag, "maxBacklogSeconds": maxBacklog, "workers": workers,
 		"last": map[string]any{
 			"behind":      map[string]any{"ageSeconds": ageSeconds(last["transcription_behind"].At, now)},
@@ -807,9 +882,7 @@ func (i *Integration) stageDiscord(ctx context.Context, kind, subject, body stri
 			text = strings.TrimSpace(m) + " " + text
 		}
 	}
-	if len(text) > discordContentLimit {
-		text = text[:discordContentLimit]
-	}
+	text = cutAtRune(text, discordContentLimit)
 	// HTML escaping off: a Discord mention is <@&id>, and \u003c would be correct JSON but
 	// unreadable in the staged row.
 	var encoded strings.Builder
@@ -836,4 +909,17 @@ func (i *Integration) stageDiscord(ctx context.Context, kind, subject, body stri
 // noticeRequestSuffix derives the Discord row's id from the kind and the claim time.
 func noticeRequestSuffix(kind string, claimed time.Time) string {
 	return string(id.New().FromString(kind + "|" + claimed.UTC().Format(time.RFC3339Nano)))
+}
+
+// cutAtRune cuts text to at most limit bytes without splitting a UTF-8 rune: a cut inside one
+// would leave a partial sequence the JSON encoder turns into U+FFFD (final review M7).
+func cutAtRune(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
 }
