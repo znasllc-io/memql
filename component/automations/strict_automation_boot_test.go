@@ -334,7 +334,11 @@ func TestStrictAutomationBoot_EmbeddedTreeIsClean(t *testing.T) {
 // version again when one of its sites changes, so a promoted candidate counts
 // (promoted candidate as deployed version, 2026-12-06). One added, none
 // removed; measured by the strict loader.
-const shippedAutomationCount = 219
+// 219 -> 222: auditCallsCapacity, notifyCallsCapacity and
+// reportCallsCapacityMonthly, the calls capacity audit and the owner's capacity
+// notices (E10-E11 of the calls capacity build). Three added, none removed;
+// measured by the strict loader.
+const shippedAutomationCount = 222
 
 //
 // 56 -> 57 in epic memql#5168 (the per-account front door):

@@ -2,9 +2,7 @@ package calls
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +18,7 @@ import (
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/id"
 )
 
 // capacity_notices.go -- the owner's capacity notices by email and Discord (design
@@ -827,7 +826,7 @@ func (i *Integration) stageDiscord(ctx context.Context, kind, subject, body stri
 	if err != nil {
 		return false
 	}
-	if err := s.write(cluster, "the capacity notice's Discord post", call, nil); err != nil {
+	if err := s.write(auth.ContextWithInternalOrigin(cluster), "the capacity notice's Discord post", call, nil); err != nil {
 		i.logger.Warn("calls: a capacity notice's Discord post could not be staged", "component", pluginName, "kind", kind, "reason", failureReason(err))
 		return false
 	}
@@ -836,6 +835,5 @@ func (i *Integration) stageDiscord(ctx context.Context, kind, subject, body stri
 
 // noticeRequestSuffix derives the Discord row's id from the kind and the claim time.
 func noticeRequestSuffix(kind string, claimed time.Time) string {
-	sum := sha256.Sum256([]byte(kind + "|" + claimed.UTC().Format(time.RFC3339Nano)))
-	return hex.EncodeToString(sum[:16])
+	return string(id.New().FromString(kind + "|" + claimed.UTC().Format(time.RFC3339Nano)))
 }
