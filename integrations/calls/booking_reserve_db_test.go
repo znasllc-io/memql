@@ -3,6 +3,7 @@ package calls
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -619,4 +620,80 @@ func TestGuestBookingPageHostPaysAndNeverShowsTheBalance(t *testing.T) {
 		require.NotContains(t, err.Error(), fmt.Sprint(base+15))
 	}
 	require.Equal(t, base+15, reserved())
+}
+
+// TestBackfillRereadsTheWalletAfterASettlement (final review, recommendation 3): the
+// reservation backfill holds no key gate, so a settlement can land between its wallet read and
+// its room scan. A legacy booking of 30 beside a room that reserved 30 on a balance of 40: read
+// before the settlement, the room's receipt already counts and 40 looks free, so the backfill
+// would reserve 30 against money the settlement just spent. The stability loop reads the wallet
+// again, sees it moved and decides from the new balance: the booking is left, not reserved.
+func TestBackfillRereadsTheWalletAfterASettlement(t *testing.T) {
+	cw, k, host := reserveWorld(t, "reserve-backfill-stable", 40)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	key := k.result.Account.KeyID
+	b, err := reserveBook(t, cw, cw.svc, k, host, 2, 60, 5, "bfs")
+	require.NoError(t, err)
+	row := bookingOf(t, cw, b.ID)
+	require.NoError(t, cw.svc.store.updateBooking(memql.ContextWithFreshRead(ctx), cw.owner, "", *row, map[string]any{"usageReservedCents": 0}, memql.VersionTimeAfter(row.Version, cw.clock.Now())))
+
+	q := meteredQuote(t, cw, k, 2, 60)
+	start, err := cw.svc.Start(ctx, host, callrules.StartBody{Name: "Host", Confirm: confirmed, QuoteID: q.QuoteID, IdempotencyKey: "bf-stable-room-start-01"})
+	require.NoError(t, err)
+	guest, _, err := cw.join(start.Call.GuestToken, "Guest")
+	require.NoError(t, err)
+	cw.clock.Advance(time.Second)
+	for _, p := range []struct{ id, sid string }{{start.Join.Identity, "bfs-host"}, {guest.Identity, "bfs-guest"}} {
+		require.NoError(t, applyJoined(cw, start.Call.ID, p.id, p.sid))
+	}
+	cw.clock.Advance(60 * time.Minute)
+	for _, p := range []struct{ id, sid string }{{start.Join.Identity, "bfs-host"}, {guest.Identity, "bfs-guest"}} {
+		_, err = cw.svc.applyMediaEvent(ctx, mediaEvent{Kind: eventParticipantLeft, Room: start.Call.ID, Identity: p.id, ParticipantSID: p.sid, At: cw.clock.Now()})
+		require.NoError(t, err)
+	}
+
+	replica := *allowanceReplica(t, cw)
+	store := *replica.store
+	hooked := &settleBetweenReads{Engine: store.engine}
+	hooked.hook = func() {
+		rooms, err := cw.svc.store.openRoomsForKey(memql.ContextWithFreshRead(ctx), cw.owner, "", key)
+		require.NoError(t, err)
+		require.Len(t, rooms, 1)
+		cost, err := cw.svc.settleUsage(memql.ContextWithFreshRead(ctx), rooms[0], cw.clock.Now())
+		require.NoError(t, err)
+		require.Greater(t, *cost, int64(10), "the room must cost more than the balance left free")
+	}
+	store.engine = hooked
+	replica.store = &store
+	done, miss, err := replica.backfillOne(ctx, callrules.SiteRef{OwnerUserID: cw.owner, SiteID: cw.site}, *bookingOf(t, cw, b.ID))
+	require.NoError(t, err)
+	require.True(t, hooked.fired, "the settlement did not land between the wallet read and the room scan")
+	require.False(t, done, "reserved against money the settlement just spent")
+	require.NotNil(t, miss, "the booking was neither reserved nor reported left")
+	require.Less(t, miss.AvailableCents, miss.ReserveCents)
+	require.Zero(t, bookingOf(t, cw, b.ID).UsageReservedCents)
+}
+
+// TestAnOvercommittedBalanceIsLogged (final review, recommendation 2): reserves above the
+// balance read as zero available, and now say so, with the account and both amounts.
+func TestAnOvercommittedBalanceIsLogged(t *testing.T) {
+	cw, k, host := reserveWorld(t, "reserve-overcommit", 160)
+	if cw == nil {
+		return
+	}
+	key := k.result.Account.KeyID
+	_, err := reserveBook(t, cw, cw.svc, k, host, 2, 60, 3, "oc")
+	require.NoError(t, err)
+	lowerBalanceTo(t, cw, key, 10)
+	var logged strings.Builder
+	previous := cw.svc.logger
+	cw.svc.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	t.Cleanup(func() { cw.svc.logger = previous })
+	require.Equal(t, amounts{10, 30, 0}, accountAmounts(t, cw, host))
+	require.Contains(t, logged.String(), "reserves exceed its balance")
+	require.Contains(t, logged.String(), "balanceCents=10")
+	require.Contains(t, logged.String(), "reservedCents=30")
 }

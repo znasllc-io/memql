@@ -306,6 +306,14 @@ func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, si
 		return 0, 0, err
 	}
 	reserved += booked
+	if reserved > wallet.BalanceCents {
+		// Made visible, not changed (final review, recommendation 2): the answer below stays
+		// zero, but an installation whose bookings and open calls hold more than the balance
+		// has overcommitted, and without a line nothing says so. Account ids and amounts
+		// only, never a key's token or secret.
+		s.logger.Warn("calls: an account's reserves exceed its balance; available is read as zero",
+			"account", siteAccount, "site", site, "key", key, "balanceCents", wallet.BalanceCents, "reservedCents", reserved)
+	}
 	return max(0, wallet.BalanceCents-reserved), reserved, nil
 }
 
