@@ -78,6 +78,7 @@ require (
 	github.com/pion/webrtc/v4 v4.2.29 // indirect
 	github.com/puzpuzpuz/xsync/v4 v4.5.1 // indirect
 	github.com/redis/go-redis/v9 v9.24.1 // indirect
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e // indirect
 	github.com/teambition/rrule-go v1.8.2 // indirect
 	github.com/twitchtv/twirp v8.1.3+incompatible // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
