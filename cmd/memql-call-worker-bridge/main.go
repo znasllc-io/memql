@@ -179,11 +179,11 @@ func run() int {
 	defer closeConnection()
 	defer stopWatching()
 	// Cancellation (SIGINT/SIGTERM) closes stdin, which ends a read on a file or a tty but does
-	// NOT wake a read blocked on an idle pipe: a signal while idle on a pipe is not acted on
-	// until the next line arrives (SIGTERM handling is deferred, owner decision pending). A lost
-	// connection does not rely on this: watchLoss above ends the process itself. The SDK owns
-	// cancellation of an in-flight RPC. The caller restarts after failure, without replaying results.
-	interruptRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
+	// NOT wake a read blocked on an idle pipe; so after a short grace the process ends itself
+	// (interruptOnCancel), whatever stdin is doing. A lost connection does not rely on this:
+	// watchLoss above ends the process on its own. The SDK owns cancellation of an in-flight
+	// RPC. The caller restarts after failure, without replaying results.
+	interruptRead := interruptOnCancel(ctx)
 	defer interruptRead()
 	err = serve(ctx, os.Stdin, os.Stdout, invoke)
 	if err != nil && ctx.Err() == nil {
@@ -191,6 +191,26 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// stdinGrace is how long a cancelled bridge gives the serve loop to finish by itself (a read on
+// a file or a tty returns once stdin is closed) before the process ends. A variable so a test
+// can shorten it.
+var stdinGrace = 2 * time.Second
+
+// interruptOnCancel closes stdin when ctx is cancelled and, if the process is still running
+// stdinGrace later, ends it with status 0 through exitProcess: closing stdin does not wake a
+// read blocked on an idle pipe, so SIGTERM with nothing to read used to leave the bridge
+// running until the next line arrived (final review M10). Status 0 is the clean end the
+// loop's own return gives, since a signal is the supervisor's request and no failure. The
+// returned stop disarms it. Tested through a real idle pipe and a real SIGTERM:
+// TestBridgeProcessEndsOnSIGTERMWithIdleStdin.
+func interruptOnCancel(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		_ = os.Stdin.Close()
+		time.Sleep(stdinGrace)
+		exitProcess(0)
+	})
 }
 
 // exitProcess ends the process on a lost connection. It is a variable only as a seam; no

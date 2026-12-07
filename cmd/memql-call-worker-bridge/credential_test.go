@@ -8,8 +8,10 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -215,4 +217,48 @@ func TestBridgeProcessExitsOnLossWithIdleStdin(t *testing.T) {
 	}
 	require.Empty(t, stdout.String(), "a stray line was written")
 	require.Contains(t, stderr.String(), "reconnect budget")
+}
+
+// TestHelperBridgeSignalProcess is the child of TestBridgeProcessEndsOnSIGTERMWithIdleStdin: the
+// bridge's own signal wiring (signal.NotifyContext and interruptOnCancel, with the real
+// exitProcess) over a stdin read that blocks on an idle pipe.
+func TestHelperBridgeSignalProcess(t *testing.T) {
+	ready := os.Getenv("BRIDGE_HELPER_SIGNAL_READY")
+	if ready == "" {
+		t.Skip("child process only")
+	}
+	stdinGrace = 200 * time.Millisecond
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	defer interruptOnCancel(ctx)()
+	_ = os.WriteFile(ready, []byte("ready"), 0o600)
+	_ = serve(ctx, os.Stdin, os.Stdout, nil)
+	os.Exit(0)
+}
+
+// SIGTERM ends the real process with stdin idle (a pipe held open and silent) and writes
+// nothing to stdout: closing os.Stdin alone does not wake the blocked read (final review M10).
+func TestBridgeProcessEndsOnSIGTERMWithIdleStdin(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperBridgeSignalProcess$")
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd.Env = append(os.Environ(), "BRIDGE_HELPER_SIGNAL_READY="+ready)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err)
+	defer stdin.Close()
+	require.NoError(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	defer func() { _ = cmd.Process.Kill() }()
+	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil }, 10*time.Second, 20*time.Millisecond)
+	time.Sleep(200 * time.Millisecond) // let the child reach its blocked read
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	select {
+	case err := <-done:
+		require.NoError(t, err, "stderr: %s", stderr.String())
+	case <-time.After(15 * time.Second):
+		t.Fatal("SIGTERM did not end the bridge with its stdin idle")
+	}
+	require.Empty(t, stdout.String())
 }
