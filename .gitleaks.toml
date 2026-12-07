@@ -100,6 +100,11 @@ regexTarget = "secret"
 regexes = ['''^S3CRET-straddling-the-failure-cut$''']
 
 [[allowlists]]
+description = "Planted idempotency key of a test start in the calls capacity tests (integrations/calls/capacity_open_db_test.go, 2026-12-06): a nonce the test passes to Service.Start, never an issued credential. Its name trips the generic key rule. Match only this exact fixture value."
+regexTarget = "secret"
+regexes = ['''^cap-untranscribed-001$''']
+
+[[allowlists]]
 description = "Recovery bundle test fixtures named after what they stand in for (component/recoverybundle/collect_test.go, 2026-11-25): the fx- prefix is the package's mark for a synthetic value, and these two are fake key bytes in fake TLS and CA Secrets that the tests read through a fake API server. Never a key of any installation. Match only these exact fixture bytes."
 regexTarget = "secret"
 regexes = ['''^fx-tls-private-key-2b7e$''', '''^fx-db-ca-private-key-7a2c$''']
