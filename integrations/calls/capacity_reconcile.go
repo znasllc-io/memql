@@ -670,15 +670,15 @@ const (
 func (s *Service) trimSideTables(ctx context.Context, now time.Time) error {
 	var first error
 	for _, trim := range []struct {
-		cut time.Time
-		run func(context.Context, time.Time, int) (int, error)
+		cut   time.Time
+		batch func(context.Context, time.Time, int) (int, error)
 	}{
 		{now.Add(-leaseRowsKeptAfter), s.store.deleteRoomLeasesExpiredBefore},
 		{now.Add(-capacityEventsKept), s.store.deleteCapacityEventsBefore},
 		{now.Add(-workerRowsKeptAfter), s.store.deleteWorkersNotReportedSince},
 	} {
 		for {
-			n, err := trim.run(ctx, trim.cut, repairPage)
+			n, err := trim.batch(ctx, trim.cut, repairPage)
 			if err != nil {
 				if first == nil {
 					first = err
