@@ -188,6 +188,24 @@ func callsRouteFor(method, p string) (callsRoute, bool) {
 	return callsRoute{}, false
 }
 
+func mappedCallsSandbox(site *Site) bool {
+	if site == nil || !site.StorefrontTesting || !site.Calls {
+		return false
+	}
+	destinations, err := callhistory.InstalledDestinations()
+	return err == nil && destinations.Runtime(site.ID, true) != ""
+}
+
+func callsSandboxAsset(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	p := r.URL.Path
+	return p != runtimeConfigPath &&
+		p != "/_memql" && !strings.HasPrefix(p, "/_memql/") &&
+		p != "/memql" && !strings.HasPrefix(p, "/memql/")
+}
+
 const (
 	// The budgets, per replica (see callsLimits). Unlock has the access surface's numbers:
 	// trading a credential for a session is the act worth slowing. Join is allowed three

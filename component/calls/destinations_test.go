@@ -23,3 +23,20 @@ func TestDestinationSelectionPreservesHistoricalTesters(t *testing.T) {
 		t.Fatal("accepted a shared wallet")
 	}
 }
+
+func TestDestinationSelectionCanKeepProductionInPlace(t *testing.T) {
+	t.Setenv("MEMQL_CALLS_DESTINATIONS", `{"websiteSiteId":"current","sandboxSiteId":"fresh-sandbox","productionSiteId":"current","sandboxHost":"test--calls.example.com","productionHost":"calls.example.com"}`)
+	d, err := InstalledDestinations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d.Runtime("current", true); got != "fresh-sandbox" {
+		t.Fatalf("sandbox runtime = %q", got)
+	}
+	if got := d.Runtime("current", false); got != "current" {
+		t.Fatalf("production runtime = %q", got)
+	}
+	if got := d.Runtime("fresh-sandbox", false); got != "" {
+		t.Fatalf("backing sandbox has a direct production entry: %q", got)
+	}
+}

@@ -77,6 +77,13 @@ invalid grant on Testing returns 401 and never falls through to Production.
 Publishing a shared design does not invalidate an otherwise authorized Testing
 session. Disabled and archived storefronts are not served through Testing.
 
+A website explicitly mapped to a separate Calls runtime is the exception: its
+static candidate application and exact Calls routes are public so external agents
+and invitation-only guests can use their Calls credentials. Generic MemQL APIs,
+runtime configuration, review notes and sandbox controls remain member-only. See
+[Calls lifecycle and agent contract](calls.md#purchase-first-adult-verification-and-provider-test-modes)
+for the destination mapping and its isolation boundary.
+
 The sandbox serves the candidate and falls back to the published build. It selects
 its own store and public runtime settings. Runtime
 configuration, public Storefront token resolution, Shopify content-security

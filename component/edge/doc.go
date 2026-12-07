@@ -103,7 +103,10 @@
 // own stamp, cookie and budgets; the bff decides everything about a call and checks
 // the switch again on the row it reads. A calls page's policy also admits the media
 // servers, lets the page ask for the camera and lets it compile WebAssembly, never
-// eval JavaScript (csp_calls.go).
+// eval JavaScript (csp_calls.go). An explicitly mapped Calls sandbox serves the
+// static candidate and these self-authenticated routes without a MemQL preview
+// grant; generic MemQL APIs, runtime configuration and member review controls stay
+// behind the ordinary Testing grant (calls_sandbox_test.go).
 //
 // # The page-change ping
 //
