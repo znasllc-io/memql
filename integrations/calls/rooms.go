@@ -96,10 +96,10 @@ func rowsAs(ctx context.Context, owner, siteAccount string) (context.Context, bo
 	return auth.ContextWithInternalOrigin(owned), true
 }
 
-// clusterRoom and clusterBooking read one row by id as the cluster, fresh, whoever owns it. They live beside clusterRowsAs, which stamps the
-// internal origin both @serverOnly-adjacent reads need (server_only_callers_stamp_test.go
-// asks the file that renders the call for the stamp).
-// The callsRoomById and callsScheduledCallById filters admit the cluster owner's actor.
+// clusterRoom reads one room by id as the cluster, fresh, whoever owns it. It lives beside
+// clusterRowsAs, which stamps the internal origin the two reads need (they run constructs
+// declared @serverOnly; server_only_callers_stamp_test.go asks the file that renders the call
+// for the stamp). The callsRoomById filter admits the cluster owner's actor.
 func (s *Store) clusterRoom(ctx context.Context, roomID string) (*roomRow, error) {
 	cluster, err := clusterRowsAs(ctx)
 	if err != nil {
@@ -114,6 +114,8 @@ func (s *Store) clusterRoom(ctx context.Context, roomID string) (*roomRow, error
 	return &room, nil
 }
 
+// clusterBooking is clusterRoom for a scheduled call (callsScheduledCallById): one booking by
+// id, as the cluster, fresh, whoever owns it. Nil when there is none.
 func (s *Store) clusterBooking(ctx context.Context, bookingID string) (*bookingRow, error) {
 	cluster, err := clusterRowsAs(ctx)
 	if err != nil {

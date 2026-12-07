@@ -109,7 +109,9 @@ another manager holds.
 
 `calls_worker_credential_created`, `calls_worker_credential_revoked` and
 `calls_worker_credential_first_used` are written to `auditEvent` (target type
-`callsWorkerCredential`); none carries the token or its digest.
+`callsWorkerCredential`); none carries the token or its digest. Audit is fail-open: a failed
+audit write leaves the mint, the revocation or the first use standing, because the credential
+row is the authority and the audit line is its record (as for an API key).
 
 ## The bridge
 
