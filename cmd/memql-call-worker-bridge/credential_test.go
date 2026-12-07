@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -162,10 +164,17 @@ func TestHelperBridgeProcess(t *testing.T) {
 	cfg.Reconnect = &client.ReconnectConfig{InitialDelay: 10 * time.Millisecond, MaxDelay: 20 * time.Millisecond, MaxAttempts: 3}
 	invoke, closeConn, final, err := connect(context.Background(), cfg)
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "helper connect:", err)
 		os.Exit(2)
 	}
 	defer closeConn()
 	defer watchLoss(context.Background(), final)()
+	// The parent drops the connection only once the handshake is complete: a server that
+	// stopped between the hello it recorded and the hello it answered (a loaded machine)
+	// failed this connect, which is not the loss this test is about.
+	if ready := os.Getenv("BRIDGE_HELPER_READY"); ready != "" {
+		_ = os.WriteFile(ready, []byte("ready"), 0o600)
+	}
 	_ = serve(context.Background(), os.Stdin, os.Stdout, invoke)
 	os.Exit(3) // stdin ended: the loss did not end the process first
 }
@@ -181,7 +190,8 @@ func TestBridgeProcessExitsOnLossWithIdleStdin(t *testing.T) {
 	defer server.Stop()
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperBridgeProcess$")
-	cmd.Env = append(os.Environ(), "BRIDGE_HELPER_ENDPOINT=grpc://"+lis.Addr().String())
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd.Env = append(os.Environ(), "BRIDGE_HELPER_ENDPOINT=grpc://"+lis.Addr().String(), "BRIDGE_HELPER_READY="+ready)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	stdin, err := cmd.StdinPipe()
@@ -192,7 +202,7 @@ func TestBridgeProcessExitsOnLossWithIdleStdin(t *testing.T) {
 	go func() { done <- cmd.Wait() }()
 	defer func() { _ = cmd.Process.Kill() }()
 
-	require.Eventually(t, func() bool { return len(hello.seen()) >= 1 }, 10*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool { _, err := os.Stat(ready); return err == nil && len(hello.seen()) >= 1 }, 10*time.Second, 20*time.Millisecond)
 	server.Stop() // every redial now fails: the budget is spent
 
 	select {
