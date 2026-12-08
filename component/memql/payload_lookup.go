@@ -70,6 +70,12 @@ var payloadLookups = []payloadLookup{
 	// of every owner, so the index holds only this one's runs.
 	{index: "memory_nodes_work_run_revision_lookup_idx", field: "automationName", concepts: []string{"v1:work:run"},
 		partial: []payloadEquality{{"automationName", "reviseLibraryDocument"}}},
+	// A run's Work destination (table only, key 34; nothing builds the index
+	// named here). Only a deployable's runs carry one, so a value's range is
+	// that destination's own history, never MemQL OS's. No construct filters
+	// on it: scanDrivers starts a deployable session's read from it when
+	// nothing finer serves the read (work_scope.go, workScopeDriver).
+	{index: "memory_nodes_work_run_scope_lookup_idx", field: "workScope", concepts: []string{"v1:work:run"}},
 	// authSessionByTokenHash. It was the revocation check, run for every
 	// verified HTTP request and stream open; that check now reads the session
 	// by its id (authSessionByIdSystem), because the row holds the hash of a

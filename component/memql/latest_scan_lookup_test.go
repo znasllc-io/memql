@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 func latestScanKeysSQL(t *testing.T, expr ExpressionNode, asOf *time.Time) string {
 	t.Helper()
 	e := &MemQLEngine{db: bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New())}
-	keys := e.latestScanKeys(expr, asOf)
+	keys := e.latestScanKeys(context.Background(), expr, asOf)
 	if keys == nil {
 		return ""
 	}
@@ -105,7 +106,7 @@ func TestLatestScanKeysReadTheTermsATopLevelTraitRequires(t *testing.T) {
 	e := &MemQLEngine{db: bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New()), specs: specs}
 	keysOf := func(expr ExpressionNode) string {
 		t.Helper()
-		keys := e.latestScanKeys(expr, nil)
+		keys := e.latestScanKeys(context.Background(), expr, nil)
 		require.NotNil(t, keys, "a concept-bound read still enumerates its latest keys")
 		return keys.String()
 	}

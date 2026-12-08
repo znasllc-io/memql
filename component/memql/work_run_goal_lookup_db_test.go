@@ -130,11 +130,69 @@ func TestWorkRunReadsDoNotScanTheOwnersHistory(t *testing.T) {
 			require.NotEqual(t, cursor, next, "a nonterminal page must advance")
 			cursor = next
 		}
-		want := make([]string, 0, runHistoryDeployableRuns)
-		for n := runHistoryDeployableRuns; n >= 1; n-- {
-			want = append(want, fmt.Sprintf("v1:work:run:canvas-%d", n))
+		require.Equal(t, runHistoryDeployableFeed(), feed, "the deployable's runs, each once, newest first, and none of MemQL OS's")
+	})
+
+	// A DEPLOYABLE'S FEED READS ITS DESTINATION ONCE THE KEY IS READY
+	// (2026-12-08). The walk above passes every MemQL OS version newer than the
+	// page it fills, so a destination where the owner has few runs costs the
+	// owner's whole history: an installed deployable's page on production read
+	// a cluster owner's run history every twenty seconds and hit the
+	// eight-second statement timeout. Past the cluster's switch, with the
+	// destination's key ready, the feed starts from the destination's own
+	// versions instead (scanDrivers).
+	t.Run("a deployable's feed reads its destination's runs once the key is ready", func(t *testing.T) {
+		eng.SetLookupTableState(allLookupKeysReady())
+		t.Cleanup(func() { eng.SetLookupTableState(nil) })
+		key, ok := memorynodes.LookupKeyFor("v1:work:run", "workScope", nil)
+		require.True(t, ok, "a run's destination must be a key of the lookup table")
+		const query = `query workRunSummariesForOwner()`
+		deployable := withWorkScope(t, reader, runHistoryDeployable)
+		var feed []string
+		cursor := ""
+		for page := 1; ; page++ {
+			pageCtx := ContextWithCursor(deployable, cursor)
+			result, scans := capturedScans(t, eng, hook, pageCtx, query)
+			require.NotEmpty(t, scans)
+			require.NotContains(t, scans[0], "AS later", "the feed must not walk the owner's versions in every destination")
+			require.Contains(t, scans[0], fmt.Sprintf(`FROM memory_lookup WHERE (key = %d) AND (value = '%s')`, key, runHistoryDeployable),
+				"the destination's own versions must start the read")
+			ids := pageIDs(t, result)
+			feed = append(feed, ids...)
+			requireCollapsedAgrees(t, eng, hook, pageCtx, query, result)
+			if page == 1 {
+				requireBuffersBelow(t, db, scans[0], 6000, "a deployable's page must cost the destination's runs, not the owner's history")
+			}
+			next := result.GetMeta().Cursor
+			if next == "" {
+				break
+			}
+			require.Len(t, ids, 50, "page %d came back short with rows still to come", page)
+			require.NotEqual(t, cursor, next, "a nonterminal page must advance")
+			cursor = next
 		}
-		require.Equal(t, want, feed, "the deployable's runs, each once, newest first, and none of MemQL OS's")
+		require.Equal(t, runHistoryDeployableFeed(), feed, "the deployable's runs, each once, newest first, and none of MemQL OS's")
+	})
+
+	// Production's case on 2026-12-08: a destination where the owner has no
+	// run at all. The walk passes every version of the owner's history and
+	// keeps none; the destination's key answers with no candidate.
+	t.Run("a destination with none of the owner's runs answers from its key", func(t *testing.T) {
+		const query = `query workRunSummariesForOwner()`
+		empty := withWorkScope(t, reader, "site:empty:production")
+		_, walked := capturedScans(t, eng, hook, empty, query)
+		require.NotEmpty(t, walked)
+		require.Contains(t, walked[0], "AS later", "before the switch the feed walks, as it did")
+		requireBuffersBelow(t, db, walked[0], 1e9, "the walk, through a destination with no runs")
+
+		eng.SetLookupTableState(allLookupKeysReady())
+		t.Cleanup(func() { eng.SetLookupTableState(nil) })
+		result, scans := capturedScans(t, eng, hook, empty, query)
+		require.Empty(t, pageIDs(t, result))
+		require.Empty(t, result.GetMeta().Cursor)
+		require.NotEmpty(t, scans)
+		require.NotContains(t, scans[0], "AS later")
+		requireBuffersBelow(t, db, scans[0], 100, "a destination with no runs costs one probe of its key")
 	})
 
 	t.Run("the corpus reads one signature's succeeded runs", func(t *testing.T) {
@@ -203,6 +261,25 @@ const (
 	runHistoryDeployable     = "site:canvas:production"
 	runHistoryDeployableRuns = 130
 )
+
+// runHistoryDeployableFeed is the deployable's feed: its runs, newest first.
+func runHistoryDeployableFeed() []string {
+	want := make([]string, 0, runHistoryDeployableRuns)
+	for n := runHistoryDeployableRuns; n >= 1; n-- {
+		want = append(want, fmt.Sprintf("v1:work:run:canvas-%d", n))
+	}
+	return want
+}
+
+// withWorkScope is ctx's actor acting in destination.
+func withWorkScope(t *testing.T, ctx context.Context, destination string) context.Context {
+	t.Helper()
+	access, ok := auth.AccessFromContext(ctx)
+	require.True(t, ok)
+	scoped := *access
+	scoped.WorkScope = destination
+	return auth.ContextWithAccessAsGiven(ctx, &scoped)
+}
 
 // runHistoryFixture builds the production shape in an isolated schema: 1,200
 // runs of one owner, eight versions each (seven running, then succeeded), each
@@ -313,8 +390,28 @@ func runHistoryFixture(t *testing.T) (*bun.DB, *MemQLEngine, *latestPlanCapture)
 			add(fmt.Sprintf("canvas-%d", n), at+time.Duration(v*10)*time.Second, fields)
 		}
 	}
+	// Another person's run in the same deployable, newer than every run of the
+	// owner's: the destination's key finds it, and the owner's feed leaves it
+	// out, which holds the filter to every id a destination read finds.
+	strangerInDeployable := run(stranger, "v1:work:goal:canvas-stranger", "sig-canvas", "succeeded")
+	strangerInDeployable["workScope"] = runHistoryDeployable
+	add("canvas-stranger", history+time.Duration((runHistoryDeployableRuns+1)*108)*time.Minute, strangerInDeployable)
 	_, err = db.NewInsert().Model(&nodes).Exec(ctx)
 	require.NoError(t, err)
+	// The lookup table's entries for these versions, every key the migrations
+	// insert, as the triggers and the job write them: the reads below use them
+	// only where a subtest puts the engine past the cluster's switch.
+	for _, stmt := range []string{
+		`CREATE TABLE memory_lookup (LIKE public.memory_lookup INCLUDING ALL)`,
+		`INSERT INTO memory_lookup (key, value, id, created_at)
+         SELECT k.key, public.memory_lookup_value(k.field, k.partial, n.payload), n.id, n."createdAt"
+           FROM "MemoryNodes" n JOIN public.memory_lookup_keys k ON k.concept = n.concept
+          WHERE public.memory_lookup_value(k.field, k.partial, n.payload) IS NOT NULL`,
+		`ANALYZE memory_lookup`,
+	} {
+		_, err = db.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
 	_, err = db.ExecContext(ctx, `VACUUM ANALYZE "MemoryNodes"`)
 	require.NoError(t, err)
 	_, err = LoadUnifiedConcepts(nil)

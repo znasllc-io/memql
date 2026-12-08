@@ -622,6 +622,65 @@ costs the review of this change found and removed, and the ones that remain.
   before it reads the payload and no scan gains a condition
   (`TestTheLibraryRuleAddsNothingToAMemQLOSScan`).
 
+### A deployable's run feed reads its own destination
+
+**A session in a deployable starts a run read from the deployable's own runs
+once the lookup table can serve it** (`scanDrivers` and `workScopeDriver`,
+`component/memql/latest_scan_lookup.go` and `work_scope.go`; lookup key 34,
+`work.run.workScope`, migration `20261208120000_work_run_destination_lookup`).
+
+- Trigger: production, 2026-12-08, after the switch was turned on. An
+  installed deployable's page polls the person's run feed
+  (`workRunSummariesForOwner`) every twenty seconds while it is visible. In a
+  destination with none of the owner's runs the read took 8.15 s and was
+  cancelled by the eight-second statement timeout; the same feed in MemQL OS
+  took 1.45 s. The feed is walked newest first through the owner's versions in
+  every destination, and the destination was decided only on the versions the
+  walk kept, so a destination where the owner has few runs cost the owner's
+  whole run history on every poll.
+- Chosen path: a run's destination is a key of the lookup table. When the
+  session acts in a deployable and no fine lookup term serves the read, the
+  read starts from one range of that key, each run is read again at its latest
+  version, and the walk is not taken. A coarse term (the run owner) is dropped
+  for the destination, as it is for any fine term. MemQL OS writes no
+  destination, so its runs have no entries and its reads do not change.
+  Measured on the fixture of `TestWorkRunReadsDoNotScanTheOwnersHistory`: a
+  deployable's first page 15,216 buffers walked and about 2,000 from the key;
+  a destination with no runs 47,000 to 52,000 walked across runs, and 3 from
+  the key.
+- Fallback and stop conditions: the key is read only past the cluster's switch
+  and while it is ready. Until the job has filled and checked it, and on an
+  installation before the switch, the read walks as before: slow for such a
+  person, never wrong. The key has no index on `MemoryNodes`, so the index form
+  of a lookup is never used for it.
+- Alternatives not taken: an index on `MemoryNodes` (refused by the build gate:
+  every index is planned by every read of every chunk); keys for all eleven
+  Work kinds (filling the journal kinds reads millions of versions with large
+  payloads, and only the run feed is walked: the other kinds' reads cost a
+  deployable what they cost MemQL OS); intersecting the destination with the
+  owner's key (the owner's range is the run history, which an intersection
+  reads in full).
+- Invariant: the same rows. The destination cut admits a run only when its
+  latest version carries the destination, and the key holds an entry for every
+  stored version that carries one, so every run the cut admits is in the key's
+  range. The filter, the destination cut and the row gate still decide each run
+  at its latest version: the fixture's run of another person in the same
+  deployable is found by the key and left out of the owner's feed.
+- Known limitation: the key's range is the destination's runs, every owner's,
+  read on every page and sorted. A deployable whose own history grows large
+  pays that history per page. A read that a fine term starts (a goal's runs, a
+  run's journal) keeps its own plan and decides the destination on the rows it
+  finds.
+- Not verified on production: how long the job takes to fill key 34 there, and
+  the feed's cost once it is ready. The operator page lists the checks
+  ([MemoryNodes lookups](../../public/operate/database-platform.md#memorynodes-lookups)).
+
+Tests: `TestADeployablesWorkReadStartsFromItsDestination`
+([plan](../../../component/memql/lookup_table_test.go)),
+`TestWorkRunReadsDoNotScanTheOwnersHistory`
+([rows, pages and cost](../../../component/memql/work_run_goal_lookup_db_test.go)),
+`TestLookupsReadTheTableOnceTheSwitchIsOn`.
+
 ### Known limitations and open decisions
 
 Decided, and a limit on purpose:
@@ -668,11 +727,6 @@ matters:
   destination condition inside the ranking SQL for the kinds kept by
   destination. Do it before the switch is on where a deployable will hold much
   of a person's work.
-- **A deployable's page reads the owner's versions in every destination to
-  reach its own run feed.** For a person whose Work is nearly all in MemQL OS
-  that is their whole history: the fixture's deployable page, at nine MemQL OS
-  runs to one, costs 18,604 buffers. Bounding it needs the destination in the
-  lookup table (`memorynodes.LookupKeys`).
 - **Two destinations creating one caller-chosen id in the same instant** are
   not fenced. Both read "absent", both insert, and the later version decides
   whose the id is, as for two owners racing on any owned kind. Nothing is

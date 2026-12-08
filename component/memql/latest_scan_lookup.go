@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -144,12 +145,14 @@ func payloadLookupTermOf(n *ComparisonExpression) (payloadLookupTerm, bool) {
 //
 // TestWorkRunReadsDoNotScanTheOwnersHistory holds both rules to the real SQL.
 //
+// The drivers are scanDrivers': the filter's own terms, or for a session in a
+// deployable whose read no fine term serves, its Work destination.
+//
 // The latest version of each found id is a LATERAL probe of the latest-row
 // index, so the plan is the matching lookup ranges plus one probe per id
 // whatever the statistics say: the same fence the payload probe in
 // executeCombinedFilterQuery relies on.
-func (e *MemQLEngine) latestLookupKeys(concept string, terms []payloadLookupTerm, idFilters []compiledExpression, timestamp *time.Time) *bun.SelectQuery {
-	drivers := lookupDrivers(concept, terms)
+func (e *MemQLEngine) latestLookupKeys(concept string, drivers []lookupDriver, idFilters []compiledExpression, timestamp *time.Time) *bun.SelectQuery {
 	if len(drivers) == 0 {
 		return nil
 	}
@@ -296,6 +299,61 @@ func lookupEqualities(partial []payloadEquality) []memorynodes.LookupEquality {
 type lookupDriver struct {
 	term   payloadLookupTerm
 	lookup payloadLookup
+}
+
+// scanDrivers is what a latest-key read of concept starts from: the filter's
+// required terms a lookup serves (lookupDrivers), or, for a session in a
+// deployable, its Work destination when none of those terms is of the finest
+// grain and the lookup table can serve the destination now (workScopeDriver).
+// latestScanWalk and latestScanKeys both ask it, so the walk is never taken
+// for a read the destination starts.
+//
+// A DEPLOYABLE'S READ STARTS FROM ITS DESTINATION WHEN NOTHING FINER DOES
+// (2026-12-08). Work is kept apart by destination (work_scope.go), and the
+// destination was decided only on the rows a read had already reached. A run
+// feed is walked through the owner's versions in every destination, so a
+// deployable where the owner has few runs cost the owner's whole history: an
+// installed deployable's page on production read a cluster owner's run
+// history every twenty seconds and hit the eight-second statement timeout
+// (8.15 s, against 1.45 s for the same feed in MemQL OS). The fixture of
+// TestWorkRunReadsDoNotScanTheOwnersHistory measures about 50,000 buffers for
+// that walk through a destination with no runs, and 3 from the key.
+//
+//   - Why only when no fine term serves the read: a fine term (a goal, a run's
+//     journal) already bounds the read to a few ids, and the destination is
+//     checked on their latest versions (workScopeScan). Read beside it, the
+//     destination's range would be intersected in full, which costs the
+//     destination's history. A coarse term (the run owner) is dropped for the
+//     destination, as it is for any fine term (latestLookupKeys).
+//   - Why only through the table, and only for a ready key: the key has no
+//     index (a new lookup never adds one to "MemoryNodes"), so before the
+//     cluster's switch its index form would read every version's payload, and
+//     a key being filled reads the whole concept. Either way the read keeps
+//     the plan it had, which is slow and never wrong.
+//   - Why the same rows: the destination cut admits a run only when its
+//     latest version carries the destination, and the key holds an entry for
+//     every stored version that carries one (the triggers write it with the
+//     version), so every run the cut admits is in the key's range. The
+//     filter, the destination cut and the row gate still decide each found id
+//     at its latest version, which drops another person's run in the same
+//     destination and a run found through an older version only.
+//   - What it costs: the destination's runs, every owner's, read at their
+//     latest versions, then sorted. A deployable whose own history grows
+//     large pays that history on every page; MemQL OS never takes this path.
+//
+// Tests: TestADeployablesWorkReadStartsFromItsDestination (the choice) and
+// TestWorkRunReadsDoNotScanTheOwnersHistory (rows, pages and cost).
+func (e *MemQLEngine) scanDrivers(ctx context.Context, concept string, terms []payloadLookupTerm) []lookupDriver {
+	drivers := lookupDrivers(concept, terms)
+	for _, driver := range drivers {
+		if !driver.lookup.coarse {
+			return drivers
+		}
+	}
+	if destination, ok := e.workScopeDriver(ctx, concept); ok {
+		return []lookupDriver{destination}
+	}
+	return drivers
 }
 
 // lookupDrivers is the required terms a lookup reads its range through: the

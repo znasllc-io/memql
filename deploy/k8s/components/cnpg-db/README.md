@@ -134,8 +134,22 @@ stays ignorant of where the value came from:
   with one password and connected to with another;
 - **cloud** — ESO syncs it from Key Vault.
 
-An overlay whose cluster identity uses workload identity replaces the
-ObjectStore's `azureCredentials` block with `inheritFromAzureAD: true`.
+The ObjectStore's `azureCredentials` block defaults to a connection string in
+`memql-secrets`, and each shipped overlay replaces it. The cloud overlay uses
+workload identity (`inheritFromAzureAD: true`). The local overlay uses a Secret
+it renders itself, `memql-db-backup-azurite`, whose endpoint names the Azurite
+account as its host: on the path form Azurite refuses the batch deletes
+retention makes, so backups are taken and never removed
+([the local runbook](../../../../docs/public/operate/reproduce-the-cloud-locally.md#how-long-backups-are-kept)).
+
+## Retention
+
+`retentionPolicy` is enforced by the barman-cloud plugin's sidecar on the
+primary, about every five minutes. A failed pass changes nothing an operator
+usually looks at: the Cluster stays Ready and WAL keeps archiving. It shows as
+`RetentionPolicyFailed` events on the Cluster and as a
+`firstRecoverabilityPoint` in the ObjectStore's status that stops moving
+forward.
 
 ## Related
 

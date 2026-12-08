@@ -1,7 +1,9 @@
 package memql
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/znasllc-io/memql/component/auth"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 )
 
@@ -58,7 +61,7 @@ func latestScanKeysWith(t *testing.T, state *memorynodes.LookupTableState, expr 
 	t.Helper()
 	e := &MemQLEngine{db: bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New())}
 	e.SetLookupTableState(state)
-	keys := e.latestScanKeys(expr, asOf)
+	keys := e.latestScanKeys(context.Background(), expr, asOf)
 	require.NotNil(t, keys, "a concept-bound read still enumerates its latest keys")
 	return keys.String()
 }
@@ -103,7 +106,7 @@ func TestLatestScanKeysReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 	require.NoError(t, specs.add(&Spec{Name: "isOpen", Kind: SpecKindRow, Expr: irPayloadCmp("status", OpEq, "open")}))
 	e := &MemQLEngine{db: bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New()), specs: specs}
 	e.SetLookupTableState(on)
-	open := e.latestScanKeys(and(and(room, irPayloadCmp("mediaServerId", OpEq, "v1:calls:mediaServer:m1")), &SpecReferenceExpression{Name: "isOpen"}), nil).String()
+	open := e.latestScanKeys(context.Background(), and(and(room, irPayloadCmp("mediaServerId", OpEq, "v1:calls:mediaServer:m1")), &SpecReferenceExpression{Name: "isOpen"}), nil).String()
 	require.Contains(t, open, `(key = 30) AND (value = 'v1:calls:mediaServer:m1')`)
 	require.NotContains(t, open, `'open'`)
 
@@ -119,4 +122,87 @@ func TestLatestScanKeysReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 		require.Contains(t, keys, `((payload->>'runId') = 'v1:work:run:r')`, "the work journal reads its index on both sides of the switch")
 		require.False(t, strings.Contains(keys, "memory_lookup"))
 	}
+}
+
+// A DEPLOYABLE'S WORK READ STARTS FROM ITS DESTINATION WHEN NOTHING FINER DOES,
+// AND ONLY THROUGH A READY KEY (scanDrivers, workScopeDriver). The run owner is
+// a coarse term, so past the switch a deployable's run feed starts from the
+// destination's key and is not walked. Before the switch, while the key fills,
+// and in MemQL OS, the read keeps the plan it had; a fine term keeps the read,
+// and the destination is decided on what it finds. The db-gated
+// TestWorkRunReadsDoNotScanTheOwnersHistory measures the rows and the cost.
+func TestADeployablesWorkReadStartsFromItsDestination(t *testing.T) {
+	const owner = "v1:identity:user:owner"
+	const destination = "site:canvas:production"
+	and := func(l, r ExpressionNode) ExpressionNode { return &LogicalExpression{Op: LogicalAnd, Left: l, Right: r} }
+	or := func(l, r ExpressionNode) ExpressionNode { return &LogicalExpression{Op: LogicalOr, Left: l, Right: r} }
+	ownerTerm := irPayloadCmp("ownerUserId", OpEq, owner)
+	clusterOwner := &ComparisonExpression{Field: irActorField("isClusterOwner"), Operator: OpEq, Value: true}
+	// The owner tier's injected term, as the owner-scoped reads carry it.
+	feed := and(and(irConceptEq("v1:work:run"), ownerTerm), or(ownerTerm, clusterOwner))
+	memqlOS := nonClusterOwnerCtx(owner)
+	access, ok := auth.AccessFromContext(memqlOS)
+	require.True(t, ok)
+	scoped := *access
+	scoped.WorkScope = destination
+	deployable := auth.ContextWithAccessAsGiven(memqlOS, &scoped)
+
+	scopeKey, ok := memorynodes.LookupKeyFor("v1:work:run", "workScope", nil)
+	require.True(t, ok, "a run's destination is a key of the lookup table")
+	ownerKey, ok := memorynodes.LookupKeyFor("v1:work:run", "ownerUserId", nil)
+	require.True(t, ok)
+	goalKey, ok := memorynodes.LookupKeyFor("v1:work:run", "goalId", nil)
+	require.True(t, ok)
+	fromDestination := fmt.Sprintf(`SELECT DISTINCT "id" FROM memory_lookup WHERE (key = %d) AND (value = '%s')`, scopeKey, destination)
+	destinationKey := fmt.Sprintf("(key = %d)", scopeKey)
+	filling := allLookupKeysReady()
+	filling.Ready[scopeKey] = false
+
+	// plan reports whether the read is walked and renders its latest-key scan,
+	// on an engine whose copy of the lookup table's state is state.
+	plan := func(t *testing.T, state *memorynodes.LookupTableState, ctx context.Context, expr ExpressionNode) (bool, string) {
+		t.Helper()
+		e := &MemQLEngine{db: bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New())}
+		e.SetLookupTableState(state)
+		scan := e.latestScanKeys(ctx, expr, nil)
+		require.NotNil(t, scan, "a concept-bound read still enumerates its latest keys")
+		return e.latestScanWalk(ctx, expr, nil, nil) != nil, scan.String()
+	}
+
+	t.Run("past the switch a deployable's feed starts from its destination", func(t *testing.T) {
+		walks, keys := plan(t, allLookupKeysReady(), deployable, feed)
+		require.False(t, walks, "the walk passes the owner's versions in every destination")
+		require.Contains(t, keys, fromDestination)
+		require.NotContains(t, keys, fmt.Sprintf("(key = %d)", ownerKey), "the owner, a coarse term, is not read beside the destination")
+		require.NotContains(t, keys, "(payload->>", "nothing reads an index")
+	})
+	t.Run("while the key fills the feed walks as it did", func(t *testing.T) {
+		walks, keys := plan(t, filling, deployable, feed)
+		require.True(t, walks)
+		require.NotContains(t, keys, destinationKey)
+	})
+	t.Run("before the switch the feed walks as it did", func(t *testing.T) {
+		walks, keys := plan(t, nil, deployable, feed)
+		require.True(t, walks)
+		require.NotContains(t, keys, "memory_lookup", "the key has no index, and its index form would read every version's payload")
+	})
+	t.Run("MemQL OS writes no destination and starts from none", func(t *testing.T) {
+		walks, keys := plan(t, allLookupKeysReady(), memqlOS, feed)
+		require.True(t, walks)
+		require.NotContains(t, keys, destinationKey)
+	})
+	t.Run("a finer term starts the read and the destination is decided on what it finds", func(t *testing.T) {
+		walks, keys := plan(t, allLookupKeysReady(), deployable, and(feed, irPayloadCmp("goalId", OpEq, "v1:work:goal:g")))
+		require.False(t, walks)
+		require.Contains(t, keys, fmt.Sprintf("(key = %d) AND (value = 'v1:work:goal:g')", goalKey))
+		require.NotContains(t, keys, destinationKey, "intersected beside a goal, the destination's range would be read in full")
+	})
+	t.Run("a kind whose destination is no key keeps its plan", func(t *testing.T) {
+		walks, keys := plan(t, allLookupKeysReady(), deployable, and(irConceptEq("v1:work:step"), irPayloadCmp("runId", OpEq, "v1:work:run:r")))
+		require.False(t, walks)
+		require.Contains(t, keys, `((payload->>'runId') = 'v1:work:run:r')`, "the work journal reads its index")
+		require.NotContains(t, keys, "memory_lookup")
+		_, keys = plan(t, allLookupKeysReady(), deployable, and(irConceptEq("v1:work:goal"), ownerTerm))
+		require.NotContains(t, keys, "memory_lookup", "a goal read by its owner enumerates the concept, as in MemQL OS")
+	})
 }

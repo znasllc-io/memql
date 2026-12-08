@@ -579,7 +579,7 @@ func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr Expre
 			if filter.sql != "" {
 				q = q.Where(filter.sql, filter.args...)
 			}
-		} else if keys := e.latestScanKeys(expr, timestamp); keys != nil {
+		} else if keys := e.latestScanKeys(ctx, expr, timestamp); keys != nil {
 			// Collapse covering-index keys before reading payloads. Heartbeats
 			// may give a few machines hundreds of thousands of versions; the
 			// old predicate scanned every historical JSON payload on every poll.

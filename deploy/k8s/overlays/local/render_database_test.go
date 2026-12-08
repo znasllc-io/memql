@@ -1,8 +1,14 @@
 package local
 
 import (
+	"errors"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -222,9 +228,11 @@ func TestScheduledBackupUsesASixFieldCron(t *testing.T) {
 //
 // which reaches the operator as `ContinuousArchivingFailing` on the Cluster and
 // an `exit status 4` in the sidecar -- neither of which names the URL shape.
-// Staging and production, talking to real Azure Blob, use the `azure://` form;
-// this is a property of the EMULATOR, not of the environment, which is why the
-// difference is confined to this one line.
+// A real Azure account is not written `azure://` either: it is
+// https://<account>.blob.core.windows.net/<container>/ (memql#4460), and barman
+// chooses between the two branches from the host alone. The difference is a
+// property of the EMULATOR, not of the installation, which is why it is
+// confined to this one line.
 //
 // # 2. Azurite must skip its API-version check
 //
@@ -240,7 +248,10 @@ func TestScheduledBackupUsesASixFieldCron(t *testing.T) {
 //
 // The two are asserted together because they FAIL together: with either one
 // missing there are no backups at all, and the Cluster still reports Ready --
-// so nothing else in this repository would notice.
+// so nothing else in this repository would notice. A third emulator setting,
+// which only DELETING needs, has its own gate below
+// (TestLocalBackupRetentionCanDeleteOnAzurite): without it backups are taken
+// and never removed.
 func TestLocalBackupsCanActuallyReachAzurite(t *testing.T) {
 	rendered := render(t)
 
@@ -275,6 +286,233 @@ func TestLocalBackupsCanActuallyReachAzurite(t *testing.T) {
 		t.Error("the azurite Deployment does not pass --skipApiVersionCheck. Azurite rejects any x-ms-version it " +
 			"does not recognise, and barman-cloud's Azure SDK sends a newer one than 3.34.0 knows -- so WAL " +
 			"archiving fails with InvalidHeaderValue while the Cluster still reports Ready.")
+	}
+}
+
+// renderedNodes decodes the rendered overlay into one node per document, keyed
+// Kind/name, for gates that read fields the shared struct above does not model
+// (and must not: a Deployment's selector would not decode into it).
+func renderedNodes(t *testing.T) map[string]*yaml.Node {
+	t.Helper()
+	out := map[string]*yaml.Node{}
+	dec := yaml.NewDecoder(strings.NewReader(render(t)))
+	for {
+		var n yaml.Node
+		err := dec.Decode(&n)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decoding the rendered overlay: %v", err)
+		}
+		var head struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name string `yaml:"name"`
+			} `yaml:"metadata"`
+		}
+		if err := n.Decode(&head); err != nil || head.Kind == "" {
+			continue
+		}
+		doc := n
+		out[head.Kind+"/"+head.Metadata.Name] = &doc
+	}
+	return out
+}
+
+// TestLocalBackupRetentionCanDeleteOnAzurite guards the one setting that lets
+// the declared week of local backups be enforced at all.
+//
+// Retention is barman-cloud-backup-delete, run by the plugin sidecar every five
+// minutes, and it deletes through Azure's Blob Batch API. The Azure SDK writes
+// each batch sub-request as /<container>/<blob>, adding the account only when
+// the endpoint host starts with "localhost" or "127.0.0.1". Azurite requires a
+// sub-request to begin with the batch request's own path, which on the
+// path-style endpoint the engine uses (http://azurite:10000/<account>) is
+// /<account>/<container>. So every delete answered 400, barman stopped at
+// "Could not delete backup", the Cluster collected RetentionPolicyFailed
+// warnings, and nothing was ever deleted: measured 2026-12-08, 43 days and
+// 212 GiB of WAL and base backups kept for a 1.6 GiB database, which filled
+// the laptop's disk. Archiving and base backups kept working throughout,
+// because single-blob uploads take the path-style endpoint fine.
+//
+// The fix is the shape real Azure Blob uses: the account as the endpoint's
+// HOST (Azurite's "production-style URL", chosen when the host has a dot and
+// is not an IP). Then the batch request's path is /<container> and the SDK's
+// sub-requests match it. The name is namespace-relative, like every in-mesh
+// address: devstoreaccount1.azurite-blob resolves through the pod's DNS search
+// path, because the Azurite pod declares that hostname and subdomain under a
+// headless Service of the subdomain's name.
+//
+// The connection string lives in a Secret this overlay renders, so it lands in
+// the same sync as the ObjectStore that names it; a key that `make secrets`
+// adds later would leave a synced ObjectStore without a credential, and
+// archiving would stop.
+func TestLocalBackupRetentionCanDeleteOnAzurite(t *testing.T) {
+	nodes := renderedNodes(t)
+	decode := func(key string, into any) {
+		t.Helper()
+		n, ok := nodes[key]
+		if !ok {
+			t.Fatalf("the local overlay does not render %s", key)
+		}
+		if err := n.Decode(into); err != nil {
+			t.Fatalf("decoding %s: %v", key, err)
+		}
+	}
+
+	var store struct {
+		Spec struct {
+			RetentionPolicy string `yaml:"retentionPolicy"`
+			Configuration   struct {
+				AzureCredentials struct {
+					ConnectionString *struct {
+						Name string `yaml:"name"`
+						Key  string `yaml:"key"`
+					} `yaml:"connectionString"`
+				} `yaml:"azureCredentials"`
+			} `yaml:"configuration"`
+		} `yaml:"spec"`
+	}
+	decode("ObjectStore/memql-db-backup", &store)
+
+	if p := store.Spec.RetentionPolicy; p != "7d" {
+		t.Errorf("the local ObjectStore's retentionPolicy is %q, want \"7d\": local keeps a week of "+
+			"point-in-time recovery, a rehearsal of the mechanism rather than an archive", p)
+	}
+
+	ref := store.Spec.Configuration.AzureCredentials.ConnectionString
+	if ref == nil || ref.Name == "" || ref.Key == "" {
+		t.Fatal("the local ObjectStore names no connectionString Secret key; barman's emulator path accepts no other credential")
+	}
+	var secret struct {
+		StringData map[string]string `yaml:"stringData"`
+	}
+	if _, ok := nodes["Secret/"+ref.Name]; !ok {
+		t.Fatalf("the local ObjectStore reads its connection string from Secret %q, which this overlay does not render. "+
+			"It must ship in the same sync as the ObjectStore: a Secret or key seeded later by `make secrets` leaves "+
+			"a synced ObjectStore without its credential, and WAL archiving stops while the Cluster reports Ready.", ref.Name)
+	}
+	decode("Secret/"+ref.Name, &secret)
+	conn := secret.StringData[ref.Key]
+	if conn == "" {
+		t.Fatalf("Secret %q carries no stringData key %q", ref.Name, ref.Key)
+	}
+	fields := map[string]string{}
+	for _, part := range strings.Split(conn, ";") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(part), "="); ok {
+			fields[k] = v
+		}
+	}
+
+	// The emulator knows one account; the copy here must be the one
+	// seed-secrets.sh gives the engine.
+	seed, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "scripts", "k3d", "seed-secrets.sh"))
+	if err != nil {
+		t.Fatalf("reading seed-secrets.sh: %v", err)
+	}
+	seeded := func(name string) string {
+		m := regexp.MustCompile(`(?m)^` + name + `="([^"]+)"$`).FindStringSubmatch(string(seed))
+		if m == nil {
+			t.Fatalf("could not read %s out of seed-secrets.sh; this gate is no longer reading what it claims to", name)
+		}
+		return m[1]
+	}
+	account := seeded("AZURITE_ACCOUNT")
+	if fields["AccountName"] != account || fields["AccountKey"] != seeded("AZURITE_KEY") {
+		t.Errorf("the backup's connection string does not carry the Azurite account and key seed-secrets.sh "+
+			"seeds (account %q); Azurite would refuse every request it signs", account)
+	}
+
+	endpoint, err := url.Parse(fields["BlobEndpoint"])
+	if err != nil || endpoint.Host == "" {
+		t.Fatalf("the backup's connection string has no BlobEndpoint URL (got %q)", fields["BlobEndpoint"])
+	}
+	host := endpoint.Hostname()
+	label, zone, dotted := strings.Cut(host, ".")
+	if strings.Trim(endpoint.Path, "/") != "" || !dotted || label != account || net.ParseIP(host) != nil {
+		t.Fatalf("the backup's BlobEndpoint is %q. It must name the account as its HOST, "+
+			"http://%s.<headless Service>:<port>, with no path. With the account in the path, barman's "+
+			"retention deletes in Azure batches that Azurite answers 400 per object: \"Could not delete "+
+			"backup\", RetentionPolicyFailed on the Cluster, and backups kept forever.", endpoint, account)
+	}
+	if strings.Contains(zone, ".") {
+		t.Errorf("the backup's BlobEndpoint host %q names more than <account>.<Service>; a namespace or cluster "+
+			"domain in it pins the overlay to one namespace, where every other in-mesh address is relative", host)
+	}
+
+	// What makes <account>.<zone> resolve: a headless Service named <zone>
+	// selecting the Azurite pod, which declares hostname <account> and
+	// subdomain <zone>.
+	var service struct {
+		Spec struct {
+			ClusterIP string            `yaml:"clusterIP"`
+			Selector  map[string]string `yaml:"selector"`
+		} `yaml:"spec"`
+	}
+	if _, ok := nodes["Service/"+zone]; !ok {
+		t.Fatalf("the backup's BlobEndpoint host %q needs a headless Service %q for its name to resolve; none is rendered", host, zone)
+	}
+	decode("Service/"+zone, &service)
+	if service.Spec.ClusterIP != "None" {
+		t.Errorf("Service %q has clusterIP %q; only a headless Service publishes the per-pod name %q", zone, service.Spec.ClusterIP, host)
+	}
+
+	var azurite struct {
+		Spec struct {
+			Template struct {
+				Metadata struct {
+					Labels map[string]string `yaml:"labels"`
+				} `yaml:"metadata"`
+				Spec struct {
+					Hostname   string `yaml:"hostname"`
+					Subdomain  string `yaml:"subdomain"`
+					Containers []struct {
+						Name    string   `yaml:"name"`
+						Command []string `yaml:"command"`
+						Args    []string `yaml:"args"`
+						Ports   []struct {
+							ContainerPort int `yaml:"containerPort"`
+						} `yaml:"ports"`
+					} `yaml:"containers"`
+				} `yaml:"spec"`
+			} `yaml:"template"`
+		} `yaml:"spec"`
+	}
+	decode("Deployment/azurite", &azurite)
+	pod := azurite.Spec.Template
+	if len(service.Spec.Selector) == 0 {
+		t.Errorf("Service %q selects nothing", zone)
+	}
+	for k, v := range service.Spec.Selector {
+		if pod.Metadata.Labels[k] != v {
+			t.Errorf("Service %q selects %s=%s, which the Azurite pod does not carry", zone, k, v)
+		}
+	}
+	if pod.Spec.Hostname != account || pod.Spec.Subdomain != zone {
+		t.Errorf("the Azurite pod declares hostname %q and subdomain %q, want %q and %q: without both, %q does not resolve",
+			pod.Spec.Hostname, pod.Spec.Subdomain, account, zone, host)
+	}
+
+	var port bool
+	for _, c := range pod.Spec.Containers {
+		if c.Name != "azurite" {
+			continue
+		}
+		for _, arg := range append(append([]string{}, c.Command...), c.Args...) {
+			if arg == "--disableProductStyleUrl" {
+				t.Error("Azurite runs with --disableProductStyleUrl, which makes it read the account from the path " +
+					"again: the backup's host-style endpoint would then name a container where the account belongs")
+			}
+		}
+		for _, p := range c.Ports {
+			if endpoint.Port() == strconv.Itoa(p.ContainerPort) {
+				port = true
+			}
+		}
+	}
+	if !port {
+		t.Errorf("the backup's BlobEndpoint port %q is not a port the Azurite container serves", endpoint.Port())
 	}
 }
 

@@ -48,10 +48,12 @@
 # TestBackupDestinationSurvivesBarmansEmulatorBranch reimplements that branch
 # over every rendered overlay.
 #
-# CREDENTIALS are a connection string read from a Secret. The NAME below is the
-# contract; locally `make secrets` writes it, in the cloud ESO syncs it from Key
-# Vault. An overlay whose cluster identity uses workload identity instead
-# replaces this block with `inheritFromAzureAD: true`.
+# CREDENTIALS default to the connection string named below, and each shipped
+# overlay replaces the block: the cloud overlay with `inheritFromAzureAD: true`
+# (workload identity), the local overlay with a Secret it renders, whose
+# endpoint names the Azurite account as its HOST. On the path form Azurite
+# refuses the batch deletes retention makes, and backups are kept forever while
+# archiving looks healthy (see the local overlay's ObjectStore patch).
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
@@ -67,5 +69,7 @@ spec:
         name: memql-secrets
         key: AZURE_BLOB_CONNECTION_STRING
   # 30 days of PITR. Presets and overlays may shorten it -- local keeps a week,
-  # because local is a rehearsal of the mechanism rather than an archive.
+  # because local is a rehearsal of the mechanism rather than an archive. The
+  # plugin's sidecar enforces it about every five minutes; a failed pass shows
+  # only as RetentionPolicyFailed events on the Cluster (README, Retention).
   retentionPolicy: "30d"

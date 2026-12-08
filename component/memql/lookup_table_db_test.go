@@ -249,9 +249,14 @@ func TestLookupsReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 	// read makes one read the way the engine makes it, latest or as of a
 	// moment, and returns the ids under prefix it answered and the scans it
 	// issued. noLookups takes every lookup away: the concept-wide collapse, the
-	// reference both lookup places must agree with.
-	read := func(t *testing.T, query, prefix string, asOf *time.Time, state *memorynodes.LookupTableState, noLookups bool) ([]string, []string) {
+	// reference both lookup places must agree with. scope is the Work
+	// destination the reader acts in, "" for MemQL OS.
+	read := func(t *testing.T, scope, query, prefix string, asOf *time.Time, state *memorynodes.LookupTableState, noLookups bool) ([]string, []string) {
 		t.Helper()
+		reader := reader
+		if scope != "" {
+			reader = withWorkScope(t, reader, scope)
+		}
 		eng.SetLookupTableState(state)
 		if noLookups {
 			saved := payloadLookups
@@ -371,13 +376,21 @@ func TestLookupsReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 					q := fmt.Sprintf(query, lookupTermSQL(lookup.field, c.value, lookup.partial))
 					want := append([]string(nil), c.want...)
 					sort.Strings(want)
-					reference, _ := read(t, q, base, c.asOf, nil, true)
+					// A Work destination is read by a session in it: the
+					// destination cut and the row gate admit only that
+					// destination's rows (work_scope.go), so from anywhere
+					// else the read finds none, whatever the lookup.
+					scope := ""
+					if workScopedConcept(concept) && lookup.field == "workScope" {
+						scope = c.value
+					}
+					reference, _ := read(t, scope, q, base, c.asOf, nil, true)
 					require.Equal(t, want, reference, "the concept-wide collapse, the reference: %s (asOf %v)", q, c.asOf)
-					throughIndex, scans := read(t, q, base, c.asOf, nil, false)
+					throughIndex, scans := read(t, scope, q, base, c.asOf, nil, false)
 					require.Equal(t, want, throughIndex, "through the index: %s (asOf %v)", q, c.asOf)
 					require.NotEmpty(t, scans)
 					require.NotContains(t, scans[0], "memory_lookup", "before the switch a lookup reads its index: %s", q)
-					throughTable, scans := read(t, q, base, c.asOf, allLookupKeysReady(), false)
+					throughTable, scans := read(t, scope, q, base, c.asOf, allLookupKeysReady(), false)
 					require.Equal(t, want, throughTable, "through the table: %s (asOf %v)", q, c.asOf)
 					require.NotEmpty(t, scans)
 					require.Contains(t, scans[0], fmt.Sprintf("FROM memory_lookup WHERE (key = %d)", key), "with the switch on the lookup reads its key: %s", q)
@@ -421,11 +434,11 @@ func TestLookupsReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 		}{{nil, []string{both}}, {&between, []string{both, moved}}} {
 			want := append([]string(nil), c.want...)
 			sort.Strings(want)
-			reference, _ := read(t, q, base, c.asOf, nil, true)
+			reference, _ := read(t, "", q, base, c.asOf, nil, true)
 			require.Equal(t, want, reference, "the concept-wide collapse, the reference (asOf %v)", c.asOf)
-			throughIndex, _ := read(t, q, base, c.asOf, nil, false)
+			throughIndex, _ := read(t, "", q, base, c.asOf, nil, false)
 			require.Equal(t, want, throughIndex, "through the indexes (asOf %v)", c.asOf)
-			throughTable, scans := read(t, q, base, c.asOf, allLookupKeysReady(), false)
+			throughTable, scans := read(t, "", q, base, c.asOf, allLookupKeysReady(), false)
 			require.Equal(t, want, throughTable, "through the table (asOf %v)", c.asOf)
 			require.NotEmpty(t, scans)
 			require.Contains(t, scans[0], "INTERSECT", "two keys of the finest grain are read as one intersection")
