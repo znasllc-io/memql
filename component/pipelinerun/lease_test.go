@@ -160,3 +160,44 @@ func TestALostLeaseIsNeverCancelled(t *testing.T) {
 		t.Errorf("a lost lease stops the drive")
 	}
 }
+
+// TestADriveStopsAdmittingWorkAtEveryStopAndAtACleanupFailure: the drive's
+// admission, which every step's executor call carries, closes on a cancel and
+// on a lost lease, and on a cleanup the drive could not confirm, which alone
+// does not stop the drive: it drains what started first (failCleanup).
+func TestADriveStopsAdmittingWorkAtEveryStopAndAtACleanupFailure(t *testing.T) {
+	stopped := func(l *lease) bool {
+		select {
+		case <-l.stop:
+			return true
+		default:
+			return false
+		}
+	}
+	for name, end := range map[string]func(l *lease){
+		"a cancel":     func(l *lease) { l.cancel() },
+		"a lost lease": func(l *lease) { l.lose() },
+	} {
+		l := newLease("r1")
+		if !l.admits() {
+			t.Fatalf("%s: a new drive admits no work", name)
+		}
+		end(l)
+		if l.admits() {
+			t.Errorf("%s: the drive still admits work after it stopped", name)
+		}
+	}
+	dr := &runDriver{lease: newLease("r1")}
+	dr.failCleanup()
+	if dr.lease.admits() || !dr.cleanupFailed.Load() {
+		t.Errorf("an unconfirmed cleanup left the drive admitting work")
+	}
+	if stopped(dr.lease) || dr.lease.isLost() {
+		t.Errorf("an unconfirmed cleanup stopped the drive before it drained what started")
+	}
+	dr.failCleanup() // a second failure closes nothing twice
+	dr.lease.lose()
+	if !stopped(dr.lease) {
+		t.Errorf("the drive's stop after the drain did not stop it")
+	}
+}

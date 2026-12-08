@@ -358,6 +358,10 @@ func (dr *runDriver) drive(ctx context.Context) driveOutcome {
 	defer stopJournal()
 	dr.guardJournal()
 	dr.execCtx, dr.cancelExec = context.WithCancel(context.WithoutCancel(ctx))
+	// Every step this drive hands the executor carries the drive's admission,
+	// so a step still waiting to be handed to a machine or a Job is not handed
+	// over once the drive stops admitting work (failCleanup, runStep's take-back).
+	dr.execCtx = pipelines.WithAdmission(dr.execCtx, dr.lease.admitting)
 	if dr.run.CancelRequested {
 		dr.lease.cancel()
 	}
@@ -414,11 +418,38 @@ func (dr *runDriver) cancelRunner() bool {
 	}
 	if err != nil {
 		dr.log.Warn("pipelines: the runner did not confirm the run's cancel", "error", dr.mask(err.Error()))
-		dr.cleanupFailed.Store(true)
+		dr.failCleanup()
 		dr.lease.lose()
 		return false
 	}
 	return true
+}
+
+// failCleanup records that resources of the run could not be confirmed gone,
+// and stops admitting new work: the run stays unfinished for recovery, which
+// confirms the cleanup again before it starts anything, and this drive drains
+// what is in flight (steer).
+//
+// WHY ADMISSION ENDS HERE AND NOT AT THE STOP AFTER THE DRAIN. The drain waits
+// for every step the workflow has in flight, and a step still waiting to be
+// handed over -- for a free machine of the owner's, for the delay before its
+// next attempt, for a workflow slot -- was in flight to it, so it waited for as
+// long as that wait could last: up to the run's ceiling. On 2026-12-08 a push
+// run's cleanup went unconfirmed while a fleet step's first attempt waited for
+// a busy Mac, and the run stood "in progress" for about five hours with
+// nothing of it running and recovery locked out, holding the push lane for
+// every later run on main. So the waits end at once and nothing more is handed
+// over: an attempt the executor held waiting for a machine is taken back for
+// the drive that carries the run on (runStep), and a step waiting for its delay
+// or a slot is left as its row stands. What has started runs to its answer:
+// that is what the drain is for.
+//
+// Regression tests: TestCleanupFailureTakesBackAFleetStepStillWaitingForAMachine,
+// TestATakenBackRetryIsSentAgainWhereItWasPlaced and
+// TestCleanupFailureEndsAWaitBetweenTwoAttempts.
+func (dr *runDriver) failCleanup() {
+	dr.cleanupFailed.Store(true)
+	dr.lease.closeAdmission()
 }
 
 // steer drives the run up to its verdict. ok is false when the drive must
@@ -531,7 +562,10 @@ func (dr *runDriver) steer(ctx context.Context) (verdict, bool) {
 		// The workflow waits for its active branches. Keep renewing ownership
 		// until their results are journaled, particularly Fleet commands whose
 		// outcome cannot be recovered from a cluster Job. No new work is
-		// admitted while draining, and recovery must still confirm cleanup.
+		// admitted while draining (failCleanup closed admission): a step still
+		// waiting to be handed over was taken back rather than waited for, so
+		// the drain lasts as long as the commands that had started, and
+		// recovery must still confirm cleanup.
 		dr.lease.lose()
 	}
 	if dr.lease.isLost() {
@@ -947,9 +981,9 @@ func (dr *runDriver) decls() []workjournal.StepDecl {
 // stand. It answers why the run cannot be resumed, or "": a step the rows hold
 // and the plan does not is work the run began and could no longer account for.
 //
-// A STEP'S ROW IS IN ONE OF THREE STATES, and each decides what this drive
+// A STEP'S ROW IS IN ONE OF FOUR STATES, and each decides what this drive
 // does with the step (spec 2026-10-28-pipeline-fleet-first-retries-failover-
-// design.md, section 3):
+// design.md, section 3, and the take-back after it):
 //
 //   - FINISHED: the receipt is kept, and the step is not run again.
 //   - ATTEMPT N BEGUN, NO RECORD OF IT: the row is running and its history
@@ -971,6 +1005,16 @@ func (dr *runDriver) decls() []workjournal.StepDecl {
 //     are confirmed gone again (openWork) -- the replica that recorded the
 //     outcome may have stopped before it confirmed them -- and once the row's
 //     nextAttemptAt has come.
+//   - ATTEMPT N TAKEN BACK: the row is running, its history holds attempts 1
+//     to N-1, and its binding names a nextAttemptAt (attemptsOfRow). The drive
+//     that began attempt N stopped admitting work while the attempt waited to
+//     be handed over -- a cleanup it could not confirm (runDriver.takeBack) --
+//     so nothing of it was handed to a machine or a Job. It is sent again as a
+//     NEW effect of attempt N (takenBack; not RecoverOnly, which for a fleet
+//     attempt could only answer the outcome unknown), placed where it was
+//     sent, with no wait: nextAttemptAt only marks the take-back. Nothing of
+//     attempt N-1 is confirmed again: its resources were confirmed gone
+//     before attempt N began.
 //
 // A pending row never began, and its step runs from attempt 1.
 //
@@ -1017,7 +1061,7 @@ func (dr *runDriver) resume(rows []WorkStep) string {
 			return "the journal has no definition for step " + t.step.Key
 		}
 		t.attempt = max(row.Attempt, 1)
-		t.sent, t.betweenAttempts, t.nextAttemptAt, t.placement = false, false, time.Time{}, nil
+		t.sent, t.betweenAttempts, t.takenBack, t.nextAttemptAt, t.placement = false, false, false, time.Time{}, nil
 		t.step.Packages = slices.Clone(row.Packages)
 		t.step.Skip = nil
 		if row.Skip != nil {
@@ -1054,7 +1098,8 @@ func (dr *runDriver) resume(rows []WorkStep) string {
 
 // resumeAttempts lays a running row's attempts over its step's track (resume):
 // the attempt the row names, sent again as a recovery when nothing records its
-// end, or continued from when its end is recorded; and where it was sent.
+// end, sent again as a new effect when it was taken back unsent, or continued
+// from when its end is recorded; and where it was sent.
 func (dr *runDriver) resumeAttempts(t *stepTrack, row WorkStep) string {
 	at, ok := attemptsOfRow(row)
 	if !ok {
@@ -1071,8 +1116,9 @@ func (dr *runDriver) resumeAttempts(t *stepTrack, row WorkStep) string {
 		return fmt.Sprintf("the attempts recorded for step %s are not ones this run's retry rules make", t.step.Key)
 	}
 	t.placement = placement
-	t.sent = !at.ended
+	t.sent = !at.ended && !at.takenBack
 	t.betweenAttempts = at.ended
+	t.takenBack = at.takenBack
 	t.nextAttemptAt = at.next
 	return ""
 }
@@ -1147,10 +1193,14 @@ func (dr *runDriver) adoptRows(rows []WorkStep) {
 		if row.Status == WorkStepRunning {
 			// A history that does not lead to the row's attempt reads as in
 			// flight: the step is settled, never run, so all that matters is
-			// that the runner is told to stop it (reopenFromRows).
+			// that the runner is told to stop it (reopenFromRows). An attempt
+			// taken back was never handed over, so there is nothing of it to
+			// stop; its receipt still names the binding, replacing the
+			// take-back's (historyBinding).
 			rowAt, ok := attemptsOfRow(row)
 			t.betweenAttempts = ok && rowAt.ended
-			t.sent = !t.betweenAttempts
+			t.takenBack = ok && rowAt.takenBack
+			t.sent = !t.betweenAttempts && !t.takenBack
 		}
 		if row.Finished() {
 			t.set(stateFromRow(t.snapshot(), row))
@@ -1305,6 +1355,15 @@ type stepTrack struct {
 	// attempt (attemptsOfRow), so that history is never empty.
 	betweenAttempts bool
 	nextAttemptAt   time.Time
+	// takenBack: the rows say the attempt t names was taken back unsent
+	// (runDriver.takeBack) -- begun, and never handed to a machine or a Job --
+	// so this drive sends it again as a new effect, not a recovery (sent stays
+	// false), at the place it was sent. The row carries the take-back's
+	// nextAttemptAt until a write names the binding again, so the step's next
+	// intent or receipt names one even with no history to restate
+	// (historyBinding). Only the goroutine running or settling the step
+	// touches it.
+	takenBack bool
 	// placement is where the attempt in flight was sent (chooseNext): nil for
 	// a first attempt, which goes where its manifest placed it. For a step a
 	// previous driver began, resume recomputes it from the row's history.
@@ -1324,6 +1383,28 @@ func (t *stepTrack) snapshot() StepState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.state
+}
+
+// historyBinding is base with the step's history restated and no
+// nextAttemptAt: what an attempt's intent and the receipt that ends the step
+// write (recordIntent, settle). For a step with no history it is base itself --
+// for a first attempt's intent nil, exactly what Step has always written --
+// except while the row carries a take-back's binding (takenBack): a write that
+// named no binding would keep its nextAttemptAt, and a takeover would read an
+// attempt in flight as one taken back and send it again rather than recover it.
+// So the history is restated as empty, which replaces the stored binding whole.
+func (t *stepTrack) historyBinding(base map[string]any) map[string]any {
+	attempts := t.snapshot().Attempts
+	if len(attempts) == 0 && t.takenBack {
+		out := maps.Clone(base)
+		if out == nil {
+			out = map[string]any{}
+		}
+		delete(out, bindingNextAttemptAt)
+		out[bindingAttempts] = []any{}
+		return out
+	}
+	return attemptsBinding(base, attempts, time.Time{})
 }
 
 func (t *stepTrack) set(s StepState) {
@@ -1429,7 +1510,9 @@ func (dr *runDriver) buildTracks(plan pipelines.Plan) {
 // cleanup that could not be confirmed stops the drive with nothing more
 // written, and the run stays unfinished for recovery. So does the end of the
 // workflow call that runs the step, during a wait: nothing more is written
-// (beginNextAttempt).
+// (beginNextAttempt). An attempt the executor did not hand over because the
+// drive stopped admitting work meanwhile is taken back (takeBack): the row
+// says so, and the drive that carries the run on sends it again.
 //
 // ONE WRITER: every journal write of the step, every attempt's included, is
 // made here, on the step's own goroutine. The workflow's other writers of a
@@ -1523,6 +1606,10 @@ func (dr *runDriver) runStep(ctx context.Context, t *stepTrack) {
 		if end.kind == endLost {
 			return // the attempt is the replica taking the run over's to re-attach to
 		}
+		if dr.handedNothingOver(end) {
+			dr.takeBack(ctx, t)
+			return
+		}
 		rec := dr.attemptReceipt(end, ceiling, len(step.Artifacts) > 0)
 		if step.Balanced {
 			dr.observe(rec.timings)
@@ -1588,6 +1675,57 @@ func (dr *runDriver) runStep(ctx context.Context, t *stepTrack) {
 	}
 }
 
+// handedNothingOver is whether the executor's answer is the one an attempt is
+// taken back on: pipeline_admission_closed, refused with nothing run, while
+// this drive has in fact stopped admitting work. The executor gives that answer
+// only from a point before anything is handed to a machine or a Job, and never
+// to a recovery (component/pipelines/admission.go). From a drive that still
+// admits work the same answer is not taken to mean that, and is read as any
+// refusal is.
+func (dr *runDriver) handedNothingOver(end stepEnd) bool {
+	res := end.result
+	return end.kind == endResult && res.Status == pipelines.OutcomeRefused && res.Failure != nil &&
+		res.Failure.Code == pipelines.CodeAdmissionClosed && res.AttemptClass == pipelines.AttemptNothingRan &&
+		!dr.lease.admits()
+}
+
+// takeBack returns an attempt the executor never handed over, because this
+// drive stopped admitting work while the attempt waited (failCleanup), to the
+// drive that carries the run on. The row keeps the attempt's number and the
+// records of the attempts before it, and names a nextAttemptAt, which the row of
+// an attempt in flight never does: attemptsOfRow reads that as taken back. The
+// drive that carries the run on sends the same attempt again, as a new effect at
+// the place it was sent (resumeAttempts): not a recovery, since nothing of it
+// exists to re-attach to, and not the next attempt, since it proved nothing
+// about the step.
+//
+// THE ALTERNATIVES, and why not:
+//   - Leaving the row as it was, attempt N in flight: the recovery of a fleet
+//     attempt is an unknown outcome (pipeline_execution_uncertain), so a step
+//     that never started would fail, or spend an attempt when repeatable.
+//   - Recording the attempt as ended with nothing run: it would count toward
+//     the step's attempts and delays, and could exhaust a step for a drive's
+//     cleanup rather than for anything the step did.
+//   - Settling the step: a receipt is final, and the step never ran.
+//
+// A write the journal refuses stops the drive (journalUnavailable) with the row
+// still saying attempt N is in flight, so the drive that carries the run on
+// recovers it, and a fleet attempt's recovery answers pipeline_execution_uncertain
+// as it did before take-backs existed. An engine older than this one reads a
+// taken-back row the same way, since it knows only the other two shapes.
+// Neither is worse than what it replaces.
+//
+// Regression tests: TestCleanupFailureTakesBackAFleetStepStillWaitingForAMachine
+// and TestATakenBackRetryIsSentAgainWhereItWasPlaced.
+func (dr *runDriver) takeBack(ctx context.Context, t *stepTrack) {
+	if err := t.handle.Retrying(ctx, attemptsBinding(nil, t.snapshot().Attempts, dr.d.now())); err != nil {
+		dr.journalUnavailable(t.step.Key, err)
+		return
+	}
+	dr.log.Info("pipelines: a step's attempt was taken back unsent, because the drive stopped admitting work while it waited to be handed over; the drive that carries the run on sends it again",
+		"step", t.step.Key, "attempt", t.attempt)
+}
+
 // continueAttempts carries on a step a previous driver left between two
 // attempts (resume): the attempt t names ended, its record is the history's
 // last, and its resources were confirmed gone before this drive started
@@ -1642,7 +1780,8 @@ func (dr *runDriver) continueAttempts(ctx context.Context, t *stepTrack, policy 
 //     come, so no failure ended it -- the cancel did;
 //   - nothing, when another step's cleanup failed during the wait: the drive
 //     admits no new work and stops for recovery, which starts this step's next
-//     attempt from the row;
+//     attempt from the row. The wait ends at once on it (awaitNextAttempt), so
+//     the drain does not wait out this step's delay;
 //   - last, when the wait outlasted the run (a process that slept through it):
 //     no attempt starts with less than a second of the ceiling left, and the
 //     step ends with the failure whose resources were acknowledged before the
@@ -1680,12 +1819,13 @@ func (dr *runDriver) beginNextAttempt(ctx context.Context, t *stepTrack, next *p
 // written. A failed write stops the drive: an attempt that cannot be recorded
 // must not start.
 func (dr *runDriver) recordIntent(ctx context.Context, t *stepTrack) bool {
-	handle, err := dr.work().StepAttempt(ctx, t.step.Key, t.attempt, attemptsBinding(nil, t.snapshot().Attempts, time.Time{}))
+	handle, err := dr.work().StepAttempt(ctx, t.step.Key, t.attempt, t.historyBinding(nil))
 	if err != nil {
 		dr.journalUnavailable(t.step.Key, err)
 		return false
 	}
 	t.handle = handle
+	t.takenBack = false // the intent named the binding, so the take-back's is gone
 	return true
 }
 
@@ -1743,11 +1883,16 @@ func (dr *runDriver) nextAttempt(step pipelines.Step, policy pipelines.ComputePl
 }
 
 // awaitNextAttempt waits until the next attempt may start, never into the last
-// second of the run's ceiling, and returns early when the drive stops -- the
-// lease's stop channel closes on a cancel and on a lost lease alike -- or when
-// the workflow call that runs the step ends (ctx). The caller reads which, and
-// the ceiling, when it returns. Deps.retryTimer stands in for the timer in a
-// test.
+// second of the run's ceiling, and returns early when the drive stops admitting
+// work -- the lease's admission closes on a cancel, on a lost lease and on a
+// cleanup that could not be confirmed (failCleanup) -- or when the workflow call
+// that runs the step ends (ctx). The caller reads which, and the ceiling, when
+// it returns. Deps.retryTimer stands in for the timer in a test.
+//
+// A cleanup failure ends the wait as well as a stop does because the drive
+// drains before it stops, and the drain waits for this step's goroutine: a
+// wait that ignored it held the drain for the whole delay, up to 900 seconds a
+// retry (TestCleanupFailureEndsAWaitBetweenTwoAttempts).
 func (dr *runDriver) awaitNextAttempt(ctx context.Context, nextAt, ceilingAt time.Time) {
 	now := dr.d.now()
 	wait := min(nextAt.Sub(now), ceilingAt.Add(-time.Second).Sub(now))
@@ -1764,7 +1909,7 @@ func (dr *runDriver) awaitNextAttempt(ctx context.Context, nextAt, ceilingAt tim
 	}
 	select {
 	case <-fired:
-	case <-dr.lease.stop:
+	case <-dr.lease.admitting:
 	case <-ctx.Done():
 	}
 }
@@ -1790,7 +1935,7 @@ func (dr *runDriver) confirmReceiptCleanup(ctx context.Context, exec pipelines.E
 		// A transient ownership-read failure must not let runStep continue to
 		// a successful verdict without having attempted cleanup.
 		if !dr.lease.isLost() {
-			dr.cleanupFailed.Store(true)
+			dr.failCleanup()
 			dr.lease.lose()
 		}
 		return false
@@ -1809,7 +1954,7 @@ func (dr *runDriver) confirmReceiptCleanup(ctx context.Context, exec pipelines.E
 	}
 	if err != nil {
 		dr.log.Warn("pipelines: resource cleanup remains unconfirmed; keeping the run unfinished for recovery", "step", req.StepKey, "error", dr.mask(err.Error()))
-		dr.cleanupFailed.Store(true)
+		dr.failCleanup()
 		return false
 	}
 	return true
@@ -1838,15 +1983,15 @@ func (dr *runDriver) settle(ctx context.Context, t *stepTrack, rec receipt) bool
 		// read as attempt 1 from here on, and an intent with no binding would
 		// keep the stored one, nextAttemptAt included, until the receipt.
 		var err error
-		t.handle, err = dr.work().StepAttempt(ctx, t.step.Key, t.attempt, attemptsBinding(nil, t.snapshot().Attempts, time.Time{}))
+		t.handle, err = dr.work().StepAttempt(ctx, t.step.Key, t.attempt, t.historyBinding(nil))
 		if err != nil {
 			dr.journalUnavailable(t.step.Key, err)
 			return false
 		}
 	}
-	if attempts := t.snapshot().Attempts; len(attempts) > 0 {
-		rec.binding = attemptsBinding(rec.binding, attempts, time.Time{})
-	}
+	// The history, and no next attempt; for a step taken back before any
+	// attempt ended, the empty history that replaces the take-back's binding.
+	rec.binding = t.historyBinding(rec.binding)
 	if rec.result == nil {
 		rec.result = map[string]any{}
 	}

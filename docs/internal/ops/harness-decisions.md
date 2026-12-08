@@ -7317,8 +7317,76 @@ attempt with no record again as recover-only (on the cluster it adopts that Job
 by name; on a machine the outcome is unknown, so a repeatable step continues and
 any other fails `pipeline_execution_uncertain`), continues a recorded attempt at
 the next once its resources are confirmed gone again and `nextAttemptAt` has
-passed, and keeps a finished receipt. A history that does not lead to the row's
-attempt diverges the run rather than guess.
+passed, and keeps a finished receipt. An attempt with no record on a row that
+names a `nextAttemptAt` was taken back unsent (below) and is sent again as a new
+effect. A history that does not lead to the row's attempt diverges the run
+rather than guess.
+
+**A drive that stops admitting work takes back what it had not handed over
+(2026-12-08).** *Trigger:* a cleanup the drive could not confirm
+(`failCleanup`, `component/pipelinerun/driver.go`): a receipt's
+`AcknowledgeReceipt` failed, or so did the confirmation of a cancel. The drive
+then drains, waiting for every step the workflow has in flight so their receipts
+are kept, and stops for recovery. *Evidence:* on 2026-12-08 a push run stood "in
+progress" for about five hours (03:27Z to 08:34Z) after one cleanup went
+unconfirmed, while attempt 1 of a fleet step waited for a busy Mac (a fleet
+step's first attempt waits for capacity until its run's ceiling,
+`dispatchWhenCapacityAvailable`). Nothing else of the run was running, recovery
+could not take it because the drive kept renewing its lease, and the push lane
+held every later run on main. The drain ended only when the Mac re-registered
+and the waiting attempt failed `pipeline_node_lost`; the recovery that followed
+confirmed the cleanup two minutes later. The delay before a retry
+(`awaitNextAttempt`, up to 900 seconds) and the workflow's slot wait had the
+same flaw, and a pool step whose
+fleet preference ran out could create a cluster Job during the drain. *Chosen
+path:* the lease's admission (`lease.admitting`, `lease.go`) closes on the
+cleanup failure as well as on every stop, and every step's executor call
+carries it (`pipelines.WithAdmission`, `component/pipelines/admission.go`). The
+executor answers `pipeline_admission_closed`, refused with nothing run, from each
+point before it hands an attempt over: before routing, before each ask of the
+fleet and during the pause between two, and before a pool step goes on to the
+cluster. It never answers it to a recovery or stops a command that started. The
+driver takes such an attempt back (`takeBack`): the row keeps attempt N and the
+records before it and names a `nextAttemptAt`, a third shape that
+`attemptsOfRow` reads as taken back, and the drive that carries the run on
+sends attempt N again, at its place, as a new effect. The retry delay and the
+slot wait end on the same signal. *Alternatives rejected:* bounding the drain by
+time, because a started fleet command has no recoverable receipt and abandoning
+it loses its outcome; retrying the cleanup inside the drive, because recovery
+already confirms every cleanup before it starts anything; recording the attempt
+as ended with nothing run, which would count toward the step's attempts and
+delays and could exhaust a step over a cleanup; leaving the attempt in flight,
+whose fleet recovery answers `pipeline_execution_uncertain`; a new attempt
+class, which would touch every reader of the ladder for something that is not
+an attempt; and ending the cluster's slot wait on the workbench replica, which
+needs a cross-node protocol change for a wait bounded by other Jobs finishing.
+*Fallback:* a take-back the journal refuses stops the drive with the row still
+in flight, so recovery answers as it did before; an engine older than this one
+reads a taken-back row as in flight, the same way. *Invariant:* nothing is
+handed to a machine or a Job after the drive's admission closes, nothing that
+started is abandoned, and a taken-back attempt is never counted as one that
+ended. A first attempt's take-back leaves a binding with no record, so the next
+intent or receipt of that step names the binding (`historyBinding`) rather than
+keep the marker on an attempt in flight. *Known limits:* an ask of the fleet
+already sent is answered first, within its dispatch timeout (the step's timeout
+plus the clone slack); a cluster step waiting for a slot on the workbench
+replica keeps the drain waiting until it gets one or the run's ceiling ends it;
+a lost lease also closes admission, so a stale replica no longer starts a
+waiting fleet attempt later, but it cannot write, so the replica taking over
+still recovers that attempt as uncertain (that a loss closes admission is
+tested, `TestADriveStopsAdmittingWorkAtEveryStopAndAtACleanupFailure`, but no
+test drives a stale replica's wait end to end); and the resent attempt starts
+its capacity wait and a pool step's preference again from the beginning.
+*Regression tests:*
+`TestCleanupFailureTakesBackAFleetStepStillWaitingForAMachine`,
+`TestATakenBackRetryIsSentAgainWhereItWasPlaced` and
+`TestCleanupFailureEndsAWaitBetweenTwoAttempts`
+(`component/pipelinerun/cleanup_drain_test.go`);
+`TestAFleetWaitForAMachineEndsWhenTheDriveStopsAdmitting`,
+`TestAPoolStepGoesToNoClusterOnceTheDriveStopsAdmitting` and
+`TestNothingIsRoutedOnceTheDriveHasStoppedAdmitting`
+(`integrations/pipelinesteps/admission_test.go`). Operator account:
+[Recovering an interrupted driver](../../public/operate/pipelines-substrate.md#recovering-an-interrupted-driver).
 
 **Retained and temporary.** Retained: each attempt's record, its own log file in
 the Library, and for a machine attempt its own `v1:worker:invocation`, whose

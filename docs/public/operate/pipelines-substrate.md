@@ -345,6 +345,19 @@ before returning a successful verdict or reusing the same probe name.
 Unconfirmed cleanup leaves the run unfinished for recovery. A replacement
 driver retries cleanup from the committed receipt without executing the command
 again. The Job's 30-minute TTL remains a fallback, not evidence of deletion.
+The drive whose cleanup went unconfirmed stops admitting work at once. It still
+waits for the commands that have started to report, so their receipts are kept,
+but it hands nothing new to a machine or a Job, and no longer waits for a step
+that has not been handed over. An attempt waiting for a free machine is taken
+back, and the next driver sends it again (see
+[Recovering an interrupted driver](#recovering-an-interrupted-driver)); a step
+waiting for a slot or for the delay before a retry is left to the next driver,
+which starts it or continues it from its row. The run
+therefore stops being driven once its started commands have reported, and a
+recovering driver picks it up when its lease goes stale. Before 2026-12-08 that
+wait lasted as long as the slowest wait could, up to the run's ceiling: one push
+run stood in progress for hours behind a fleet step waiting for a busy Mac,
+with nothing of it running.
 
 On a cluster with the pipeline queue, the local one included, the runner creates
 each step's Job suspended and Kueue admits it. The quota then counts waiting Jobs as
@@ -1115,6 +1128,19 @@ whose row shows it between two attempts needs no recovery: the new driver
 confirms the ended attempt's resources gone, then starts the next attempt once
 the row's `nextAttemptAt` has passed.
 
+A step whose attempt was taken back needs no recovery either. Its row names
+the attempt and a `nextAttemptAt`, but its `attempts` list stops at the attempt
+before it. The previous driver wrote that when it stopped admitting work, for
+example after a cleanup it could not confirm, while the attempt still waited to
+be handed to a machine or a Job, so nothing of it ran. The new driver sends that
+same attempt again at once, at the place it was sent, as a new effect. It is not
+a recovery, which a fleet attempt could only answer as an unknown outcome, and
+it does not count as another attempt. An engine older than this behaviour reads
+such a row as an attempt in flight and recovers it, as every such step was
+handled before. If the take-back itself cannot be written, the row keeps the
+attempt in flight and the same recovery applies. Commands that had already
+started are never taken back: the drive waits for them before it stops.
+
 The workbench action is `pipelineStepV11` and its receipt acknowledgement is
 `pipelineReceiptAckV3`. Older replicas reject these actions instead of ignoring
 new execution, recovery or cleanup guarantees. V11 carries the saved run's
@@ -1538,6 +1564,7 @@ failed for good.
 | `pipeline_step_disk_exceeded` | failure | The kubelet stopped the step for the disk its pod wrote: its working copy past the workspace's size limit, or the pod's or one container's files past the namespace's ephemeral-storage limit. The working copy, what the containers write anywhere in their own filesystems and their logs all count; a declared cache does not. The message quotes the kubelet's sentence | Write less, or declare a cache for what a tool keeps between runs (Go's build cache otherwise lands in the image's home directory); an operator raises the overlay's limit |
 | `pipeline_step_memory_exceeded` | failure | The kernel's out-of-memory killer stopped a process of the step's command: the step container passed its memory limit, its own `memoryMiB` or the namespace's default. The kubelet's `OOMKilled` is on the pod alone, which goes with its Job, so the message keeps it, with the exit code (137 when the command itself was killed) and the limit the pod showed | Run fewer processes at once (for Go tests, a lower `-p` or `-parallel`), or reserve more with `memoryMiB`, up to the workbench's maximum (`MEMQL_PIPELINES_STEP_MEMORY_MAX_MIB`, 8192 by default) |
 | `pipeline_execution_uncertain` | failure | A prior intent has no recoverable Job or fleet receipt; no replacement effect is started for it, and only a `repeatable` step goes on to a new attempt | Reconcile the original attempt before authorizing new work |
+| `pipeline_admission_closed` | failure | The drive running the step stopped admitting new work while the attempt waited to be handed to a machine or a Job, so nothing ran. The driver takes the attempt back instead of recording it, and it is rarely seen | Nothing: the next driver sends the attempt again |
 | `pipeline_node_lost` | failure | The cluster stopped the step's pod (a drain, a preemption, an eviction) before its command ended; the pod or Job failed with nothing saying why; the Job was deleted while another replica held it; no workbench replica reported the step within its deadline and the 4 minutes 30 seconds past it; or a fleet machine's connection ended before it reported | Re-run the step |
 | `pipeline_step_cancelled` | failure | The step was cancelled: its run was cancelled or superseded, or the drive running it ended | Re-run when ready |
 | `pipeline_no_machine_for_need` | failure | No machine of the owner's that offers the need, allows pipeline steps and is online could take the step, and nothing ran; the machine's own pipelines policy refused it; or a retry's wait for a busy or offline machine ran out | Turn on a machine that has the need and allows pipelines in its `policy.yaml` (listing the repository, when `repos` lists any), or drop the need |

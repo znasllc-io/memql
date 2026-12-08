@@ -679,6 +679,15 @@ const COPY: Record<string, RefusalCopy> = {
     title: "The previous step’s outcome is unknown",
     next: "Check whether it completed before starting another attempt.",
   },
+  pipeline_admission_closed: {
+    // The node driving the run stopped starting new work (it could not confirm
+    // another step's cleanup) while this step waited to be handed to a machine
+    // or a Job.
+    // The driver takes such an attempt back, so this is rarely read; when it
+    // is, it must not send anybody looking for a fault in the step.
+    title: "This step was not started",
+    next: "Nothing ran. The run sends it again when it resumes, so there is nothing to do.",
+  },
   pipeline_secret_missing: {
     title: "A secret this step uses has no value on this cluster",
     next: "The pipeline's owner can store a value under that name, then re-run the step.",

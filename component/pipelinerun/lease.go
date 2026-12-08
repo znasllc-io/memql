@@ -111,14 +111,24 @@ func (i *Integration) driverGate(ctx context.Context, d Deps, key string, fn fun
 
 // lease is one run this node drives: what stops the drive, and why.
 type lease struct {
-	runID     string
-	stop      chan struct{}
-	stopOnce  sync.Once
+	runID    string
+	stop     chan struct{}
+	stopOnce sync.Once
+	// admitting closes when the drive stops admitting new work: at its stop (a
+	// cancel or a lost lease), and earlier, when a step's cleanup could not be
+	// confirmed and the drive only drains (closeAdmission). Every step's
+	// executor call carries it (pipelines.WithAdmission, drive), and so does
+	// every wait of the drive for something new to begin: a workflow slot, the
+	// delay before a retry.
+	admitting chan struct{}
+	admitOnce sync.Once
 	lost      atomic.Bool
 	cancelled atomic.Bool
 }
 
-func newLease(runID string) *lease { return &lease{runID: runID, stop: make(chan struct{})} }
+func newLease(runID string) *lease {
+	return &lease{runID: runID, stop: make(chan struct{}), admitting: make(chan struct{})}
+}
 
 // cancel asks the drive to cancel the run: the runner told to stop, what is
 // unfinished recorded cancelled, the run concluded cancelled. A lease already
@@ -129,12 +139,31 @@ func (l *lease) cancel() {
 	}
 	l.cancelled.Store(true)
 	l.stopOnce.Do(func() { close(l.stop) })
+	l.closeAdmission()
 }
 
 // lose stops the drive without one more write: another replica holds the run.
 func (l *lease) lose() {
 	l.lost.Store(true)
 	l.stopOnce.Do(func() { close(l.stop) })
+	l.closeAdmission()
+}
+
+// closeAdmission ends the drive's admission of new work without stopping the
+// drive: what is in flight drains, and nothing new is handed to a machine or a
+// Job (component/pipelines/admission.go says what the executor does with it).
+// It is the first half of a cleanup failure (runDriver.failCleanup); the stop
+// that follows the drain (steer) closes nothing more.
+func (l *lease) closeAdmission() { l.admitOnce.Do(func() { close(l.admitting) }) }
+
+// admits reports whether the drive still admits new work.
+func (l *lease) admits() bool {
+	select {
+	case <-l.admitting:
+		return false
+	default:
+		return true
+	}
 }
 
 func (l *lease) isLost() bool { return l.lost.Load() }

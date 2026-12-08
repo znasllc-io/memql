@@ -1767,6 +1767,15 @@ that runs out counts as nothing ran, and after a move no other machine is tried:
 the cluster follows where the policy allows it, and otherwise the step fails.
 Every attempt counts against the run's ceiling, and no step makes more than 8.
 
+An attempt that was never handed over does not count. When the agent driving a
+run stops taking on new work, because it could not confirm that an earlier
+step's resources were released, an attempt still waiting for a machine is taken
+back: the next driver sends that same attempt again, to the place it was going,
+as soon as it takes the run over
+([Recovering an interrupted driver](pipelines-substrate.md#recovering-an-interrupted-driver)).
+A step still waiting for a slot or for the delay before its next attempt is left
+to the next driver too, which starts or continues it as it would have.
+
 **Machines whose connection dropped.** A fleet machine's step ends with its
 connection: Cockpit stops the step when the stream to the cluster is lost, and
 the attempt is an unknown outcome. So placement prefers machines whose
