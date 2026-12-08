@@ -359,6 +359,8 @@ patches:
       # an emulator and a real account:
       #
       #   Azurite (here)    http://azurite:10000/<account>/<container>
+      #                     (the URL barman reads; its client follows the
+      #                     connection string below, which is host-style)
       #   real Azure Blob   https://<account>.blob.core.windows.net/<container>/
       #
       # This comment used to describe `azure://<container>/` as "the form
@@ -379,8 +381,38 @@ patches:
       - op: replace
         path: /spec/configuration/destinationPath
         value: "http://azurite:10000/devstoreaccount1/memql-db-backups"
+      # RETENTION DELETES IN BATCHES, AND AZURITE TAKES A BATCH ONLY WHEN THE
+      # ACCOUNT IS THE HOST. The week below is enforced by the plugin sidecar,
+      # which runs barman-cloud-backup-delete every five minutes, and barman
+      # deletes through Azure's Blob Batch API. The Azure SDK writes each
+      # sub-request of a batch as /<container>/<blob>; Azurite refuses one that
+      # does not begin with the batch request's own path, which on the engine's
+      # path-style endpoint (memql-secrets, http://azurite:10000/<account>) is
+      # /<account>/<container>. So every delete answered 400, barman logged
+      # "Could not delete backup", the Cluster collected RetentionPolicyFailed
+      # warnings, and nothing was ever deleted: by 2026-12-08, 43 days and
+      # 212 GiB of WAL and base backups for a 1.6 GiB database had filled the
+      # laptop's disk. Archiving worked throughout, because single-blob uploads
+      # take either endpoint.
+      #
+      # This credential names the account as the endpoint's HOST
+      # (http://devstoreaccount1.azurite-blob:10000), the shape real Azure Blob
+      # has; azurite.yaml renders it and says what makes the name resolve. The
+      # destinationPath above stays as it is: on the emulator branch barman
+      # reads only the container from it (the segment after the account), and
+      # its client goes wherever the connection string points. The Secret is
+      # rendered here rather than seeded by `make secrets`, so it arrives in the
+      # same sync as this patch. TestLocalBackupRetentionCanDeleteOnAzurite.
+      - op: replace
+        path: /spec/configuration/azureCredentials
+        value:
+          connectionString:
+            name: memql-db-backup-azurite
+            key: AZURE_BLOB_CONNECTION_STRING
       # A week, not thirty days: local is a rehearsal of the mechanism, not an
-      # archive.
+      # archive. Enforced by the sidecar within five minutes of a backup ageing
+      # out; `kubectl get events -n memql --field-selector
+      # reason=RetentionPolicyFailed` is empty when it works.
       - { op: replace, path: /spec/retentionPolicy, value: "7d" }
 
   # -------------------------------------------------------------------------
