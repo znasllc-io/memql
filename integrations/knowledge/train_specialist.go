@@ -224,13 +224,17 @@ func collectExistingCorpus(ctx context.Context, execute func(context.Context, st
 	return out, nil
 }
 
-// resetStaleAfterRefresh zeroes staleSignalCount and stamps lastSeededAt after
-// a successful refresh. Best-effort.
+// resetStaleAfterRefresh records a finished refresh on the domain's catalog
+// row through the seeder's own stamp (stampDomainSeeded): lastSeededAt, and
+// staleSignalCount zeroed. Without it the planner's refresh sweep reads the
+// domain as due again as soon as the refresh's six-hour claim lapses.
+//
+// Best-effort, as before: the trainer's chunks are already written, so a
+// failed stamp is logged rather than failing the training goal. Until the
+// mutation was declared this call always failed here, which is why
+// domain_stamp_test.go now resolves the statement against the real DSL.
 func (i *Integration) resetStaleAfterRefresh(ctx context.Context, domainId string) {
-	q := fmt.Sprintf(`mutation mutationResetStaleAfterRefresh(domainId:%s, lastSeededAt:%s)`,
-		langparser.QuoteString(domainId),
-		langparser.QuoteString(time.Now().UTC().Format(time.RFC3339)))
-	if _, err := i.engine.Execute(ctx, q); err != nil {
+	if err := i.stampDomainSeeded(ctx, domainId); err != nil {
 		i.Logger.Warn("trainSpecialist: resetStaleAfterRefresh failed",
 			"component", "knowledge.train", "domainId", domainId, "error", err)
 	}

@@ -1086,6 +1086,20 @@ func TestOnlyAllowlistedPackagesStampInternalOrigin(t *testing.T) {
 		// TestTheStampNeverEscapesItsCall counts the site with comments
 		// stripped.
 		"integrations/compose": "the Materializer's writers -- the stamp opens its @serverOnly mutations (the composition writers, and createLibraryFile once its key is held to the caller's own library/{owner}/ prefix) and changes no actor, so the composite owner tier still decides every row and a caller can only ever write their own (epic memql#4977)",
+
+		// The knowledge seeder's freshness stamp. stampDomainSeeded executes ONE
+		// fixed statement -- markKnowledgeDomainSeeded with a quoted domain id --
+		// INLINE on the marked context and never returns it, so no later frame
+		// inherits the stamp. It changes no actor and writes only lastSeededAt
+		// and staleSignalCount on an EXISTING catalog row (the update contract
+		// refuses a missing one). Its context can be request-derived: any
+		// signed-in caller may ask for seedDomainContent, which ends in this
+		// stamp. That is why the exception is bounded to the one site below,
+		// and why it grants nothing: the stamp records a seed or refresh its
+		// caller already caused. @serverOnly exists only so no client calls the
+		// stamp free-standing on a public-tier catalog row
+		// (integrations/knowledge/domain_stamp_db_test.go).
+		"integrations/knowledge": "the knowledge seeder's freshness stamp -- one fixed markKnowledgeDomainSeeded statement executed inline on a context that is never returned; it changes no actor and only records, on an existing catalog row, a seed or refresh its caller already ran",
 	}
 
 	// The wire path. These must never appear, allowlist or not: every handler
@@ -1105,6 +1119,12 @@ func TestOnlyAllowlistedPackagesStampInternalOrigin(t *testing.T) {
 	selectionStamps := seen["integrations/installation"]
 	if len(selectionStamps) != 1 || !strings.HasPrefix(selectionStamps[0], "integrations/installation/selection.go:") {
 		t.Errorf("installation internal admission must remain the single selection.go stamp: %v", selectionStamps)
+	}
+	// The knowledge exception is the same shape: one reviewed inline stamp in
+	// stampDomainSeeded. A second stamp in the package needs its own review.
+	knowledgeStamps := seen["integrations/knowledge"]
+	if len(knowledgeStamps) != 1 || !strings.HasPrefix(knowledgeStamps[0], "integrations/knowledge/seed_domain_content.go:") {
+		t.Errorf("the knowledge exception admits only stampDomainSeeded's single inline stamp in seed_domain_content.go: %v", knowledgeStamps)
 	}
 
 	for _, dir := range sortedKeys(seen) {

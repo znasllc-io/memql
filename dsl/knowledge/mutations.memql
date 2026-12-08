@@ -31,10 +31,64 @@ mutation documentChunk createDocumentChunk {
   }
 }
 
-// mutationMarkKnowledgeDomainSeeded, mutationUpdateDocumentValidation, and
-// mutationUpdateDocumentEmbeddingStatus used to have dead stub headers here
-// (restructure-script artifacts): none of the three is declared in this
-// file, or anywhere in dsl/knowledge/. Removed.
+// mutationUpdateDocumentValidation and mutationUpdateDocumentEmbeddingStatus
+// used to have dead stub headers here (restructure-script artifacts): neither
+// is declared in this file, or anywhere in dsl/knowledge/. Removed.
+
+// ---- markKnowledgeDomainSeeded ----
+
+// markKnowledgeDomainSeeded -- the freshness stamp a seed or a refresh leaves.
+//
+// The planner's refresh sweep (integrations/planner/refresh_cron.go, its
+// decision in knowledgeRefreshDue) reads `lastSeededAt`, and an absent stamp
+// reads as DUE. Until this mutation was declared, both writers named it, or a
+// sibling, and neither existed: the seeder's step failed under `on error
+// continue` and the trainer's reset logged a warning. So a domain opted into
+// a cadence was due again as soon as each refresh's six-hour claim lapsed,
+// and opened a training goal every six hours instead of every
+// refreshCadenceDays.
+//
+// ONE MUTATION FOR BOTH WRITERS. A seed rewrites the corpus the same way a
+// refresh does, so both stamp the time and zero `staleSignalCount` (the
+// signals observed since the corpus was last rewritten). The engine's `now`
+// supplies the time; a caller cannot back-date or post-date it.
+//
+// UPDATE ONLY. The update contract refuses a row that does not exist, so a
+// stamp never creates a catalog row. Creating catalog rows stays the decision
+// the knowledgeDomain header records: `createKnowledgeDomain` is deliberately
+// undeclared, and an engine-only build seeds content for domains that have no
+// catalog row, where this stamp is refused and the seed workflow continues.
+//
+// @serverOnly. `v1:knowledge:knowledgeDomain` sits on the public tier, so a
+// client-reachable write would let any signed-in caller move a domain's
+// refresh clock. Its two callers are bounded operations inside the seed and
+// train workflows (integrations/knowledge stampDomainSeeded), which stamp
+// internal origin for this one write.
+//
+// Nothing in this repository increments `staleSignalCount`; the stale-event
+// path (knowledgeRefreshEligible) fires only for a count a product wrote.
+//
+// Tests: integrations/knowledge/domain_stamp_test.go (the statement resolves
+// and passes only declared arguments) and domain_stamp_db_test.go (the stamp
+// lands, and creates nothing).
+
+/// Record that a knowledge domain's corpus was just seeded or refreshed: stamps lastSeededAt with
+/// the engine's time and zeroes staleSignalCount. Update only -- a domain with no catalog row is
+/// refused, never created. Server-only rather than scoped to actor.userId: a catalog domain is the
+/// cluster's shared row with no owner field, so there is no actor.userId to scope the write to,
+/// and the stamp is called only by the seed and train workflows.
+@serverOnly
+mutation knowledgeDomain markKnowledgeDomainSeeded {
+  args {
+    /// Bare id of the v1:knowledge:knowledgeDomain whose corpus was rewritten.
+    domainId  string!
+  }
+  update {
+    id: args.domainId
+    lastSeededAt: now
+    staleSignalCount: 0
+  }
+}
 
 // ---- mutations/v1/knowledge/writeKnowledgeChunk.memql ----
 

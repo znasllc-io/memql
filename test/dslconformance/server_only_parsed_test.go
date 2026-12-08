@@ -2095,6 +2095,12 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 		// actor.userId scoping would omit other owners; the native refresh entry
 		// refuses client origin and each opened goal retains its selected owner.
 		{Path: "knowledge/queries.memql", Name: "knowledgeDomainsDueRefresh"}: true,
+		// The freshness stamp that sweep reads. knowledgeDomain is on the public
+		// tier, so a client-reachable stamp would let any signed-in caller move a
+		// domain's refresh clock. Only the seed and train workflows' bounded
+		// operations write it, stamping internal origin for that one write
+		// (integrations/knowledge stampDomainSeeded, domain_stamp_db_test.go).
+		{Path: "knowledge/mutations.memql", Name: "markKnowledgeDomainSeeded"}: true,
 
 		// Indexers attest to verified source content and classifier receipts.
 		// Caller-scoping prevents cross-owner writes but cannot prevent an

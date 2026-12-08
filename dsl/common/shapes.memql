@@ -66,21 +66,6 @@ shape documentChunk documentChunkFull {
   row.createdAt
 }
 
-// ---- shapes/v1/common/knowledgedomainFull.memql ----
-
-// Source + cadence + freshness fields (`source`, `refreshCadenceDays`,
-// `lastSeededAt`, `seederRecipeVersion`) are required by:
-//   - integrations/agent/replier.go citation registry (reads source)
-//   - integrations/planner/refresh_cron.go domainIsDue (reads
-//     lastSeededAt, seederRecipeVersion, refreshCadenceDays)
-//   - the frontend's useKnowledgeDomains hook (surfaces source,
-//     refreshCadenceDays, lastSeededAt to the Knowledge panel)
-// Without these in the projection, downstream consumers silently
-// get empty values and fall back to defaults that mask the real
-// configuration. The shape parser does NOT accept `//` comments
-// inside the @template({...}) literal -- keep all rationale in
-// the leading comment block above the function.
-
 // =============================================================================
 // Trait shapes -- concept-agnostic row scaffolds
 // =============================================================================
