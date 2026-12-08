@@ -117,7 +117,12 @@ const (
 	CodeStepCancelled    = "pipeline_step_cancelled"
 	CodeNodeLost         = "pipeline_node_lost"
 	// Prior execution lacks a recoverable receipt; repeating may duplicate effects.
-	CodeExecutionUncertain  = "pipeline_execution_uncertain"
+	CodeExecutionUncertain = "pipeline_execution_uncertain"
+	// The drive running the step stopped admitting new work while the attempt
+	// waited to be handed to a machine or a Job, so nothing of it was handed over
+	// and nothing ran (admission.go). Never a step's receipt: the driver takes the
+	// attempt back, and the drive that carries the run on sends it again.
+	CodeAdmissionClosed     = "pipeline_admission_closed"
 	CodeArtifactTooLarge    = "pipeline_artifact_too_large"
 	CodeArtifactUnavailable = "pipeline_artifact_unavailable"
 	CodeArtifactMissing     = "pipeline_artifact_missing"
@@ -206,6 +211,7 @@ var codeClasses = map[string]Class{
 	CodeStepCancelled:       ClassFailure,
 	CodeNodeLost:            ClassFailure,
 	CodeExecutionUncertain:  ClassFailure,
+	CodeAdmissionClosed:     ClassFailure,
 	CodeArtifactTooLarge:    ClassFailure,
 	CodeArtifactUnavailable: ClassFailure,
 	CodeIsolationUnenforced: ClassFailure,

@@ -1,5 +1,6 @@
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 // The Materializer's own settings, in their own versioned store.
 //
@@ -109,7 +110,7 @@ export class LocalMaterializerSettingsStore implements MaterializerSettingsStore
 
   load(): MaterializerSettings {
     try {
-      const raw = this.store?.getItem(STORAGE_KEY) ?? null;
+      const raw = readAccountStorage(this.store, STORAGE_KEY);
       if (!raw) return { ...DEFAULT_MATERIALIZER_SETTINGS };
       return sanitizeSettings(JSON.parse(raw));
     } catch {
@@ -119,7 +120,7 @@ export class LocalMaterializerSettingsStore implements MaterializerSettingsStore
 
   save(next: MaterializerSettings): void {
     try {
-      this.store?.setItem(STORAGE_KEY, JSON.stringify(sanitizeSettings(next)));
+      writeAccountStorage(this.store, STORAGE_KEY, JSON.stringify(sanitizeSettings(next)));
     } catch {
       // A preference that could not be saved is a preference that does
       // not persist. It is not a reason to fail the interaction that

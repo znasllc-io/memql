@@ -8,6 +8,11 @@ const accounts = ["self", "acme", "other"].map((id) => accountFromRow({ id, name
 const access = (scope: Partial<ProfileAccess>): ProfileAccess => ({ userId: "me", primaryEmail: "me@example.test", role: "owner", roleName: "Owner", rank: 999, ...scope });
 
 describe("organization defaults from verified access", () => {
+  it("uses the session's account before staff and membership heuristics", () => {
+    expect(defaultOrganization(accounts, access({ primaryStaff: true, accountIds: ["self", "acme"], sessionAccountId: "acme", sessionAccountSetBy: "chosen" }))).toBe("acme");
+    expect(defaultOrganization(accounts, access({ accountIds: ["self", "acme"], sessionAccountId: "self", sessionAccountSetBy: "default" }))).toBe("self");
+    expect(defaultOrganization(accounts.slice(1), access({ sessionAccountId: "self", sessionAccountSetBy: "chosen" }))).toBe("");
+  });
   it("defaults operators to the cluster organization regardless of list order or other accounts", () => {
     expect(defaultOrganization([...accounts].reverse(), access({ everyAccount: true }))).toBe("self");
     expect(defaultOrganization(accounts, access({ everyAccount: true }))).toBe("self");

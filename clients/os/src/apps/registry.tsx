@@ -697,6 +697,9 @@ const profile: OsAppManifest = {
   logsSection: "logs",
   sections: [
     { id: "profile", name: "Profile" },
+    // The roster removes this for one-account and old-engine sessions. Keeping
+    // it in manifest order puts the shell's own account list beside Profile.
+    { id: "accounts", name: "Accounts" },
     { id: "devices", name: "Passkeys and sessions" },
     { id: "tokens", name: "Access tokens" },
     { id: "appearance", name: "Appearance" },

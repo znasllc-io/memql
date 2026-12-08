@@ -835,6 +835,7 @@ func (a *App) integrationsIdentity() {
 	a.ensureOwnerRecoveryKey(context.Background(), store)
 
 	a.startAuthActivityRetention(cfg)
+	a.startSessionAccountRetention(cfg)
 }
 
 // startAuthActivityRetention arms the daily hard-delete over

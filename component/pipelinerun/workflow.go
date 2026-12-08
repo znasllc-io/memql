@@ -579,11 +579,14 @@ func (h *pipelineWorkflowHost) Invoke(ctx context.Context, capability string, ar
 		if t.finished() {
 			return map[string]any{"status": string(t.snapshot().Status)}, nil
 		}
+		// A step waiting for a slot was never begun, so a drive that stops
+		// admitting work (a stop, or a cleanup it could not confirm) leaves it for
+		// the drive that carries the run on rather than wait for a slot to free.
 		select {
 		case h.slots <- struct{}{}:
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-h.dr.lease.stop:
+		case <-h.dr.lease.admitting:
 			return nil, nil
 		}
 		defer func() { <-h.slots }()
@@ -593,6 +596,8 @@ func (h *pipelineWorkflowHost) Invoke(ctx context.Context, capability string, ar
 		}
 		// A cleanup failure stops admission but must not cancel the workflow's
 		// sibling contexts: their completed receipts still need to be saved.
+		// What had not been handed over when admission closed was taken back
+		// (runStep), so the drain waits only for commands that had started.
 		// steer refuses a verdict once every active branch has drained.
 		return map[string]any{"status": string(t.snapshot().Status)}, nil
 	default:

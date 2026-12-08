@@ -8,6 +8,7 @@
 import { SITE_PERIODS, isPeriod, type Period } from "../../kit/statistics/period";
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /** Overview is the fixed landing section; Settings and Logs stay in the window chrome. */
 export const DEPLOYABLES_SECTIONS: OsAppSection[] = [
@@ -106,7 +107,7 @@ export class LocalDeployablesSettingsStore implements DeployablesSettingsStore {
 
   load(): DeployablesSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_DEPLOYABLES_SETTINGS };
       return sanitizeDeployablesSettings(JSON.parse(raw));
     } catch {
@@ -118,7 +119,7 @@ export class LocalDeployablesSettingsStore implements DeployablesSettingsStore {
 
   save(settings: DeployablesSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

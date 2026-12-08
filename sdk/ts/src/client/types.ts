@@ -100,6 +100,11 @@ export interface AccessSummary {
   // whether somebody is cluster staff. It follows the person's stored role,
   // not the role a badge's ceiling bounds this session to.
   primaryStaff: boolean;
+  // Optional together: an engine that predates session accounts reports
+  // neither, and a client must not turn that into "this person has no
+  // accounts". Empty values can still arrive when account resolution failed.
+  sessionAccountId?: string;
+  sessionAccountSetBy?: string;
 }
 
 // AccessGroup is one group the caller belongs to.
@@ -669,6 +674,8 @@ export function accessSummaryFromWire(p: MyAccessResultPayload | undefined): Acc
     // than false.
     everyAccount: p.everyAccount === true,
     primaryStaff: p.primaryStaff === true,
+    ...(typeof p.sessionAccountId === "string" ? { sessionAccountId: p.sessionAccountId } : {}),
+    ...(typeof p.sessionAccountSetBy === "string" ? { sessionAccountSetBy: p.sessionAccountSetBy } : {}),
   };
 }
 

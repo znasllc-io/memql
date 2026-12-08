@@ -43,6 +43,18 @@ import (
 //
 // None of these waits ever cancels or shortens a command that has started: a
 // wait is for admission, and a started command is bounded by its own timeout.
+//
+// EVERY WAIT ENDS WHEN THE DRIVE STOPS ADMITTING WORK (pl.WithAdmission), before
+// the next ask and during the pause between two: the attempt answers
+// pipeline_admission_closed, nothing ran, and the driver takes it back for the
+// drive that carries the run on. A drive whose cleanup of another step went
+// unconfirmed drains what it has in flight before it stops, and a first attempt
+// waiting here was in flight to it: on 2026-12-08 a push run stood "in progress"
+// for about five hours while one waited for a busy Mac, holding the push
+// lane for every later run (TestAFleetWaitForAMachineEndsWhenTheDriveStopsAdmitting).
+// An ask already sent is answered first (KNOWN LIMIT: it is bounded by the
+// dispatch's own timeout); a command it started runs, which is what the drain
+// is for.
 func (f *Fleet) dispatchWhenCapacityAvailable(ctx context.Context, req pl.StepRequest, run *StepRun, token string, capture *Capture, chunk func(*nodev1.WorkerForwardStream), started func(worker.AttemptStarted)) (worker.Result, *pl.StepResult, error) {
 	deadline, deadlineErr := time.Parse(time.RFC3339Nano, run.RunDeadline)
 	ownTimeout := run.TimeoutSeconds
@@ -75,6 +87,10 @@ func (f *Fleet) dispatchWhenCapacityAvailable(ctx context.Context, req pl.StepRe
 	for {
 		if ctx.Err() != nil {
 			res := stoppedResult(ctx)
+			return worker.Result{}, &res, nil
+		}
+		if pl.AdmissionClosed(ctx) {
+			res := admissionClosed()
 			return worker.Result{}, &res, nil
 		}
 		if deadlineErr == nil {
@@ -210,6 +226,10 @@ func (f *Fleet) dispatchWhenCapacityAvailable(ctx context.Context, req pl.StepRe
 		case <-ctx.Done():
 			timer.Stop()
 			res := stoppedResult(ctx)
+			return worker.Result{}, &res, nil
+		case <-pl.AdmissionStopped(ctx):
+			timer.Stop()
+			res := admissionClosed()
 			return worker.Result{}, &res, nil
 		case <-timer.C:
 		}

@@ -542,6 +542,7 @@ const (
 	CodePipelineRunnerUnavailable      = "pipeline_runner_unavailable"
 	CodePipelineExecutorError          = "pipeline_executor_error"
 	CodePipelineExecutionUncertain     = "pipeline_execution_uncertain"
+	CodePipelineAdmissionClosed        = "pipeline_admission_closed"
 	CodePipelineSecretMissing          = "pipeline_secret_missing"
 	CodePipelineDisconnected           = "pipeline_disconnected"
 	CodePipelineBranchInvalid          = "pipeline_branch_invalid"

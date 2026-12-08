@@ -15,13 +15,12 @@ import (
 // aiResponseCache memoises LLM call results so repeated invocations
 // of the same template + provider + fully-rendered prompt return
 // instantly. Hash-keyed (so "thanks!" vs "thanks" miss each other --
-// the new vector-classification cache primitive in Phase 1 of the
-// llm-driven-decisions plan addresses that for high-redundancy
-// classification calls).
+// the semantic cache in ai_semantic_cache.go addresses that for
+// high-redundancy classification calls).
 //
-// Phase-0 instrumentation: atomic counters + a Stats() snapshot + a
-// background log emitter so we can baseline hit rates over a week
-// of dev usage.
+// Instrumentation: atomic counters + a Stats() snapshot + a background
+// log emitter, beside the Prometheus counters
+// (docs/public/ai/llm-cost-control.md).
 //
 // BOUNDED since memql#4124. It was an unbounded map whose only eviction
 // was lazy: an expired entry was deleted when a read happened to land on

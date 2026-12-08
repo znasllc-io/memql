@@ -10,9 +10,6 @@
               "a"
             ],
             "documentId": "s-documentId",
-            "documents": [
-              "a"
-            ],
             "domainId": "s-domainId"
           },
           "topic": "automation.invocation.knowledgeEmbedDomainWorkflow"
@@ -26,13 +23,6 @@
             "name": "knowledgeEmbedSelectedChunk"
           },
           {
-            "args": {
-              "documentId": "a"
-            },
-            "kind": "builtin",
-            "name": "knowledgeRollupSelectedDocument"
-          },
-          {
             "kind": "builtin",
             "name": "knowledgeEmbeddingReceipts"
           }
@@ -41,7 +31,6 @@
           "output": {
             "already": 0,
             "documentId": "s-documentId",
-            "documentsRolledUp": 0,
             "domainId": "s-domainId",
             "embedded": 0,
             "failed": 0,
@@ -60,9 +49,6 @@
               "a"
             ],
             "documentId": "s-documentId",
-            "documents": [
-              "a"
-            ],
             "domainId": "s-domainId"
           },
           "topic": "automation.invocation.knowledgeEmbedDomainWorkflow"
@@ -76,13 +62,6 @@
             "name": "knowledgeEmbedSelectedChunk"
           },
           {
-            "args": {
-              "documentId": "a"
-            },
-            "kind": "builtin",
-            "name": "knowledgeRollupSelectedDocument"
-          },
-          {
             "kind": "builtin",
             "name": "knowledgeEmbeddingReceipts"
           }
@@ -91,7 +70,6 @@
           "output": {
             "already": 0,
             "documentId": "s-documentId",
-            "documentsRolledUp": 0,
             "domainId": "s-domainId",
             "embedded": 0,
             "failed": 0,

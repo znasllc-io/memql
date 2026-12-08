@@ -93,7 +93,10 @@ concept documentChunk {
 // each mirroring the OS app manifest floor that until now was presentation
 // pretending to be a gate (D6: @requiresRank gates WHO MAY CALL; @rowAuthz
 // still decides WHICH ROWS come back -- and here the answer to the second
-// question is "all of them, to everyone who may ask").
+// question is "all of them, to everyone who may ask"). `knowledgeDomainById`
+// carries no floor, because an agent's citations read it for everyone the
+// agent answers; its shape is the narrowing, the label fields and never the
+// account tag.
 //
 // THIS RULING IS FOR THIS CONCEPT ONLY. The sibling `v1:knowledge:documentChunk`
 // stays undeclared: it holds corpus TEXT rather than a catalog entry, it is

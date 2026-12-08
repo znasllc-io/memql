@@ -34,3 +34,18 @@ shape knowledgeDomain knowledgeDomainFull {
   accountId
   row.createdAt
 }
+
+/// What a knowledge domain is called: the fields a citation and a bridge prompt
+/// name it by (knowledgeDomainById). `source` is the citation class the agent
+/// replier keys its wording on (llmSeeded, appStructure, ...).
+///
+/// Never `accountId`. This shape is read with no rank floor, for everyone an
+/// agent answers; which client a domain was trained for is read through
+/// knowledgeDomainFull (writer) and domainsForAccount (admin) only.
+@row
+shape knowledgeDomain knowledgeDomainLabel {
+  row.id
+  name
+  description
+  source
+}

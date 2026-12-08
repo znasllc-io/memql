@@ -725,6 +725,43 @@ kubectl get backup manual-backup -n memql -w   # -> phase: completed
 
 A nightly `ScheduledBackup` runs the same path unattended.
 
+### How long backups are kept
+
+A week. The `ObjectStore` declares `retentionPolicy: "7d"`, and the barman-cloud
+plugin's sidecar on the primary enforces it about every five minutes: a base
+backup older than the week, and the WAL that only it needed, is deleted from
+Azurite. A restore reaches back to the oldest base backup still kept, so a
+`targetTime` before it cannot be restored. The cloud keeps 30 days the same
+way.
+
+Two reads say whether it is working:
+
+```bash
+# The oldest point a restore can reach: about a week ago when retention works.
+kubectl get objectstore memql-db-backup -n memql \
+  -o jsonpath='{.status.serverRecoveryWindow.memql-db.firstRecoverabilityPoint}{"\n"}'
+
+# Empty when retention works.
+kubectl get events -n memql --field-selector reason=RetentionPolicyFailed
+```
+
+`make status` reports neither: its `archiving:` line is about WAL archiving,
+which keeps working when deleting fails. When old backups remain, the sidecar's
+log has barman's own reason:
+
+```bash
+kubectl logs -n memql -l cnpg.io/cluster=memql-db,cnpg.io/instanceRole=primary \
+  -c plugin-barman-cloud --tail=500 | grep -i retention
+```
+
+Until 2026-12-08 every deletion failed and nothing was ever removed: one laptop
+held 43 days and 212 GiB of backups for a 1.6 GiB database before its disk
+filled. barman deletes through Azure's Blob Batch API, and Azurite accepts a
+batch only when the account is the endpoint's host, which is the third setting
+in the note at the end of this section. A cluster that synced the fix deletes
+everything older than the week on the sidecar's next pass, and that is
+permanent: point-in-time recovery to any earlier moment goes with it.
+
 ### Restore into a scratch Cluster
 
 Recovery is a **new Cluster** bootstrapped from the object store — never an
@@ -764,16 +801,27 @@ kubectl delete cluster memql-db-scratch -n memql       # tear the scratch copy d
 Add `bootstrap.recovery.recoveryTarget.targetTime: "<RFC3339>"` to restore to a
 point in time rather than to the latest backup.
 
-> **Two local-only settings make this work, and both look like noise.** The
-> `ObjectStore`'s `destinationPath` carries the account as the first path
-> segment (`http://azurite:10000/devstoreaccount1/...`), where the cloud form
-> carries it in the hostname
+> **Three local-only settings make this work, and all of them look like
+> noise.** The `ObjectStore`'s `destinationPath` carries the account as the
+> first path segment (`http://azurite:10000/devstoreaccount1/...`), where the
+> cloud form carries it in the hostname
 > (`https://<account>.blob.core.windows.net/<container>/`) — host first in
 > both, never a container-only `azure://<container>/` shape (memql#4496).
 > And the azurite Deployment passes `--skipApiVersionCheck`,
 > because Azurite refuses the `x-ms-version` barman's SDK sends. Without either
 > one there are simply no backups, and **the Cluster still reports Ready** —
 > which is why `TestLocalBackupsCanActuallyReachAzurite` asserts both.
+>
+> The third is for deleting. The backup's credential is the overlay's own
+> Secret, `memql-db-backup-azurite`, whose connection string names the account
+> as the endpoint's host (`http://devstoreaccount1.azurite-blob:10000`) rather
+> than the path the engine's string in `memql-secrets` uses. barman reads only
+> the container from `destinationPath` and sends its requests wherever the
+> connection string points; on the path form, Azurite refuses every batch
+> delete with a 400, so backups are taken and never removed while archiving
+> looks healthy. The name resolves because the Azurite pod declares hostname
+> `devstoreaccount1` under the headless Service `azurite-blob`.
+> `TestLocalBackupRetentionCanDeleteOnAzurite` asserts the pieces together.
 
 ## Tear down
 

@@ -100,7 +100,9 @@ For a Shopify storefront, the existing `deployment` address and `binding`
 configure **Production**. A second stable **Testing** URL is assigned automatically:
 `test--<production-hostname>` (for example, `test--graceful-fjord.cluster.example.com`).
 Both destinations use one deployable and the same build. Testing access opens
-through MemQL OS's **Visit → Testing** action.
+through MemQL OS's **Visit → Testing** action. An explicitly mapped Calls sandbox
+also serves its static candidate and self-authenticated Calls routes to guests and
+external agents; generic MemQL APIs and review controls remain member-only.
 
 Set the independent testing store with the optional manifest block:
 

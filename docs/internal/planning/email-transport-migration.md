@@ -9,8 +9,9 @@ owner: znas
 
 # Organization email transport — ACS bridge and early Postfix migration
 
-**Decision recorded: October 1, 2026. Implementation plan, not a claim that
-these capabilities have shipped.** The owner selected Azure Communication
+**Decision recorded: October 1, 2026. Stage A shipped in October 2026 (see
+section 11); the Postfix stages are a plan, not a claim that they have
+shipped.** The owner selected Azure Communication
 Services Email (ACS) as an interim transport and self-hosted **Postfix** as
 the intended replacement. MemQL remains the backend and product: it owns
 organizations, authorization, domains, sender identities, contacts, campaigns,
@@ -566,6 +567,11 @@ license charge, not Azure compute, disks, IP, DNS, monitoring or engineering.
 
 ## 10. Current code and changes still required
 
+This table was written before Stage A. Stage A (section 11) delivered the
+Delivery integration, Campaign send, Ownership, UI and Email rules rows
+(#5679 closed on 2026-10-01), and the Stage A part of Secrets/configuration
+and Inbound. The Postfix-phase work in Inbound and Installation is still open.
+
 The current tree already contains campaigns, audiences/import, templates,
 sender identities, scheduling, send workers, unsubscribe/tracking,
 suppression, feedback and warm-up machinery. Do not rebuild these in Postal
@@ -591,10 +597,9 @@ execution time, after scheduling and after any permission revocation.
 Related repository work:
 
 - [Campaigns program #4819](https://github.com/znasllc-io/memql/issues/4819)
-  and its completed tasks are the starting point, not proof ACS onboarding
-  already exists.
+  and its completed tasks were the starting point for Stage A.
 - [Organization-authored email rule #5679](https://github.com/znasllc-io/memql/issues/5679)
-  is a concrete defect to repair and regression-test during implementation.
+  was fixed by #5763 and closed on 2026-10-01.
 - [Notification channels #5504](https://github.com/znasllc-io/memql/issues/5504)
   and [pipelines #5480](https://github.com/znasllc-io/memql/issues/5480) overlap
   with the reusable email sender. Coordinate the seam; do not close those
@@ -604,17 +609,29 @@ Related repository work:
 
 ### Stage A — usable ACS bridge locally
 
+**Shipped October 1 to 12, 2026 (status checked 2026-12-08).** What
+shipped: one cluster-wide Azure configuration with Microsoft sign-in,
+per-client domains and senders, the ACS adapter with durable send receipts,
+explicit organization ownership, Event Grid delivery feedback, and the Email
+app with the local capture inbox. See
+[Configure Azure once for the cluster](../../public/operate/campaign-sending.md#configure-azure-once-for-the-cluster),
+[Local test inbox](../../public/operate/campaign-sending.md#local-test-inbox)
+and [Azure send receipts](../../public/operate/campaign-sending.md#azure-send-receipts).
+This repository does not record three of the gates below, so their boxes
+stay open: Microsoft's enrollment confirmation, the local k3d run and the
+owner's local test.
+
 - [ ] Confirm enrollment and register the legitimate Azure sign-in application.
-- [ ] Implement explicit organization ownership and isolation throughout the
+- [x] Implement explicit organization ownership and isolation throughout the
   requested creation paths; preserve valid existing data.
-- [ ] Implement sign-in, resource discovery/provisioning, custom-domain
+- [x] Implement sign-in, resource discovery/provisioning, custom-domain
   verification, sender selection, secure durable credentials and disconnect.
-- [ ] Route campaign and authorized rule sends through the correct client's
+- [x] Route campaign and authorized rule sends through the correct client's
   connection. Preserve client From/Reply-To and unsubscribe behavior.
-- [ ] Implement honest acceptance/feedback status and persistent shared
+- [x] Implement honest acceptance/feedback status and persistent shared
   unsubscribe configuration; review tenant-scoped suppression.
-- [ ] Polish Campaigns using the shared UI, with action-oriented readiness.
-- [ ] Add the Email app and explicit local capture transport, including
+- [x] Polish Campaigns using the shared UI, with action-oriented readiness.
+- [x] Add the Email app and explicit local capture transport, including
   recipient/organization access checks and safe previews; no Outlook
   integration or production Postfix deployment in this stage.
 - [ ] Run local k3d/ArgoCD tests, including two replicas and a request completed

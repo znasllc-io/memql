@@ -72,8 +72,12 @@ type Site struct {
 	Calls       bool
 	SystemOwned bool
 
-	// StorefrontTesting is a private sibling origin serving BundleRef with PreviewStore.
+	// StorefrontTesting is a sibling origin serving BundleRef with PreviewStore.
+	// It is private except for the explicit Calls destination mapping below.
 	StorefrontTesting bool
+	// publicCallsSandbox marks the request-local copy served through the explicit
+	// Calls destination mapping, which never receives member-only sandbox controls.
+	publicCallsSandbox bool
 
 	// Binding is the site row's typed per-kind configuration, carried through
 	// as the untyped object the row stores (memql#4345). Empty for every kind

@@ -393,6 +393,13 @@ var appPartGrants = map[string][]Role{
 	// section 8). Owner only: the model decides whose machines receive every
 	// person's memory text, or which vendor account pays for all of it.
 	"app:cluster/memorysearch": {RoleOwner},
+	// Seeding a knowledge domain's corpus or training it by hand (owner
+	// decision 2026-12-08): seedDomainContent, seedAllDomainContent and a
+	// direct trainSpecialist call spend model calls and the cluster's
+	// embeddings, and write into a shared corpus. Owner only; the owner gives
+	// it to a person or a group. The engine's own training runs need no part
+	// (integrations/knowledge/train_specialist.go).
+	"app:training/seed": {RoleOwner},
 }
 
 // The app tables fold into capabilitySets before anything reads it, so the

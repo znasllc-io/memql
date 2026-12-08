@@ -111,6 +111,20 @@ func newRotateAuthFixtureWithBadge(t *testing.T) (
 	v *verifier.Verifier,
 ) {
 	t.Helper()
+	issue, issueBadge, _, v = newRotateAuthFixtureWithSessions(t)
+	return issue, issueBadge, v
+}
+
+// newRotateAuthFixtureWithSessions is the fixture with one more issuer: a
+// user token that carries a session id (`sid`), for the tests of the session's
+// account (session_account_stream_test.go).
+func newRotateAuthFixtureWithSessions(t *testing.T) (
+	issue func(user, email, role string) string,
+	issueBadge func(operator, roleCeiling string, ttl time.Duration) string,
+	issueSession func(user, email, role, sid string) string,
+	v *verifier.Verifier,
+) {
+	t.Helper()
 	srv := httptest.NewServer(http.NewServeMux())
 	t.Cleanup(srv.Close)
 	mux := http.NewServeMux()
@@ -157,18 +171,20 @@ func newRotateAuthFixtureWithBadge(t *testing.T) (
 	// that are install a checker of their own (stream_standing_test.go).
 	v.SetStanding(verifier.StandingUnchecked)
 
-	issue = func(user, email, role string) string {
+	issueSession = func(user, email, role, sid string) string {
 		tok, _, err := iss.IssueAccessToken(identity.IssueInput{
-			UserId: user,
-			Email:  email,
-			Name:   email,
-			Role:   role,
+			UserId:    user,
+			Email:     email,
+			Name:      email,
+			Role:      role,
+			SessionId: sid,
 		}, time.Now().UTC())
 		if err != nil {
 			t.Fatalf("IssueAccessToken: %v", err)
 		}
 		return tok
 	}
+	issue = func(user, email, role string) string { return issueSession(user, email, role, "") }
 	issueBadge = func(operator, roleCeiling string, ttl time.Duration) string {
 		tok, _, err := iss.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{
 			UserId:      operator,
@@ -180,7 +196,7 @@ func newRotateAuthFixtureWithBadge(t *testing.T) (
 		}
 		return tok
 	}
-	return issue, issueBadge, v
+	return issue, issueBadge, issueSession, v
 }
 
 // newSessionForRotate builds a streamSession wired to the supplied

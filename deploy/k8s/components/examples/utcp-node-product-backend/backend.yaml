@@ -1,0 +1,44 @@
+# A product backend as its own repository writes it: identity, ports, probes
+# and its own env, and none of the engine runtime. The container is NOT named
+# utcp, which is the case the component addresses container 0 by index for.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: product-backend
+  labels:
+    app.kubernetes.io/name: product-backend
+    # What the component selects on. It must be on the Deployment's own
+    # metadata; a kustomize target never reads the pod template.
+    memql/node-type: utcp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: product-backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: product-backend
+        memql/node-type: utcp
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: backend
+          image: product-backend
+          ports:
+            - { name: product, containerPort: 8082 }
+            - { name: health, containerPort: 8085 }
+            - { name: node, containerPort: 50060 }
+          # The product's own choices. The component appends the runtime after
+          # them, so the list must exist.
+          env:
+            - { name: MEMQL_SERVICE_NAME, value: product-backend }
+            - { name: MEMQL_UTCP_HTTP_ADDR, value: ":8082" }
+            - { name: MAX_OPEN_CONNS, value: "2" }
+            - { name: MAX_IDLE_CONNS, value: "2" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: health }
+          livenessProbe:
+            httpGet: { path: /livez, port: health }

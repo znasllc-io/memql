@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 	"github.com/znasllc-io/memql/component/metrics"
 	"github.com/znasllc-io/memql/core/clientaddr"
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"nhooyr.io/websocket"
@@ -571,7 +573,8 @@ func (s *session) run() error {
 	go s.localErrorLoop()
 
 	err := <-errCh
-	s.conn.Close(websocket.StatusNormalClosure, "")
+	code, reason := closeFrameFor(err)
+	s.conn.Close(code, reason)
 	// ServeHTTP owns the gRPC connection and closes it on return. Closing
 	// Send here can race the dispatch loop or wait behind a blocked Send.
 	return err
@@ -1209,6 +1212,30 @@ func (s *session) pingLoop() error {
 }
 
 func metadataFromRequest(r *http.Request) metadata.MD {
+	md := credentialMetadata(r)
+	// THE FRONT DOOR'S ACCOUNT RIDES THE STREAM AS METADATA (account switching,
+	// design section 2). The bridge dials the gRPC stream itself, so the
+	// header the edge stamped on the upgrade request would stop here without
+	// this. It is a pointer, never a credential: the stream's server checks it
+	// against a live front door row before believing it, because anything that
+	// reaches the bff's API host can write it (frontdoor.DoorAccountHeader).
+	if r != nil {
+		if door := strings.TrimSpace(r.Header.Get(frontdoor.DoorAccountHeader)); door != "" {
+			md.Set(strings.ToLower(frontdoor.DoorAccountHeader), door)
+		}
+		// Preserve the request's actual host as well as the edge's account
+		// stamp. The stream requires them to agree before treating the session
+		// as door-scoped; a native api.<door> stream needs no stamp at all.
+		if host := strings.TrimSpace(r.Host); host != "" {
+			md.Set(strings.ToLower(frontdoor.RequestHostHeader), host)
+		}
+	}
+	return md
+}
+
+// credentialMetadata carries the request's credential, by whichever channel
+// it arrived.
+func credentialMetadata(r *http.Request) metadata.MD {
 	md := metadata.MD{}
 	if r == nil {
 		return md
@@ -1455,4 +1482,21 @@ func anonymousWebsocketIdentity() auth.UserIdentity {
 		Subject: auth.AnonymousUserId,
 		Role:    string(auth.RoleAnonymous),
 	}
+}
+
+// StatusAccountSwitched is the application close code the bridge sends when
+// the engine ended the stream because the session's account changed
+// (account switching, Task 1.6). The browser reads it, with the reason
+// `account_switched`, from the close event and reloads behind the shell's
+// loading screen. Every other end stays a normal closure.
+const StatusAccountSwitched websocket.StatusCode = 4001
+
+// closeFrameFor is the WebSocket close frame for the error a session ended
+// with. The engine ends a stream whose session switched account as gRPC
+// Aborted with the message `account_switched`.
+func closeFrameFor(err error) (websocket.StatusCode, string) {
+	if st, ok := status.FromError(err); ok && st.Code() == codes.Aborted && st.Message() == "account_switched" {
+		return StatusAccountSwitched, "account_switched"
+	}
+	return websocket.StatusNormalClosure, ""
 }

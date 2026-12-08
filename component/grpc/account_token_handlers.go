@@ -86,7 +86,7 @@ func (s *streamSession) accountTokenAuditor() identity.AuditLogger {
 // file relies on for authorization.
 func (s *streamSession) callerScopedContext() context.Context {
 	ctx := s.stream.Context()
-	return auth.ContextWithAccess(ctx, s.ensureAccess(ctx))
+	return s.bindCaller(ctx, s.ensureAccess(ctx))
 }
 
 // callerOwnsAccount asks the ENGINE whether this account is the

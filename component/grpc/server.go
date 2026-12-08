@@ -402,6 +402,8 @@ func (s *Server) prepareForRun(ctx context.Context) (context.Context, context.Ca
 		standingInterval:       s.standingInterval,
 	}
 	memqlv1.RegisterMemqlServiceServer(s.grpcServer, svc)
+	// A switch announced anywhere closes the session's streams held here.
+	svc.startSessionAccountAnnouncements(ctx)
 	if s.serviceRef != nil {
 		s.serviceRef.svc = svc
 	}
@@ -686,6 +688,15 @@ type service struct {
 	aiForwarder      *AiForwardRouter   // non-nil on BFF binaries; proxies AI/voice to workers
 	verifier         *verifier.Verifier // re-verifies presented tokens for in-stream rotation; nil on no-auth nodes
 
+	// sessionAccountSource answers the session's account and the live front
+	// doors; nil means the engine does (session_account_stream.go). A test sets
+	// one to answer without a database.
+	sessionAccountSource sessionAccountSource
+
+	// sessionStreams holds this node's open streams by session id, so an
+	// announced switch can close them (session_account_close.go).
+	sessionStreams sessionStreamRegistry
+
 	// standingInterval is how often an open stream re-checks that its
 	// credential still stands (stream_standing.go); zero means
 	// DefaultStandingRecheckInterval. The check itself is the verifier's.
@@ -800,6 +811,7 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 
 	defer func() {
 		healthsrv.StreamClosed()
+		session.leaveSessionStreams()
 		session.shutdown()
 		// Emit session closed event
 		s.publishSessionEvent(events.TopicSessionClosed, events.KindSessionClosed, identity)
@@ -857,13 +869,20 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 				return in.err
 			}
 			if err := session.handleMessage(in.msg); err != nil {
+				if isAccountSwitched(err) {
+					// A backstop discovered while dispatching an inbox message is
+					// the same close as one selected from standingLost: drain
+					// in-flight replies and attach the reason before ending.
+					return session.finishWithVerdict(err)
+				}
 				return err
 			}
 		case err := <-session.standingLost:
 			// The credential this stream runs on no longer stands. The status
 			// is what the client is told; it answers Unauthenticated by
-			// refreshing its token and dialing again.
-			return err
+			// refreshing its token and dialing again. An account switch ends
+			// it too, as Aborted `account_switched` (session_account_close.go).
+			return session.finishWithVerdict(err)
 		}
 	}
 }
@@ -1076,6 +1095,14 @@ type streamSession struct {
 	access       *auth.AccessContext
 	accessLoaded bool
 
+	// sessionAcct is the account this stream's sign-in session acts in
+	// (session_account_stream.go), resolved with `access` and swapped with it
+	// by a rotation, under the same lock.
+	sessionAcct streamSessionAccount
+	// sessionAcctClosed is set at the stream's end, so a late rebinding
+	// registers nowhere (session_account_close.go). Guarded by accessMu.
+	sessionAcctClosed bool
+
 	// rankCtx carries this stream's RESOLVED-ONCE rank scope for the
 	// subscription row gate (epic memql#4832). Guarded by accessMu because it
 	// is the same fact at the same granularity as `access` above -- the stream
@@ -1228,6 +1255,14 @@ func (s *streamSession) forwardEvents() {
 
 // handleBusEvent converts an events.Event to a proto EventNotification and sends it.
 func (s *streamSession) handleBusEvent(event events.Event) {
+	// A stream that events keep arriving on is a busy one: the backstop for a
+	// missed account-switch announcement (session_account_stream.go). The
+	// check is bounded to one read per two seconds and reads nothing while no
+	// event arrives. Once it fires, this event goes nowhere: delivering it
+	// would continue a live collection for the account the session just left.
+	if s.checkSessionAccount() {
+		return
+	}
 	if s.logger != nil {
 		s.logger.Debug("handleBusEvent received", "topic", event.Topic, "kind", event.Kind.String())
 	}
@@ -1450,6 +1485,12 @@ func (s *streamSession) rankScopeContext() context.Context {
 	if loaded {
 		if session, actor := s.callerContext(); actor == access {
 			base = auth.CarryOwnSession(base, session)
+			// The session's account goes with it, for the admission an
+			// account-narrowed read will make (later pushes). Cleared with
+			// rankCtx by a rotation; a switch ends the stream (Task 1.6).
+			if sa, ok := auth.SessionAccountFromContext(session); ok {
+				base = auth.ContextWithSessionAccount(base, access.UserId, sa)
+			}
 		}
 	}
 	built := s.service.engine.SubscriptionRankContext(base)
@@ -1518,6 +1559,12 @@ func (s *streamSession) ensureAccess(ctx context.Context) *auth.AccessContext {
 		ac, err := resolver.LoadFromClaims(ctx, claims)
 		if err == nil {
 			s.access = ac
+			// The person's own session starts in an account (account
+			// switching). A forwarded stream binds none here: the mesh carries
+			// its own (Task 3.4), and this node must not invent one for it.
+			if _, forwarded := s.stream.(*forwardedStream); !forwarded {
+				s.resetSessionAccountLocked(ac, ownSessionID(ctx, ac))
+			}
 			return s.access
 		}
 		if !errors.Is(err, auth.ErrUserNotProvisioned) {
@@ -1934,12 +1981,20 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 		}
 		s.access = newAccess
 		s.accessLoaded = true
+		// THE SESSION'S ACCOUNT IS READ AGAIN for the credential rotated in,
+		// in the same critical section as the actor, so a request can never
+		// pair the new person with the old session's account. A credential
+		// that is not a person's own session clears it. The row is not a
+		// reason to refuse the rotation: a failed read binds nothing and is
+		// retried (session_account_stream.go).
+		s.resetSessionAccountLocked(newAccess, ownSessionID(auth.ContextWithClaims(s.stream.Context(), vc.ClaimsMap), newAccess))
 	} else {
 		// No identity resolver (test paths / no-DB builds). Clear the
 		// cache; downstream code that needs an AccessContext will hit
 		// ensureAccess and fall through to the claims-derived form.
 		s.access = auth.FallbackFromClaims(vc.ClaimsMap)
 		s.accessLoaded = true
+		s.resetSessionAccountLocked(nil, "")
 	}
 
 	// THE RANK SCOPE GOES WITH THE CREDENTIAL (epic memql#4832).
@@ -1994,6 +2049,13 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) error {
 	if envelope == nil {
 		return nil
+	}
+	// A switch ends this stream, not merely its next request. Check before any
+	// handler can build a context or stamp a row: when the backstop discovers a
+	// replacement account, executing this message with the old one would be a
+	// new act in the old account, not an already-running request draining.
+	if s.checkSessionAccount() {
+		return accountSwitchedStatus()
 	}
 
 	switch s.badgeGate(envelope) {
@@ -2252,7 +2314,7 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	// stream). Without this the engine's resolveActorPath sees no
 	// AccessContext, actor.userId resolves to "", and every self-scoped
 	// query/mutation silently no-ops (zero rows). See memql#216.
-	ctx = auth.ContextWithAccess(ctx, s.ensureAccess(ctx))
+	ctx = s.bindCaller(ctx, s.ensureAccess(ctx))
 	ctx = s.bindQueryAuthority(ctx)
 
 	// The client-origin stamp that used to live here (#2800) moved to the
@@ -2738,7 +2800,7 @@ func (s *streamSession) handleCallTool(envelope *memqlv1.MemqlClientMessage, msg
 // a tool's floor and a query's are judged against one person.
 func (s *streamSession) toolCallerContext(ctx context.Context, envelope *memqlv1.MemqlClientMessage) context.Context {
 	if ac, ok := auth.AccessFromContext(ctx); !ok || ac == nil || (strings.TrimSpace(ac.UserId) == "" && !ac.IsAnonymousActor()) {
-		ctx = auth.ContextWithAccess(ctx, s.ensureAccess(ctx))
+		ctx = s.bindCaller(ctx, s.ensureAccess(ctx))
 	}
 	if role := callerRoleFromMetadata(envelope); role != "" {
 		ctx = memqlengine.WithActingAgentRole(ctx, role)

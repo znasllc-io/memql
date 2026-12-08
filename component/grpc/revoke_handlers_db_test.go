@@ -243,3 +243,175 @@ func TestEndingOneSessionEndsThatOneAndOnlyTheCallersOwn(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 }
+
+// ---------------------------------------------------------------------------
+// Every session of the caller, whichever page and spelling it is on
+// ---------------------------------------------------------------------------
+//
+// Two faults, both measured on the code before 2026-12-07, and both of the
+// kind a sign-out must not have: the reply said success while a session that
+// can still enter the account stood.
+//
+//   - THE FAN-OUT READ ONE PAGE. The read pages at 50 rows, newest first, dead
+//     rows included, and the handlers took the first page as the whole set. A
+//     live session older than the 50 newest rows survived "sign out
+//     everywhere", and "end this session" answered not_found for it.
+//   - THE READ COMPARED ONE SPELLING. The sign-in that creates a person stores
+//     the bare id identity just minted as the row's subject; every later
+//     sign-in stores the canonical id. A one-spelling comparison could not
+//     reach the session a person signed up with from any other session, and a
+//     stream on that first session could not reach the others.
+
+// sessionsPastAPage is more dead rows than the read's page of 50 holds, so a
+// session written before them sits on a later page.
+const sessionsPastAPage = 55
+
+// endedSessions writes n sessions of user that are already over (expired at
+// birth), the rows a person's history fills up with.
+func (f *revokeFixture) endedSessions(t *testing.T, user string, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		sid := id.NewShortId()
+		t.Cleanup(func() {
+			_, _ = f.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:authSession' AND id IN (?, ?)`,
+				sid, "v1:identity:authSession:"+sid)
+		})
+		require.NoError(t, CreateAuthSessionRow(contextWithSystemActor(context.Background()), f.engine, AuthSessionInsert{
+			SessionId: sid, UserId: user, Subject: user, TokenHash: identity.HashSessionToken("ended-" + sid),
+			Source: "bff_exchange", ClientLabel: "test", ExpiresAt: time.Now().Add(-time.Minute),
+		}))
+	}
+}
+
+// signUp mints the session the sign-in that CREATED the person writes: the
+// magic-link verifier and OIDC registration mint the person's id bare and hand
+// it to the session seam, so the first token's sub and the row's subject are
+// the bare id.
+func (f *revokeFixture) signUp(t *testing.T, user string) (sid, firstToken string) {
+	t.Helper()
+	bare := memqlengine.BareShortId(user)
+	sid = id.NewShortId()
+	t.Cleanup(func() {
+		_, _ = f.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:authSession' AND id IN (?, ?)`,
+			sid, "v1:identity:authSession:"+sid)
+	})
+	firstToken = f.mint(t, bare, sid)
+	require.NoError(t, CreateAuthSessionRow(contextWithSystemActor(context.Background()), f.engine, AuthSessionInsert{
+		SessionId: sid, UserId: bare, Subject: bare, TokenHash: identity.HashSessionToken(firstToken),
+		Source: "oidc_cookie", ClientLabel: "test", ExpiresAt: time.Now().Add(time.Hour),
+	}))
+	return sid, firstToken
+}
+
+func signOutEverywhere(t *testing.T, sess *streamSession, cs *captureStream) *memqlv1.RevokeAllSessionsResult {
+	t.Helper()
+	require.NoError(t, sess.handleRevokeAllSessions(&memqlv1.MemqlClientMessage{MessageId: "all"}, &memqlv1.RevokeAllSessionsMsg{}))
+	result := cs.lastSent().GetRevokeAllSessionsResult()
+	require.NotNil(t, result, "sign out everywhere answered %v", cs.lastSent().GetQueryError())
+	require.True(t, result.GetSuccess(), "%s %s", result.GetErrorCode(), result.GetErrorMessage())
+	return result
+}
+
+func TestSignOutEverywhereReachesASessionPastTheFirstPage(t *testing.T) {
+	f := newRevokeFixture(t)
+	user := f.person(t)
+	oldest, _ := f.signIn(t, user)
+	f.endedSessions(t, user, sessionsPastAPage)
+	current, _ := f.signIn(t, user)
+
+	sess, cs := f.streamOn(t, f.refreshed(t, user, current))
+	result := signOutEverywhere(t, sess, cs)
+	assert.True(t, f.revoked(t, oldest), "a live session behind a full page of ended ones survived sign out everywhere")
+	assert.True(t, f.revoked(t, current))
+	assert.EqualValues(t, 2, result.GetRevokedCount())
+}
+
+func TestEndingOneSessionReachesASessionPastTheFirstPage(t *testing.T) {
+	f := newRevokeFixture(t)
+	user := f.person(t)
+	oldest, _ := f.signIn(t, user)
+	f.endedSessions(t, user, sessionsPastAPage)
+	here, first := f.signIn(t, user)
+
+	sess, cs := f.streamOn(t, first)
+	require.NoError(t, sess.handleRevokeSession(&memqlv1.MemqlClientMessage{MessageId: "one"}, &memqlv1.RevokeSessionMsg{SessionId: oldest}))
+	result := cs.lastSent().GetRevokeSessionResult()
+	require.NotNil(t, result, "end session answered %v", cs.lastSent().GetQueryError())
+	assert.True(t, result.GetSuccess(), "the caller's own live session answered %q", result.GetErrorCode())
+	assert.True(t, f.revoked(t, oldest))
+	assert.False(t, f.revoked(t, here), "ending another session ended the one the stream is on")
+}
+
+func TestSignOutEverywhereEndsTheSessionThePersonSignedUpWith(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// fromSignUp opens the stream on the sign-up session's first token,
+		// whose sub is the bare id, instead of on a later sign-in.
+		fromSignUp bool
+	}{
+		{name: "from a later sign-in"},
+		{name: "from the sign-up session's first token", fromSignUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRevokeFixture(t)
+			user, colleague := f.person(t), f.person(t)
+			signUp, signUpToken := f.signUp(t, user)
+			laptop, _ := f.signIn(t, user)
+			theirs, _ := f.signUp(t, colleague)
+
+			token := f.refreshed(t, user, laptop)
+			if tc.fromSignUp {
+				token = signUpToken
+			}
+			sess, cs := f.streamOn(t, token)
+			result := signOutEverywhere(t, sess, cs)
+			assert.True(t, f.revoked(t, signUp), "the session the person signed up with survived sign out everywhere")
+			assert.True(t, f.revoked(t, laptop), "a later sign-in survived sign out everywhere")
+			assert.EqualValues(t, 2, result.GetRevokedCount())
+			assert.False(t, f.revoked(t, theirs), "sign out everywhere revoked a colleague's sign-up session")
+		})
+	}
+}
+
+func TestEndingOneSessionReachesTheSessionThePersonSignedUpWith(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// fromSignUp opens the stream on the sign-up session's first token,
+		// whose sub is the bare id, and ends the later sign-in from it;
+		// otherwise a later sign-in ends the sign-up session.
+		fromSignUp bool
+	}{
+		{name: "from a later sign-in"},
+		{name: "from the sign-up session's first token", fromSignUp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRevokeFixture(t)
+			user, colleague := f.person(t), f.person(t)
+			signUp, signUpToken := f.signUp(t, user)
+			laptop, _ := f.signIn(t, user)
+			theirs, _ := f.signUp(t, colleague)
+
+			token, target, stays := f.refreshed(t, user, laptop), signUp, laptop
+			if tc.fromSignUp {
+				token, target, stays = signUpToken, laptop, signUp
+			}
+			sess, cs := f.streamOn(t, token)
+			end := func(target string) *memqlv1.RevokeSessionResult {
+				require.NoError(t, sess.handleRevokeSession(&memqlv1.MemqlClientMessage{MessageId: "one"}, &memqlv1.RevokeSessionMsg{SessionId: target}))
+				result := cs.lastSent().GetRevokeSessionResult()
+				require.NotNil(t, result, "end session answered %v", cs.lastSent().GetQueryError())
+				return result
+			}
+
+			refused := end(theirs)
+			assert.Equal(t, "not_found", refused.GetErrorCode(), "a colleague's sign-up session was not refused")
+			assert.False(t, f.revoked(t, theirs))
+
+			result := end(target)
+			assert.True(t, result.GetSuccess(), "the caller's own live session answered %q", result.GetErrorCode())
+			assert.False(t, result.GetWasCurrent())
+			assert.True(t, f.revoked(t, target))
+			assert.False(t, f.revoked(t, stays), "ending another session ended the one the stream is on")
+		})
+	}
+}

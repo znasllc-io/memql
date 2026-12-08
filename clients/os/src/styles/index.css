@@ -898,6 +898,28 @@ button:not(:disabled):active {
 
 .os-avatar-button { display: grid; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
 
+/* The session's account is quiet chrome, beside the person it belongs to. */
+.os-dock-account {
+  min-width: 0;
+  max-width: 12rem;
+  padding: 6px 0;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  color: var(--os-muted);
+  font: inherit;
+  font-size: var(--os-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.os-dock-account:hover { color: var(--os-ink); }
+.os-dock-account:focus-visible,
+.os-phone-account:focus-visible { outline: 2px solid var(--os-accent); outline-offset: 3px; }
+.os-account-choice form { display: grid; gap: 16px; width: min(100%, 34rem); }
+.os-account-choice .os-panel-actions { justify-content: flex-start; }
+.os-accounts-panel > .os-caption { white-space: normal; }
+
 .os-avatar {
   display: grid;
   place-items: center;
@@ -2055,6 +2077,16 @@ button.os-row.os-record-row:focus-visible { outline: 2px solid var(--os-accent);
   white-space: nowrap;
   text-overflow: ellipsis;
   font-weight: 600;
+}
+.os-phone-account {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .os-phone-home {

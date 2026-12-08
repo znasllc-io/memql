@@ -118,21 +118,32 @@ OS theme changes. Installed VS Code and Cursor ask once whether to match;
 themes are preserved. Overrides are scoped to MemQL themes, leaving other
 themes and unrelated color settings intact.
 
-Markdown uses Source / Read / Split buttons with a selected state reflecting
-the actual pane layout. Split reuses the source/preview pair, and switching
-views retains the shared unsaved document. Feedback is available behind its
+Markdown uses Source / Read / Review buttons with a selected state reflecting
+the current view. Split, in the editor title and command palette, reuses the
+source/preview pair, and switching views retains the shared unsaved document. Feedback is available behind its
 toolbar button; hiding it keeps the comment draft. Its refresh action stays
 inside feedback because comments are fetched on demand, not a live collection.
 
 ## Delivery status
 
 This is the owner-approved responsibility boundary, recorded October 1, 2026.
-The existing `vscode/` extension is implemented. Productivity Tools and the
-browser-first file workflow are being implemented; this document does not
-claim that they are installed, published, or ready for use yet. The new artifact handoff opens a versioned file through Productivity Tools.
-Markdown supports source, reading, and split modes with revision-bound feedback. Campaigns now hands template content to Productivity Tools and no longer contains
-its previous inline body editor. Template publication is a separate, revision-checked
-action in the editor; creating an AI draft never sends mail.
+As of December 8, 2026, both extensions are implemented: MemQL (`vscode/`)
+and Productivity Tools (`productivity/`). Each has a desktop and a web entry
+point. The native pipeline runs the Productivity host suites in desktop VS
+Code (1.91.0 and stable) and in VS Code for the Web, on Linux and macOS.
 
-The implementation and acceptance requirements are recorded in
+Opening a file from MemQL OS defaults to the [browser editor](browser/README.md)
+at `vscode.<domain>`, which bundles both extensions. Desktop VS Code and Cursor
+are choices in Files settings. ZIP archives always download intact. Campaigns
+hands template content to Productivity Tools and has no inline body editor.
+Template publication is a separate, revision-checked action in the editor;
+creating an AI draft never sends mail. Markdown has revision-bound comments and
+approved revision jobs.
+
+A desktop install uses a VSIX built from this checkout (`make vscode-package`,
+and `npm run package` in `productivity/`). Packaging does not publish either
+extension to a marketplace.
+
+Not built yet: comment replies and threaded resolution, and comments and
+revision jobs for PDFs and email templates. The remaining work is recorded in
 [Productivity and campaign workflows](../docs/internal/planning/productivity-and-campaigns.md).

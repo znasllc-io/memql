@@ -10926,9 +10926,21 @@ type MyAccessResult struct {
 	// somebody is cluster staff (the people directory, access requests, every
 	// owner's pipeline runs), and reads account_ids for which clients they may
 	// choose among.
-	PrimaryStaff  bool `protobuf:"varint,14,opt,name=primary_staff,json=primaryStaff,proto3" json:"primary_staff,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PrimaryStaff bool `protobuf:"varint,14,opt,name=primary_staff,json=primaryStaff,proto3" json:"primary_staff,omitempty"`
+	// session_account_id is the account THIS connection's sign-in session acts
+	// in, bare (account switching, record section 3). It is the engine's answer
+	// for the session, never something a client composes or infers from the
+	// lists above. Empty when the credential carries no session (a PAT, an
+	// operator key, a service account) or the session acts in no account yet.
+	SessionAccountId string `protobuf:"bytes,15,opt,name=session_account_id,json=sessionAccountId,proto3" json:"session_account_id,omitempty"`
+	// session_account_set_by is how that account was set: "default" (the
+	// engine's rules chose it at the session's first request), "chosen" (the
+	// person switched to it), or "door" (the deployable front door the request
+	// came through names it). Empty exactly when no account is bound to the
+	// connection, so a client tells "no session account" from "default".
+	SessionAccountSetBy string `protobuf:"bytes,16,opt,name=session_account_set_by,json=sessionAccountSetBy,proto3" json:"session_account_set_by,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *MyAccessResult) Reset() {
@@ -11043,6 +11055,20 @@ func (x *MyAccessResult) GetPrimaryStaff() bool {
 		return x.PrimaryStaff
 	}
 	return false
+}
+
+func (x *MyAccessResult) GetSessionAccountId() string {
+	if x != nil {
+		return x.SessionAccountId
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetSessionAccountSetBy() string {
+	if x != nil {
+		return x.SessionAccountSetBy
+	}
+	return ""
 }
 
 // MyAccessGroup is one group the caller belongs to, as MyAccessResult
@@ -18985,7 +19011,7 @@ const file_memql_proto_rawDesc = "" +
 	"\x0fsubscription_id\x18\x06 \x01(\tR\x0esubscriptionId\",\n" +
 	"\vMyAccessMsg\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\tR\trequestId\"\xbe\x03\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xa1\x04\n" +
 	"\x0eMyAccessResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
@@ -19002,7 +19028,9 @@ const file_memql_proto_rawDesc = "" +
 	"\x04role\x18\v \x01(\tR\x04role\x12\x1b\n" +
 	"\trole_name\x18\f \x01(\tR\broleName\x12\x12\n" +
 	"\x04rank\x18\r \x01(\x05R\x04rank\x12#\n" +
-	"\rprimary_staff\x18\x0e \x01(\bR\fprimaryStaffJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcluster_roleR\n" +
+	"\rprimary_staff\x18\x0e \x01(\bR\fprimaryStaff\x12,\n" +
+	"\x12session_account_id\x18\x0f \x01(\tR\x10sessionAccountId\x123\n" +
+	"\x16session_account_set_by\x18\x10 \x01(\tR\x13sessionAccountSetByJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcluster_roleR\n" +
 	"partitions\"\x89\x01\n" +
 	"\rMyAccessGroup\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +

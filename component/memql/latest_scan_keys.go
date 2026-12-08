@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -23,7 +24,8 @@ import (
 // conjuncts are also safe to push down: an ID never changes across versions.
 // A mandatory equality or membership on a payload field a lookup serves narrows
 // the enumeration to the ids that lookup finds, through its index or the lookup
-// table (latestLookupKeys, lookupPlace). A mandatory
+// table (latestLookupKeys, lookupPlace); for a session in a deployable whose
+// read no fine term serves, so does its Work destination (scanDrivers). A mandatory
 // row.createdAt lower bound narrows it to the versions written since
 // (latestScanLowerBounds).
 //
@@ -33,7 +35,7 @@ import (
 // joined to it each name the hypertable and are planned across every chunk on
 // every call. The id conjuncts pushed down here are the rest: a
 // membership, several ids, an inequality, two equalities that disagree.
-func (e *MemQLEngine) latestScanKeys(expr ExpressionNode, timestamp *time.Time) *bun.SelectQuery {
+func (e *MemQLEngine) latestScanKeys(ctx context.Context, expr ExpressionNode, timestamp *time.Time) *bun.SelectQuery {
 	concept, terms, ids := latestScanTerms(expr, e.specBody)
 	if concept == "" {
 		return nil
@@ -46,7 +48,7 @@ func (e *MemQLEngine) latestScanKeys(expr ExpressionNode, timestamp *time.Time) 
 		}
 		idFilters = append(idFilters, filter)
 	}
-	if keys := e.latestLookupKeys(concept, terms, idFilters, timestamp); keys != nil && !memorynodes.HasLiveness(concept) {
+	if keys := e.latestLookupKeys(concept, e.scanDrivers(ctx, concept, terms), idFilters, timestamp); keys != nil && !memorynodes.HasLiveness(concept) {
 		return keys
 	}
 	keys := e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).

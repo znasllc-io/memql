@@ -7,12 +7,20 @@ export function runtimeConfigPathFor(baseUrl: string): string {
 
 export const runtimeConfigPath = runtimeConfigPathFor(import.meta.env.VITE_OS_API_BASE || import.meta.env.BASE_URL);
 
+export interface OsRuntimeAccount {
+  /** Bare account id, resolved and authenticated by the edge from the live door. */
+  id: string;
+  reservedName: string;
+}
+
 export interface OsRuntimeConfig {
   identityUrl: string;
   identityApiBaseUrl: string;
   oauthClientId: string;
   authEnabled: boolean;
   domain: string;
+  /** Present only when an account's reserved front door served this page. */
+  account?: OsRuntimeAccount;
 }
 
 export const UNKNOWN_RUNTIME_CONFIG: OsRuntimeConfig = {
@@ -41,6 +49,9 @@ export async function loadRuntimeConfig(
     oauthClientId: typeof raw.oauthClientId === "string" ? raw.oauthClientId : "",
     authEnabled: raw.authEnabled !== false,
     domain: typeof raw.domain === "string" ? raw.domain : "",
+    ...(raw.account && typeof raw.account === "object" && typeof raw.account.id === "string" && typeof raw.account.reservedName === "string"
+      ? { account: { id: raw.account.id, reservedName: raw.account.reservedName } }
+      : {}),
   };
 }
 

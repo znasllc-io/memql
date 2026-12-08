@@ -13,8 +13,9 @@ import (
 )
 
 // ----------------------------------------------------------------------------
-// Semantic (vector) AI-call cache primitive  --  Epic 5, issue 5.9
-// (Phase 1 of docs/internal/planning/llm-driven-decisions.md, §1.3)
+// Semantic (vector) AI-call cache primitive  --  Epic 5, issue 5.9.
+// docs/public/ai/llm-cost-control.md describes it; enabling a first
+// namespace is Phase 4 of docs/internal/planning/llm-driven-decisions.md.
 //
 // WHERE THIS SITS
 //

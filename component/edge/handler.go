@@ -290,6 +290,18 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, site *Site) stri
 
 	// A testing origin never falls through to Production when access expires.
 	if site.StorefrontTesting && (site.Status == siteStatusLiveValue || site.Status == siteStatusDraftValue) {
+		// A mapped Calls sandbox is the public calling surface, not a MemQL workbench.
+		// Its static candidate and exact Calls routes use Calls authority; every other
+		// sandbox route still needs the deployable member's preview grant.
+		if mappedCallsSandbox(site) {
+			if _, callsRoute := callsRouteFor(r.Method, r.URL.Path); callsRoute || callsSandboxAsset(r) {
+				previewHeaders(w)
+				markServedUnderPreview(w)
+				site = previewSite(site, &PreviewGrant{})
+				site.publicCallsSandbox = true
+				return h.serveResolved(w, r, site)
+			}
+		}
 		h.sandboxSignIn(w, r, site)
 		return pathClassUnserved
 	}
@@ -452,9 +464,9 @@ func (h *Handler) serveResolved(w http.ResponseWriter, r *http.Request, site *Si
 	// subtree, and the page-change script on a live deployable's own origin.
 	policy := filePolicy{
 		assetPrefix:     assetPrefixFor(site),
-		suppressRefresh: extensionRuntimePath(site) != "" && strings.HasPrefix(r.URL.Path, extensionRuntimePath(site)),
-		viewScript:      carriesViewScript(site),
-		sandbox:         site.StorefrontTesting && !(extensionRuntimePath(site) != "" && strings.HasPrefix(r.URL.Path, extensionRuntimePath(site))),
+		suppressRefresh: site.publicCallsSandbox || extensionRuntimePath(site) != "" && strings.HasPrefix(r.URL.Path, extensionRuntimePath(site)),
+		viewScript:      carriesViewScript(site) && !site.publicCallsSandbox,
+		sandbox:         site.StorefrontTesting && !site.publicCallsSandbox && !(extensionRuntimePath(site) != "" && strings.HasPrefix(r.URL.Path, extensionRuntimePath(site))),
 	}
 
 	// THE POLICY IS SET AFTER RESOLUTION, NOT BEFORE, and the ordering is

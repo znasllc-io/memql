@@ -35,7 +35,7 @@ import (
 // processingEnabled on, through the three processing builtins and nothing else (the engine's
 // pin, component/memql calls_worker_pin.go). The deployable's own switch scopes it, read
 // fresh on every call (processingOperator), which is why there is no per-site list to keep in
-// step. Only calls.Digest(pepper, token) is stored (the shared lookup table's key 34 finds the
+// step. Only calls.Digest(pepper, token) is stored (the shared lookup table's key 35 finds the
 // row), the token is shown once in the mint's reply and is never logged, never in a URL and
 // never in an audit event.
 //
@@ -48,7 +48,7 @@ import (
 // refused: memql.MemQLEngine.StoredRoleIsOwner, the model account_placement.go and
 // client_boundary_pass.go use); and `execute app:deployables/calls`, which the engine judges
 // through auth.CapableFor before the handler runs (@requiresCapability on the builtins).
-// WHEN ACCOUNT SWITCHING LANDS this does not change: a person acting inside another account
+// ACCOUNT SWITCHING DOES NOT CHANGE THIS: a person acting inside another account
 // is still judged by their STORED role, never the role the switched account would grant them,
 // because this credential is the cluster's and not any account's.
 //

@@ -90,6 +90,9 @@ func (a *App) mountLibraryArtifactEndpoints(uploader server.FileUploader, contai
 		Sessions: uploadsession.NewStore(&AttachmentEngineAdapter{Engine: a.engine}),
 		Blocks:   blocks,
 		Streamer: streamer,
+		// The signed-in session's account rides the request
+		// (component/server session_account_http.go).
+		SessionAccounts: sessionAccountsFor(a.engine),
 	})
 
 	// BOTH spellings, both verbs -- and PUT (memql#4782). server.ArtifactPaths()

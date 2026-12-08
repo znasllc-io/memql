@@ -104,8 +104,7 @@ builtin databaseStats {
 //   - Future direct calls if we add a "regenerate bridges" admin
 //     surface.
 //
-// See docs/internal/planning/knowledge-seeder.md (v2 bridge chunks) and
-// integrations/knowledge/seed_bridge.go for the pipeline.
+// See integrations/knowledge/seed_bridge.go for the pipeline.
 
 @executor("integration.knowledge.ensureKnowledgeBridge")
 @args(profile="object", additionalProperties="true")
@@ -283,7 +282,9 @@ builtin routerListPolicies { }
 // failures) at the end. See seedDomainContent for per-domain
 // behaviour.
 //
-// Invoked manually for catalog-wide regeneration:
+// Invoked by hand for catalog-wide regeneration, by a person holding
+// `execute app:training/seed` (the owner role; owner decision 2026-12-08).
+// Nothing in this repository calls it:
 //   client.executeQueryAsync({
 //     query: 'seedAllDomainContent(recipeVersion: "v1")'
 //   })
@@ -293,10 +294,13 @@ builtin routerListPolicies { }
 //   - domainIdPrefix -- only seed domains whose id starts with
 //     this string (e.g. 'physics_')
 //
-// Cost: ~$300-500 for the full ~250-domain catalog at recipe v1;
-// partial runs proportional. See docs/internal/planning/knowledge-seeder.md.
+// Cost: the first estimate was ~$300-500 for a ~250-domain catalog at
+// recipe v1. The shipped catalog is larger now, and a run costs in
+// proportion to the domains it seeds. See
+// integrations/knowledge/seed_domain_content.go for the safety tiers.
 
 @executor("integration.knowledge.seedAllDomainContent")
+@requiresCapability("execute", "app:training/seed")
 @args(profile="object", additionalProperties="true")
 @description("Run seedDomainContent across every shipped domain. Optional tierFilter / domainIdPrefix narrow the run.")
 builtin seedAllDomainContent {
@@ -315,17 +319,18 @@ builtin seedAllDomainContent {
 // v1:knowledge:documentChunk rows. Idempotent at a given
 // recipeVersion via deterministic chunk ids.
 //
-// Invoked by:
-//   - The training pipeline's just-in-time path (trainAgent step A
-//     when a domain is empty or stale).
-//   - Direct call for recipe iteration: client.executeQueryAsync({
-//       query: 'seedDomainContent(domainId: "physics_quantum_mechanics")'
-//     })
+// Invoked by hand for recipe iteration, by a person holding
+// `execute app:training/seed` (the owner role; owner decision 2026-12-08).
+// Nothing in this repository calls it:
+//   client.executeQueryAsync({
+//     query: 'seedDomainContent(domainId: "physics_quantum_mechanics")'
+//   })
 //
-// See docs/internal/planning/knowledge-seeder.md and
-// integrations/knowledge/seed_domain_content.go for the pipeline.
+// See integrations/knowledge/seed_domain_content.go for the pipeline
+// and the reasons for its safety tiers.
 
 @executor("integration.knowledge.seedDomainContent")
+@requiresCapability("execute", "app:training/seed")
 @args(profile="object", additionalProperties="true")
 @description("Generate + embed + store seeded knowledge chunks for one domain. Tier-A LLM-generates; Tier-B prepends a disclaimer; Tier-C fetches Wikipedia or writes a placeholder.")
 builtin seedDomainContent {
@@ -372,7 +377,7 @@ builtin embedChunk {
 
 @executor("integration.knowledge.embedDomainItems")
 @args(profile="object", additionalProperties="true")
-@description("Embed every unembedded validated chunk attached to a knowledge domain (optionally scoped to one Document), then recompute the parent Document's embeddingStatus none -> partial -> complete (#645). Materializes vectors into node_vectors so seeded + uploaded knowledge becomes semantically retrievable. Idempotent. Driven by the embedDomainItems work template. Returns {domainId, documentId, total, embedded, already, failed, documentsRolledUp}.")
+@description("Embed every unembedded validated chunk attached to a knowledge domain (optionally scoped to one Document) (#645). Materializes vectors into node_vectors so seeded + uploaded knowledge becomes semantically retrievable. Idempotent. Runs the knowledgeEmbedDomainWorkflow recipe. Returns {domainId, documentId, total, embedded, already, failed}.")
 builtin embedDomainItems {
   domainId    string!
   documentId  string
@@ -393,10 +398,17 @@ builtin embedDomainItems {
 // two) and its plan-status machine all went with it.
 //
 // SYNCHRONOUS -- the asynchrony belongs to the run that calls it.
+//
+// WHO MAY CALL IT is judged in the handler, not by @requiresCapability (owner
+// decision 2026-12-08): a person holding `execute app:training/seed`, or a run
+// of the trainSpecialist template that the refresh cadence or an approved
+// training request opened, called with the inputs it was opened with. Those
+// runs act under their owner's stand-in role, which the annotation would
+// refuse (integrations/knowledge/train_specialist.go).
 
 @executor("integration.knowledge.trainSpecialist")
 @args(profile="object", additionalProperties="true")
-@description("Run the Trainer Agent's bounded tool loop over one knowledge domain. mode='refresh' hands it the existing corpus so it can supersede stale chunks and resets the domain's stale signal afterwards. Synchronous. Returns {domainId, specialistId, topic, mode, summary}.")
+@description("Run the Trainer Agent's bounded tool loop over one knowledge domain. mode='refresh' hands it the existing corpus so it can supersede stale chunks, and stamps the domain freshly seeded afterwards (lastSeededAt), which restarts its refresh cadence. Synchronous. Returns {domainId, specialistId, topic, mode, summary}.")
 builtin trainSpecialist {
   domainId      string!
   specialistId  string

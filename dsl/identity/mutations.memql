@@ -601,7 +601,7 @@ mutation authActivity createAuthActivity {
   args {
     activityId       string!
     occurredAt       string!
-    action           enum("session_refreshed", "session_refresh_blocked", "grace_window_accept", "pat_auth_accepted")!
+    action           enum("session_refreshed", "session_refresh_blocked", "grace_window_accept", "pat_auth_accepted", "account_chosen", "account_switched")!
     outcome          enum("success", "blocked")!
     sessionId        string
     actorEmail       string

@@ -792,6 +792,12 @@ func idempotencyKey(runID, key string, attempt int) string {
 // replica taking the run over would send attempt N again instead of continuing
 // at N+1.
 //
+// The pipelines driver writes it in one more case: an attempt it TAKES BACK
+// unsent, because its drive stopped admitting work before the attempt was handed
+// over (pipelinerun's takeBack). The binding is then the history WITHOUT that
+// attempt, and the time it was taken back; the row stays running for the reason
+// above, since the step has not ended.
+//
 // KNOWN LIMIT. The write names the status without reading the row's current
 // one -- the merge has no precondition and the engine does not refuse a step
 // leaving a finished status -- so a Retrying that landed after something else

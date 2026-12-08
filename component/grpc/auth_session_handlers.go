@@ -99,25 +99,48 @@ type authSessionSummary struct {
 // match nothing, and "revoke all my sessions" would report revoking zero on a
 // healthy account. Taking the caller's context for a caller-scoped read costs
 // nothing and does not depend on that coupling holding.
+//
+// # EVERY PAGE, NOT THE FIRST ONE (2026-12-07)
+//
+// The read pages at 50 rows, newest first, and holds dead rows too, because
+// the handlers skip those rather than revoke them twice. This took its first
+// page as the whole set, so a person whose 50 newest rows were all newer than
+// a live session kept that session through "sign out everywhere" (the reply
+// still said success), and "end this session" answered not_found for it. A
+// person's history grows by a row per sign-in, so a long-used account is
+// exactly the one that crosses a page. It now walks the cursor to the end
+// (memqlengine.WalkQueryPages), and a walk that cannot finish is an error,
+// never a shorter list: the handlers answer it as a failed lookup and revoke
+// nothing on it. revoke_handlers_db_test.go writes 55 ended rows over a live
+// one and checks that both sign-outs reach it.
 func listOwnSessions(ctx context.Context, engine *memqlengine.MemQLEngine) ([]*authSessionSummary, error) {
 	if engine == nil {
 		return nil, fmt.Errorf("engine not configured")
 	}
-	result, err := engine.Execute(ctx, `query authSessionsForSelfIncludingRevoked()`)
+	var out []*authSessionSummary
+	err := memqlengine.WalkQueryPages(ctx, engine.Execute, `query authSessionsForSelfIncludingRevoked()`, ownSessionPageBudget, func(result *memqlengine.ExecuteResult) error {
+		if result.Bundle == nil {
+			return nil
+		}
+		for _, node := range result.Bundle.Nodes {
+			if summary := parseAuthSessionNode(node); summary != nil {
+				out = append(out, summary)
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("query own auth sessions: %w", err)
 	}
-	if result == nil || result.Bundle == nil {
-		return nil, nil
-	}
-	out := make([]*authSessionSummary, 0, len(result.Bundle.Nodes))
-	for _, node := range result.Bundle.Nodes {
-		if summary := parseAuthSessionNode(node); summary != nil {
-			out = append(out, summary)
-		}
-	}
 	return out, nil
 }
+
+// ownSessionPageBudget bounds listOwnSessions' walk: 10,000 pages of 50 rows,
+// the budget the engine's other full traversals use. It is a guard against a
+// cursor that never ends, not a working limit, since a person's history holds
+// one row per sign-in; running out of it fails the read instead of shortening
+// it.
+const ownSessionPageBudget = 10000
 
 // ownSessions is listOwnSessions for this stream's caller: the one place the
 // revoke handlers read from, so the context that read runs under is decided
@@ -200,9 +223,9 @@ func parseAuthSessionNode(node *memqlv1.MemoryNode) *authSessionSummary {
 // @serverOnly construct this package may not call (it may not stamp internal
 // origin, see listOwnSessions). The claim comes from a token the verifier
 // accepted, so the membership test should always pass; it is still made,
-// because "should" is not a gate. It shares that read's 50-row page, with the
-// same safe failure: an account holding more than 50 newer session rows
-// answers no_session for an old one.
+// because "should" is not a gate. The list is every page of that read
+// (listOwnSessions), so an old session is found however many newer rows the
+// account holds.
 //
 // # The stream ends afterwards
 //
@@ -306,10 +329,12 @@ func (s *streamSession) handleRevokeAllSessions(envelope *memqlv1.MemqlClientMes
 		})
 	}
 
-	// Use the JWT subject directly: it's populated by the auth
-	// middleware on every request, while AccessContext.UserId may
-	// be a fallback (subject-as-userId) on the first request after
-	// signup -- we want the canonical key here, not the fallback.
+	// The JWT subject is the admission check and the log field, nothing more:
+	// a credential with no subject is not a person's and has no sessions to
+	// end. It does NOT scope the read. That is the caller's AccessContext
+	// (ownSessions), and the read matches the caller's rows in both spellings
+	// of their id, because a first session's token carries the bare id and
+	// every later one the canonical id (authSessionsForSelfIncludingRevoked).
 	subject := ""
 	if claims, ok := auth.ClaimsFromContext(s.stream.Context()); ok {
 		if v, ok := claims["sub"].(string); ok {
@@ -460,8 +485,8 @@ func (s *streamSession) sendAuthSessionError(requestId, correlate string, code c
 // browser.
 //
 // So the ownership check is here, and it is a MEMBERSHIP test rather than a
-// comparison: the caller's own live rows are listed by verified subject, and
-// an id that is not among them is refused. That is the same shape identity's
+// comparison: the caller's own live rows are listed (listOwnSessions, as the
+// caller), and an id that is not among them is refused. That is the same shape identity's
 // own /me/devices revoke uses (component/identity/web/me_sessions.go), which
 // is the point -- one rule, two renderers.
 //
@@ -502,10 +527,8 @@ func (s *streamSession) handleRevokeSession(envelope *memqlv1.MemqlClientMessage
 		})
 	}
 
-	// The JWT subject, for the reason handleRevokeAllSessions gives: it is
-	// populated by the auth middleware on every request, while
-	// AccessContext.UserId may still be the claims fallback on the first
-	// request after signup.
+	// The JWT subject is the admission check, as in handleRevokeAllSessions:
+	// it does not scope the read below.
 	subject := ""
 	if claims, ok := auth.ClaimsFromContext(s.stream.Context()); ok {
 		if v, ok := claims["sub"].(string); ok {
@@ -519,18 +542,10 @@ func (s *streamSession) handleRevokeSession(envelope *memqlv1.MemqlClientMessage
 		})
 	}
 
-	// Resolved by SUBJECT rather than through the caller's AccessContext: the
-	// subject comes straight off the verified claims, while AccessContext.UserId
-	// may still be the claims fallback on the first request after signup. Same
-	// authority handleRevokeAllSessions uses, for the same reason.
-	//
-	// authSessionsForSelfIncludingRevoked pages at 50, newest first, so an account holding
-	// more than 50 rows can have an old one fall outside the window and answer
-	// not_found. That bound is the query's and is shared with the revoke-all
-	// fan-out; it is stated here rather than worked around because the failure
-	// is safe (a refusal, never somebody else's row) and widening it belongs
-	// with the query rather than in a handler that would then disagree with
-	// its sibling.
+	// The caller's own sessions, every page and both spellings of their id
+	// (listOwnSessions, authSessionsForSelfIncludingRevoked): the same set
+	// handleRevokeAllSessions fans out over. It used to stop at the first
+	// page of 50, so an old session of the caller's answered not_found.
 	// Same split as handleRevokeAllSessions: the read is the caller's, the
 	// write is elevated.
 	sessions, err := s.ownSessions()
@@ -606,8 +621,8 @@ func pickOwnedSession(sessions []*authSessionSummary, id string) *authSessionSum
 //
 // A separate function because it is the security-relevant half of
 // handleRevokeSession and the only half worth testing directly -- the rest is
-// transport. `sessions` is the caller's own set, resolved from the verified
-// subject; nothing outside this file may pass it anything else.
+// transport. `sessions` is the caller's own set, read as the caller by
+// listOwnSessions; nothing outside this file may pass it anything else.
 //
 // nil for three distinct situations, deliberately collapsed:
 //

@@ -9,12 +9,18 @@ owner: znas
 
 # Installation revision effects
 
-This is one unfinished part of [self-hosted delivery](pipelines-self-hosting.md).
-The bounded adapter in `integrations/argocd` can observe and change an existing
-Application's Git revision. It is not registered as a public capability, wired
-to an update button, or an installation controller. Protocol doubles cover
-failure cases; an opt-in test also exercises the installed controller against
-an isolated ConfigMap. Neither qualifies a serving-engine rollout.
+This is one part of [self-hosted delivery](pipelines-self-hosting.md).
+The bounded adapter in `integrations/argocd` observes and changes an existing
+Application's Git revision. Since a29292bbe (2026-10-22), **Cluster > Updates**
+in MemQL OS has applied installation updates through the `release*Installation`
+builtins in `dsl/cluster/builtins.memql`; today it prepares, applies, checks,
+restores and closes them. Protocol doubles cover failure cases; an opt-in test
+also exercises the installed controller against an isolated ConfigMap. Neither
+qualifies a serving-engine rollout. Two items remain open: the reconciliation
+scheduler, and the reverse-patch generation record described under
+[Restoration admission, later syncs and status writes](#restoration-admission-later-syncs-and-status-writes).
+The slice notes below record each slice's state when it landed. Where one
+calls a host private or unregistered, this paragraph is the current state.
 
 ## Workflow boundary
 
@@ -30,7 +36,7 @@ The private [installed preparation recipe](../../../dsl/installation/automations
 now composes the bounded operations through the ordinary automation interpreter.
 Its native receiving host and evidence gates are described under
 [receiving configuration](#receiving-configuration-and-preparation-composition).
-It is not exposed as a public update capability.
+Cluster > Updates starts it through `releasePrepareInstallation`.
 
 Starting an authorized update records the operation before calling the ArgoCD
 adapter. A short reconciliation recipe reads its observed facts, chooses
@@ -41,13 +47,14 @@ fresh observation recipe against the durable intent; it must not replay an old
 approval against changed executable workflow definitions.
 
 The journal now has an internal reservation/start/observation foundation,
-described below. Source/render verification is composed in the private preparation recipe. Workload and continuity probes, the reconciliation scheduler, rollback workflow and UI remain to be implemented.
+described below. Source/render verification is composed in the private preparation recipe. Workload and continuity probes, the rollback workflow and the Cluster > Updates UI are implemented. The reconciliation scheduler is not: nothing observes an update on its own, so an operator selects **Check progress** (`releaseObserveInstallation`).
 Neither acceptance of a patch nor `Healthy` plus `Synced` completes an update.
 
 ## Native installation journal
 
-`integrations/installation` is private and unregistered. Its native plan binds
-the requesting operator, installed workflow, candidate and owner approval,
+`integrations/installation` registers no capability of its own;
+`integrations/release` exposes it through the `release*Installation` builtins.
+The journal's native plan binds the requesting operator, installed workflow, candidate and owner approval,
 publication evidence, rendered resources/diff, immutable starting revision and
 rollback render, and the complete Argo protocol intent. Persisting these
 bindings does not verify their evidence. Preparation composes the native candidate,

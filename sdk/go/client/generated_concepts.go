@@ -678,6 +678,7 @@ var BoundConcepts = map[string]string{
 	"journeyEnrollmentsByStatus":                       "v1:campaigns:journeyEnrollment",
 	"journeys":                                         "v1:campaigns:journey",
 	"journeysBrowse":                                   "v1:campaigns:journey",
+	"knowledgeDomainById":                              "v1:knowledge:knowledgeDomain",
 	"knowledgeDomainsAll":                              "v1:knowledge:knowledgeDomain",
 	"ladderPolicyCurrent":                              "v1:authoring:ladderPolicy",
 	"latestModelCatalogReview":                         "v1:models:catalogReview",

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 
-import { Button, Rail, type Stop } from "../kit";
+import { Button, Notice, Rail, type Stop } from "../kit";
 import { EntryLayout } from "../kit/EntryLayout";
 import { EntryPending, useEntryTransition } from "../kit/EntryPending";
 import { bootFinished, bootReached } from "../kit/BootCurtain";
@@ -18,6 +18,9 @@ import { useKeyLetsIn } from "./keyLetsIn";
 import { useOs } from "./state";
 import { Mark } from "./Mark";
 import { useDesktopAccessAnswer } from "./desktopAccessContext";
+import { useOsConnection } from "../live/connection";
+import { ChooseAccount } from "./accounts/ChooseAccount";
+import { completeAccountSwitch, switchAccount } from "./accounts/switchAccount";
 
 // THE CORE GATE (design record 2026-09-07-core-gate-and-honest-install, D1,
 // D2 and D6; design record 2026-11-25-who-gets-into-memql-os).
@@ -100,7 +103,11 @@ import { useDesktopAccessAnswer } from "./desktopAccessContext";
 export function CoreGate({ onSignOut, children, waitForReadiness = true }: {
   onSignOut: () => void; children: ReactNode; waitForReadiness?: boolean;
 }) {
-  const { access, ladderLoaded, readiness } = useSession();
+  const { access, config, accounts: accountRead, ladderLoaded, readiness } = useSession();
+  const connection = useOsConnection();
+  const accountValue = accountRead?.value ?? null;
+  const defaultAccountEntry = access?.sessionAccountSetBy === "default";
+  const doorAccountId = config.account?.id ?? "";
   // The person's own model access, read once above Ask (DesktopAccessScope).
   // Here it is only waited for; it decides Ask, never entry.
   const desktopAccess = useDesktopAccessAnswer();
@@ -130,8 +137,8 @@ export function CoreGate({ onSignOut, children, waitForReadiness = true }: {
   // The access check is waited for unless the person is already known to be
   // an owner or developer, who keep Ask whatever it answers.
   // Nor on a cluster that is not set up, where nobody it is asked for enters.
-  const resolving = readiness != null && (!readiness.loaded || (!unconfigured && !exempt && desktopAccess?.settled === false) ||
-    (unconfigured && (ladderLoaded !== true || access === null || (exempt && (keyAnswer === "unknown" || facts?.known !== true)))));
+  const resolving = (defaultAccountEntry && accountRead?.status === "reading") || (readiness != null && (!readiness.loaded || (!unconfigured && !exempt && desktopAccess?.settled === false) ||
+    (unconfigured && (ladderLoaded !== true || access === null || (exempt && (keyAnswer === "unknown" || facts?.known !== true))))));
   const waiting = waitForReadiness && !entered && !waitExpired && resolving && Object.keys(state.shell.windows).length === 0;
   useEffect(() => {
     if (!waiting) { setEntered(true); return; }
@@ -143,6 +150,38 @@ export function CoreGate({ onSignOut, children, waitForReadiness = true }: {
   useEffect(() => { if (!waiting) bootReached(2); }, [waiting]);
   useEffect(() => { if (!entryTransition.show) bootFinished(); }, [entryTransition.show]);
   if (entryTransition.show) return <EntryPending leaving={entryTransition.leaving} />;
+
+  // Account choice is after authentication and before any desktop content. Only
+  // a DEFAULT session is asked: chosen and door sessions enter directly, and an
+  // old engine without the session fields never reaches this surface.
+  if (defaultAccountEntry && accountRead?.status === "reading") return <EntryPending label="Finding your accounts" />;
+  if (defaultAccountEntry && accountRead?.status === "failed") {
+    return <EntryLayout><main className="os-core-gate" data-os-account-read="failed"><div className="os-core-gate-column">
+      <span className="os-core-gate-mark" aria-hidden><Mark className="os-ask-mark" /></span>
+      <Notice tone="error" sentence="Your accounts could not be read." next="No account has been switched." detail={accountRead.error}>
+        <div className="os-panel-actions"><Button onClick={() => accountRead.reload()}>Try again</Button></div>
+      </Notice>
+      <div className="os-core-gate-out"><Button onClick={onSignOut}>Sign out</Button></div>
+    </div></main></EntryLayout>;
+  }
+  // The edge-resolved door, not the hostname guessed in the browser, identifies
+  // this case. Push 1 deliberately gives an outsider an ordinary default
+  // account for the request; the authorized list is what proves the refusal.
+  if (doorAccountId !== "" && accountRead?.status === "ready" && accountValue !== null &&
+      !accountValue.accounts.some((account) => account.accountId === doorAccountId)) {
+    return <EntryLayout><main className="os-core-gate" data-os-account-door="refused"><div className="os-core-gate-column">
+      <span className="os-core-gate-mark" aria-hidden><Mark className="os-ask-mark" /></span>
+      <p className="os-core-gate-body">You are not a member of the account that serves this front door.</p>
+      <div className="os-core-gate-out"><Button onClick={onSignOut}>Sign out</Button></div>
+    </div></main></EntryLayout>;
+  }
+  if (defaultAccountEntry && accountRead?.status === "ready" && accountValue !== null && accountValue.accounts.length >= 2) {
+    return <ChooseAccount value={accountValue} onSignOut={onSignOut} choose={async (accountId) => {
+      const outcome = await switchAccount(connection, accountId, { onRefused: accountRead.reload });
+      if (outcome.ok) completeAccountSwitch(access?.sessionId ?? "");
+      return outcome;
+    }} />;
+  }
 
   // Only a reported unconfigured verdict holds the desktop after entry. On
   // any other, everybody enters, whatever their own model access.

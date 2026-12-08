@@ -355,3 +355,10 @@ func bundleFromTopic(base, topic string) (string, bool) {
 func TopicProvidersReloadFor(requestId string) string {
 	return BuildTopicWithConcept(TopicProvidersReload, requestId)
 }
+
+// TopicSessionAccountChangedFor returns the broadcast topic announcing that the
+// sign-in session sessionId (bare id) now acts in another account. The session
+// id is a topic SEGMENT so two switches in quick succession are two topics.
+func TopicSessionAccountChangedFor(sessionId string) string {
+	return BuildTopicWithConcept(TopicSessionAccountChanged, sessionId)
+}

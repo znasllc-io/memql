@@ -39,7 +39,7 @@ func TestActorBootstrapExecutesUserByIdSystem(t *testing.T) {
 
 	if len(spy.queries) == 0 {
 		t.Fatal("LoadFromClaims executed no query at all. If the bootstrap stopped going " +
-			"through QueryRunner, this gate no longer covers it and the six places that name " +
+			"through QueryRunner, this gate no longer covers it and the places that name " +
 			"the bootstrap query in prose are unpinned again (memql#2984).")
 	}
 
@@ -60,8 +60,7 @@ func TestActorBootstrapExecutesUserByIdSystem(t *testing.T) {
 			"  component/identity/pat/verifier.go\n"+
 			"  dsl/identity/queries.memql\n"+
 			"  docs/public/operate/auth/per-row-authz-audit.md\n"+
-			"  docs/public/operate/auth/access-model.md\n"+
-			"  docs/internal/planning/roadmap.md", q)
+			"  docs/public/operate/auth/access-model.md", q)
 	}
 }
 

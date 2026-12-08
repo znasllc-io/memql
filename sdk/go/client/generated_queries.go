@@ -5429,6 +5429,30 @@ func JourneysBrowseBuild(args JourneysBrowseArgs) string {
 	return b.String()
 }
 
+// KnowledgeDomainById -- One knowledge domain's label, by its id.
+// Two readers, each holding a domain id already. The agent replier names a cited chunk's domain from it (lookupDomainCached, integrations/agent/replier.go): `source` picks the citation's wording and `name` its label. A cross-domain bridge reads a domain outside the shipped catalog from it (resolveBridgeInputs, integrations/knowledge/seed_bridge.go). Both composed this name while no .memql file declared it, so every citation of a stored domain fell back to "your knowledge" and a bridge dropped every domain a person made. dsl_statements_test.go (integrations/knowledge) fails the build if a composed name loses its declaration again.
+// NO RANK FLOOR, unlike knowledgeDomainsAll: the replier runs for everyone an agent answers. The concept admits every signed-in caller to every row (see its header), so the shape is what keeps this read narrow: knowledgeDomainLabel carries the label fields and not the account tag.
+//
+// Bound concept: v1:knowledge:knowledgeDomain (machine-readable: BoundConcepts["knowledgeDomainById"] in generated_concepts.go).
+type KnowledgeDomainByIdArgs struct {
+	DomainId string
+}
+
+// KnowledgeDomainById calls the engine query knowledgeDomainById.
+func (qc *QueryClient) KnowledgeDomainById(ctx context.Context, args KnowledgeDomainByIdArgs) (*Result, error) {
+	call := KnowledgeDomainByIdBuild(args)
+	return qc.executeNamed(ctx, "knowledgeDomainById", call)
+}
+
+func KnowledgeDomainByIdBuild(args KnowledgeDomainByIdArgs) string {
+	var b strings.Builder
+	b.WriteString("query knowledgeDomainById(")
+	b.WriteString("domainId: ")
+	b.WriteString(quoteMemQL(args.DomainId))
+	b.WriteString(")")
+	return b.String()
+}
+
 // KnowledgeDomainsAll -- Every knowledge domain this cluster holds.
 // The read the Training app's domain cards have never had (epic memql#4800). Until this landed, that page was entirely CHUNK-derived: it rolled domains up out of `v1:knowledge:documentChunk.domainId` and labelled each card with the raw id, because the domain row itself had no client read surface and no concept declaration behind it. With this, a card can say the domain's name and render the account it is tagged with.
 // NO ACTOR TERM, and now that is a declaration rather than an omission (memql#4809). The concept declares `@rowAuthz(public, requiresIdentity)`: its rows carry no row-level distinction to draw -- the catalog is the same population for every caller -- so there is no tier conjunct to AND in here and nothing for one to narrow.

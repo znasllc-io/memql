@@ -74,8 +74,16 @@ func (s *streamSession) handleMyAccess(envelope *memqlv1.MemqlClientMessage, msg
 	// disagree. Best-effort inside the engine -- a failure answers an empty
 	// grant rather than failing a reply the session does not depend on.
 	// ensureAccess resolves the stream actor; the engine reads it from context.
-	ctx = auth.ContextWithAccess(ctx, ac)
+	ctx = s.bindCaller(ctx, ac)
 	applyAccessGrant(result, s.service.engine.ResolveAccessGrant(ctx))
+
+	// The account this connection's session acts in and how it was set
+	// (account switching, Task 1.4). Read off the context, where the stream
+	// binds it; a connection with none bound answers empty for both.
+	if session, ok := auth.SessionAccountFromContext(ctx); ok {
+		result.SessionAccountId = memql.BareShortId(session.Account)
+		result.SessionAccountSetBy = session.SetBy
+	}
 
 	return s.sendServerMessage(envelope.GetMessageId(), &memqlv1.MemqlServerMessage{
 		Payload: &memqlv1.MemqlServerMessage_MyAccessResult{

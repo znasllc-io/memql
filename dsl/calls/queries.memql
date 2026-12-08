@@ -366,7 +366,7 @@ query mediaServer callsMediaServerById {
 }
 
 /// One worker credential by the digest of the token a worker presented, as the cluster acting. The digest names one row
-/// (the shared lookup table's key 34); the resolver then checks revocation and expiry itself. actor.userId scoping is
+/// (the shared lookup table's key 35); the resolver then checks revocation and expiry itself. actor.userId scoping is
 /// not the fix: a client-callable lookup by digest is an oracle for guessed secrets, and what @serverOnly withholds is the WIRE.
 @serverOnly
 @actor

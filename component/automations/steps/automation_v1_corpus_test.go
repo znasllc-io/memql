@@ -112,8 +112,9 @@ func (r *automationProbe) Execute(ctx context.Context, step *automations.Step, s
 		r.probe.calls = append(r.probe.calls, probeCall{Kind: "automation", Name: name, Args: canonicalArgs(args)})
 		var output any = map[string]any{"automation": name}
 		if name == "knowledgeRefreshDue" {
-			// This child returns a boolean decision. Preserve its value contract
-			// when a caller passes it to a typed logic rather than an if directly.
+			// This child returns a boolean decision and its caller branches on
+			// it (`if due`), where a condition must be a boolean. Answer one, so
+			// the corpus follows the branch that claims and opens a refresh.
 			output = true
 		}
 		return &automations.StepResult{StepId: step.ID, Status: "success", Result: &automations.AutomationExecution{

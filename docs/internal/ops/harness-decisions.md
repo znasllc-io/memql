@@ -33,12 +33,24 @@ change when a deployable is renamed, given another domain or promoted, so a
 promotion keeps each destination's history. Shared TimescaleDB storage keeps
 its existing time partitions; nothing is partitioned by destination.
 
-**Status, 2026-12-06: held by the tests named here, and not yet run in a
-cluster.** Issuing a deployable's session is behind
-`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` (default false). No rule below has
-been observed on a deployed installation, local or cloud, and no browser has
-been driven through the sign-in rules: what a browser sends as `Origin` and
-how it reads a malformed address are reasoned from the code and the standards.
+**Status, 2026-12-08: running on one cloud installation since engine 0.35.0,
+and checked there read-only.** Issuing a deployable's session is behind
+`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` (default false). That installation
+turned it on at 02:17Z on 2026-12-08. A browser then signed in at one
+deployable's production and sandbox addresses, and each page connected. The
+connection rule admits only that destination's own session at those
+addresses. No log or audit line names a session's destination, so this was
+shown by behaviour alone. Both destinations showed no Work. The person's MemQL
+OS goals, none of them stamped, stayed in MemQL OS. The check also found the
+run feed defect fixed under
+[A deployable's run feed reads its own destination](#a-deployables-run-feed-reads-its-own-destination).
+Not yet observed:
+
+- Work written in one deployable destination and read from another. The
+  deployable had none.
+- How a browser reads a malformed address. This is still reasoned from the
+  code and the standards.
+
 The operator's page is
 [Work in a deployable](../../public/operate/deployables.md#work-in-a-deployable).
 
@@ -622,6 +634,65 @@ costs the review of this change found and removed, and the ones that remain.
   before it reads the payload and no scan gains a condition
   (`TestTheLibraryRuleAddsNothingToAMemQLOSScan`).
 
+### A deployable's run feed reads its own destination
+
+**A session in a deployable starts a run read from the deployable's own runs
+once the lookup table can serve it** (`scanDrivers` and `workScopeDriver`,
+`component/memql/latest_scan_lookup.go` and `work_scope.go`; lookup key 34,
+`work.run.workScope`, migration `20261208120000_work_run_destination_lookup`).
+
+- Trigger: production, 2026-12-08, after the switch was turned on. An
+  installed deployable's page polls the person's run feed
+  (`workRunSummariesForOwner`) every twenty seconds while it is visible. In a
+  destination with none of the owner's runs the read took 8.15 s and was
+  cancelled by the eight-second statement timeout; the same feed in MemQL OS
+  took 1.45 s. The feed is walked newest first through the owner's versions in
+  every destination, and the destination was decided only on the versions the
+  walk kept, so a destination where the owner has few runs cost the owner's
+  whole run history on every poll.
+- Chosen path: a run's destination is a key of the lookup table. When the
+  session acts in a deployable and no fine lookup term serves the read, the
+  read starts from one range of that key, each run is read again at its latest
+  version, and the walk is not taken. A coarse term (the run owner) is dropped
+  for the destination, as it is for any fine term. MemQL OS writes no
+  destination, so its runs have no entries and its reads do not change.
+  Measured on the fixture of `TestWorkRunReadsDoNotScanTheOwnersHistory`: a
+  deployable's first page 15,216 buffers walked and about 2,000 from the key;
+  a destination with no runs 47,000 to 52,000 walked across runs, and 3 from
+  the key.
+- Fallback and stop conditions: the key is read only past the cluster's switch
+  and while it is ready. Until the job has filled and checked it, and on an
+  installation before the switch, the read walks as before: slow for such a
+  person, never wrong. The key has no index on `MemoryNodes`, so the index form
+  of a lookup is never used for it.
+- Alternatives not taken: an index on `MemoryNodes` (refused by the build gate:
+  every index is planned by every read of every chunk); keys for all eleven
+  Work kinds (filling the journal kinds reads millions of versions with large
+  payloads, and only the run feed is walked: the other kinds' reads cost a
+  deployable what they cost MemQL OS); intersecting the destination with the
+  owner's key (the owner's range is the run history, which an intersection
+  reads in full).
+- Invariant: the same rows. The destination cut admits a run only when its
+  latest version carries the destination, and the key holds an entry for every
+  stored version that carries one, so every run the cut admits is in the key's
+  range. The filter, the destination cut and the row gate still decide each run
+  at its latest version: the fixture's run of another person in the same
+  deployable is found by the key and left out of the owner's feed.
+- Known limitation: the key's range is the destination's runs, every owner's,
+  read on every page and sorted. A deployable whose own history grows large
+  pays that history per page. A read that a fine term starts (a goal's runs, a
+  run's journal) keeps its own plan and decides the destination on the rows it
+  finds.
+- Not verified on production: how long the job takes to fill key 34 there, and
+  the feed's cost once it is ready. The operator page lists the checks
+  ([MemoryNodes lookups](../../public/operate/database-platform.md#memorynodes-lookups)).
+
+Tests: `TestADeployablesWorkReadStartsFromItsDestination`
+([plan](../../../component/memql/lookup_table_test.go)),
+`TestWorkRunReadsDoNotScanTheOwnersHistory`
+([rows, pages and cost](../../../component/memql/work_run_goal_lookup_db_test.go)),
+`TestLookupsReadTheTableOnceTheSwitchIsOn`.
+
 ### Known limitations and open decisions
 
 Decided, and a limit on purpose:
@@ -668,11 +739,6 @@ matters:
   destination condition inside the ranking SQL for the kinds kept by
   destination. Do it before the switch is on where a deployable will hold much
   of a person's work.
-- **A deployable's page reads the owner's versions in every destination to
-  reach its own run feed.** For a person whose Work is nearly all in MemQL OS
-  that is their whole history: the fixture's deployable page, at nine MemQL OS
-  runs to one, costs 18,604 buffers. Bounding it needs the destination in the
-  lookup table (`memorynodes.LookupKeys`).
 - **Two destinations creating one caller-chosen id in the same instant** are
   not fenced. Both read "absent", both insert, and the later version decides
   whose the id is, as for two owners racing on any owned kind. Nothing is
@@ -1259,6 +1325,75 @@ checks bounded composition and honest status. The owned-work prompt test checks
 tool delivery across software, research, documents and answer-only sections.
 These tests do not establish that a model will recognize every missing need;
 that requires held-out goals, interaction evidence and measured interventions.
+
+## Who may seed or train a knowledge domain (2026-12-08)
+
+**Trigger.** `seedDomainContent`, `seedAllDomainContent` and `trainSpecialist`
+spend model calls and the cluster's embeddings and write into a domain's
+corpus, and any signed-in person could start one against any domain.
+
+**Decision (owner, 2026-12-08).** One part, `execute app:training/seed`, seeded
+on the owner role alone (`dsl/rbac/seeds.memql`) and given to others in
+Users > Access. The two seeders declare it with `@requiresCapability`.
+`trainSpecialist` asks for it in its handler (`mayTrain`,
+`integrations/knowledge/train_specialist.go`), because the engine's own
+training runs execute under their owner's stand-in role
+(`auth.ContextWithPersistedOwner` with no captured grant), which the
+annotation would refuse.
+
+**Evidence the handler accepts in place of the part.** Internal origin, as at
+every capability gate. Or the run's stored row, read through `workRunForOwner`
+under the run owner and past the result cache: template `trainSpecialist`,
+`triggeredBy` either `user.approved` (`work.TriggeredByApprovedTraining`,
+written by `integrations/work/training.go`) or `refresh.cadence` (written by
+the `knowledgeOpenRefreshWorkflow` recipe), and a stored input equal to the
+call's arguments. The context's run is never evidence by itself: a person's
+own goal, a compiled goal, a fork, a replay and a branch are runs too, each
+with a trigger of its own.
+
+**Alternatives rejected.** The annotation on `trainSpecialist` stops every
+refresh and every approved request. Stamping internal origin on the template's
+step would lift every other gate the step crosses, not this one.
+
+**What opens a refresh (owner, 2026-12-08).** The cadence alone:
+`knowledgeRefreshCandidateWorkflow` asks `knowledgeRefreshDue` and, when due,
+takes the six-hour claim and opens the run. A second path opened a refresh
+when a domain-updated event carried a `staleSignalCount` of three or more
+(`RefreshCron.HandleDomainUpdated`, `knowledgeRefreshEligible`); nothing
+subscribed the handler and nothing in this repository raises the count, so it
+was removed rather than wired. The field stays on the concept, the seed stamp
+still zeroes it, and a product that wants staleness to trigger a refresh
+writes its own automation for it.
+
+**Retries and re-runs.** A re-run keeps the run's row and may replace the
+step's arguments (`common.StepOverride.Inputs`). One that changes only the
+level, model or prompt keeps the stored input and is admitted; one that
+changes an input needs the part, as does a derived run. A run row that cannot
+be read refuses, naming the run.
+
+**Who pays when a person starts one.** The part does not change the payer.
+Model calls follow [Which account pays for a vendor call](#which-account-pays-for-a-vendor-call-2026-11-22):
+the person's own key, or the cluster's account only for a holder of
+`execute app:settings/clusteraccount`. Embeddings are always the cluster's
+account, so the part is what bounds that spend and the corpus writes.
+
+**Tests.** `TestSeedingAKnowledgeDomainRequiresTheTrainingSeedPart`
+(`component/memql`), `TestTrainingADomainDirectlyNeedsTheSeedPart`,
+`TestTheEnginesOwnTrainingRunsNeedNoPart` (runs the cadence's recipe and holds
+the run it opens to the gate) and
+`TestARunTheEngineDidNotOpenForThisTrainingNeedsThePart`
+(`integrations/knowledge`), which fake the run read, and
+`TestTheGateReadsTheEnginesTrainingRunFromTheDatabaseDB`, which writes the run
+with `createWorkRun` and reads it back on another replica under the step's
+stand-in role; `TestRefreshCron_AStaleSignalAloneOpensNoRefresh`
+(`integrations/planner`) for the refresh trigger.
+
+**Known limitations.** An approved request still admits any person who
+approves training of their own specialist: the approval is the consent, and
+that path was kept on purpose. A refresh of a domain with no owner opens its
+run as the bare id `system`, which is not a system actor id
+(`auth.IsSystemActorId` wants `system:`), so the router may find no account to
+pay for it. That was read from the code and not observed on a cluster.
 
 ## Execution decision map
 
@@ -7251,8 +7386,76 @@ attempt with no record again as recover-only (on the cluster it adopts that Job
 by name; on a machine the outcome is unknown, so a repeatable step continues and
 any other fails `pipeline_execution_uncertain`), continues a recorded attempt at
 the next once its resources are confirmed gone again and `nextAttemptAt` has
-passed, and keeps a finished receipt. A history that does not lead to the row's
-attempt diverges the run rather than guess.
+passed, and keeps a finished receipt. An attempt with no record on a row that
+names a `nextAttemptAt` was taken back unsent (below) and is sent again as a new
+effect. A history that does not lead to the row's attempt diverges the run
+rather than guess.
+
+**A drive that stops admitting work takes back what it had not handed over
+(2026-12-08).** *Trigger:* a cleanup the drive could not confirm
+(`failCleanup`, `component/pipelinerun/driver.go`): a receipt's
+`AcknowledgeReceipt` failed, or so did the confirmation of a cancel. The drive
+then drains, waiting for every step the workflow has in flight so their receipts
+are kept, and stops for recovery. *Evidence:* on 2026-12-08 a push run stood "in
+progress" for about five hours (03:27Z to 08:34Z) after one cleanup went
+unconfirmed, while attempt 1 of a fleet step waited for a busy Mac (a fleet
+step's first attempt waits for capacity until its run's ceiling,
+`dispatchWhenCapacityAvailable`). Nothing else of the run was running, recovery
+could not take it because the drive kept renewing its lease, and the push lane
+held every later run on main. The drain ended only when the Mac re-registered
+and the waiting attempt failed `pipeline_node_lost`; the recovery that followed
+confirmed the cleanup two minutes later. The delay before a retry
+(`awaitNextAttempt`, up to 900 seconds) and the workflow's slot wait had the
+same flaw, and a pool step whose
+fleet preference ran out could create a cluster Job during the drain. *Chosen
+path:* the lease's admission (`lease.admitting`, `lease.go`) closes on the
+cleanup failure as well as on every stop, and every step's executor call
+carries it (`pipelines.WithAdmission`, `component/pipelines/admission.go`). The
+executor answers `pipeline_admission_closed`, refused with nothing run, from each
+point before it hands an attempt over: before routing, before each ask of the
+fleet and during the pause between two, and before a pool step goes on to the
+cluster. It never answers it to a recovery or stops a command that started. The
+driver takes such an attempt back (`takeBack`): the row keeps attempt N and the
+records before it and names a `nextAttemptAt`, a third shape that
+`attemptsOfRow` reads as taken back, and the drive that carries the run on
+sends attempt N again, at its place, as a new effect. The retry delay and the
+slot wait end on the same signal. *Alternatives rejected:* bounding the drain by
+time, because a started fleet command has no recoverable receipt and abandoning
+it loses its outcome; retrying the cleanup inside the drive, because recovery
+already confirms every cleanup before it starts anything; recording the attempt
+as ended with nothing run, which would count toward the step's attempts and
+delays and could exhaust a step over a cleanup; leaving the attempt in flight,
+whose fleet recovery answers `pipeline_execution_uncertain`; a new attempt
+class, which would touch every reader of the ladder for something that is not
+an attempt; and ending the cluster's slot wait on the workbench replica, which
+needs a cross-node protocol change for a wait bounded by other Jobs finishing.
+*Fallback:* a take-back the journal refuses stops the drive with the row still
+in flight, so recovery answers as it did before; an engine older than this one
+reads a taken-back row as in flight, the same way. *Invariant:* nothing is
+handed to a machine or a Job after the drive's admission closes, nothing that
+started is abandoned, and a taken-back attempt is never counted as one that
+ended. A first attempt's take-back leaves a binding with no record, so the next
+intent or receipt of that step names the binding (`historyBinding`) rather than
+keep the marker on an attempt in flight. *Known limits:* an ask of the fleet
+already sent is answered first, within its dispatch timeout (the step's timeout
+plus the clone slack); a cluster step waiting for a slot on the workbench
+replica keeps the drain waiting until it gets one or the run's ceiling ends it;
+a lost lease also closes admission, so a stale replica no longer starts a
+waiting fleet attempt later, but it cannot write, so the replica taking over
+still recovers that attempt as uncertain (that a loss closes admission is
+tested, `TestADriveStopsAdmittingWorkAtEveryStopAndAtACleanupFailure`, but no
+test drives a stale replica's wait end to end); and the resent attempt starts
+its capacity wait and a pool step's preference again from the beginning.
+*Regression tests:*
+`TestCleanupFailureTakesBackAFleetStepStillWaitingForAMachine`,
+`TestATakenBackRetryIsSentAgainWhereItWasPlaced` and
+`TestCleanupFailureEndsAWaitBetweenTwoAttempts`
+(`component/pipelinerun/cleanup_drain_test.go`);
+`TestAFleetWaitForAMachineEndsWhenTheDriveStopsAdmitting`,
+`TestAPoolStepGoesToNoClusterOnceTheDriveStopsAdmitting` and
+`TestNothingIsRoutedOnceTheDriveHasStoppedAdmitting`
+(`integrations/pipelinesteps/admission_test.go`). Operator account:
+[Recovering an interrupted driver](../../public/operate/pipelines-substrate.md#recovering-an-interrupted-driver).
 
 **Retained and temporary.** Retained: each attempt's record, its own log file in
 the Library, and for a machine attempt its own `v1:worker:invocation`, whose

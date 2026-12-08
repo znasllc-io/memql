@@ -2302,6 +2302,20 @@ message MyAccessResult {
   // owner's pipeline runs), and reads account_ids for which clients they may
   // choose among.
   bool primary_staff = 14;
+
+  // session_account_id is the account THIS connection's sign-in session acts
+  // in, bare (account switching, record section 3). It is the engine's answer
+  // for the session, never something a client composes or infers from the
+  // lists above. Empty when the credential carries no session (a PAT, an
+  // operator key, a service account) or the session acts in no account yet.
+  string session_account_id = 15;
+
+  // session_account_set_by is how that account was set: "default" (the
+  // engine's rules chose it at the session's first request), "chosen" (the
+  // person switched to it), or "door" (the deployable front door the request
+  // came through names it). Empty exactly when no account is bound to the
+  // connection, so a client tells "no session account" from "default".
+  string session_account_set_by = 16;
 }
 
 // MyAccessGroup is one group the caller belongs to, as MyAccessResult

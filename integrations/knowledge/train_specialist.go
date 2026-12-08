@@ -29,6 +29,12 @@ package knowledge
 // already owns the domain, the chunk writers and `embedDomainItems` -- the
 // template's sibling. `integrations/planner` registers no capabilities at all
 // and is largely retired by memql#5052.
+//
+// # Who may call it
+//
+// A person holding `execute app:training/seed`, or the engine's own training
+// run (owner decision 2026-12-08). mayTrain says why that is judged here rather
+// than by an annotation; train_specialist_gate_test.go holds both halves.
 
 import (
 	"context"
@@ -39,11 +45,31 @@ import (
 	"strings"
 	"time"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
+	work "github.com/znasllc-io/memql/component/work"
+	"github.com/znasllc-io/memql/core/common"
 )
+
+// trainingSeedPart is the part a person holds to seed a knowledge domain's
+// corpus or train it by hand (owner decision 2026-12-08). seedDomainContent
+// and seedAllDomainContent declare it with @requiresCapability; trainSpecialist
+// asks for it in mayTrain. dsl/rbac/seeds.memql gives it to the owner role.
+const trainingSeedPart = "app:training/seed"
+
+// trainSpecialistTemplate is the @template automation both of the engine's
+// training paths open (dsl/knowledge/automations.memql; integrations/work
+// training.go names the same one).
+const trainSpecialistTemplate = "trainSpecialist"
+
+// trainingOpenedByCadence is the triggeredBy of the run the refresh cadence
+// opens, written by the knowledgeOpenRefreshWorkflow recipe
+// (dsl/knowledge/automations.memql). train_specialist_gate_test.go runs that
+// recipe and holds the run it opens to mayTrain, so the two cannot drift.
+const trainingOpenedByCadence = "refresh.cadence"
 
 // maxExistingCorpusChunks caps how many existing chunks the Trainer is handed
 // in mode='refresh'. It reads summaries to decide what is stale; a full dump
@@ -100,6 +126,9 @@ func (i *Integration) handleTrainSpecialist(ctx context.Context, args map[string
 	if mode == "" {
 		mode = "initial"
 	}
+	if err := i.mayTrain(ctx, domainId, specialistId, topic, mode); err != nil {
+		return nil, err
+	}
 
 	result, err := workflowhost.Run(ctx, "knowledgeTrainWorkflow", map[string]any{
 		"domainId": domainId, "specialistId": specialistId, "topic": topic, "mode": mode, "partitionId": stringArg(args, "partition"),
@@ -149,6 +178,108 @@ func (i *Integration) handleTrainSpecialist(ctx context.Context, args map[string
 		CreatedAt: time.Now().UTC(),
 		Payload:   payload,
 	}}, nil
+}
+
+// mayTrain decides whether this call may run the Trainer, before anything is
+// read or spent (owner decision 2026-12-08). Three callers may:
+//
+//   - internal origin: trusted server code stamped for one call, which the
+//     capability gates do not govern (component/memql requires_capability.go);
+//   - a holder of `execute app:training/seed`, judged as @requiresCapability
+//     judges it: from the caller's role, groups and grants;
+//   - the engine's own training run: a run of the trainSpecialist template
+//     that the refresh cadence or an approved training request opened, called
+//     with the inputs it was opened with.
+//
+// WHY NOT AN ANNOTATION. The engine's training runs execute under their
+// owner's stand-in role (auth.ContextWithPersistedOwner with no captured
+// grant: writer), so @requiresCapability would refuse every refresh and every
+// approved training request. The run is the evidence instead, read from its
+// STORED row rather than from anything the context carries: the template, the
+// trigger and the input are written when the run is opened. A fork, replay or
+// branch is a new run with its own trigger (fork:, replay:, branch:), and a
+// re-run keeps the row but may replace the step's arguments
+// (common.StepOverride.Inputs), so the call's arguments are compared with the
+// stored input. A person who derives a run from a training run therefore needs
+// the part, as a direct call does; a re-run that changes only the level, model
+// or prompt keeps the inputs and is admitted.
+//
+// Fails closed: a run row that cannot be read is no evidence, and the refusal
+// says which run and why.
+func (i *Integration) mayTrain(ctx context.Context, domainId, specialistId, topic, mode string) error {
+	if auth.OriginFromContext(ctx).IsInternal() {
+		return nil
+	}
+	if subject, ok := auth.SubjectFromContext(ctx); ok && auth.CapableFor(ctx, subject, auth.VerbExecute, trainingSeedPart) {
+		return nil
+	}
+	role := ""
+	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
+		role = string(ac.Role)
+	}
+	// The same code and sentence the engine's capability refusal writes, so
+	// the OS reads this refusal as it reads one from an annotation.
+	refusal := fmt.Sprintf("%s: %q requires the %s on %s capability; the caller (role %q) does not hold it",
+		memql.CodeCapabilityNotHeld, "trainSpecialist", auth.VerbExecute, trainingSeedPart, role)
+	run, inRun := common.RunFromContext(ctx)
+	if !inRun {
+		return errors.New(refusal)
+	}
+	stored, err := i.storedRun(ctx, run.RunId)
+	if err != nil {
+		return fmt.Errorf("%s, and run %s could not be read to tell whether the engine opened it: %w", refusal, run.RunId, err)
+	}
+	if !engineOpenedTraining(stored, domainId, specialistId, topic, mode) {
+		return fmt.Errorf("%s, and run %s is not a training run the refresh cadence or an approved training request opened with these inputs", refusal, run.RunId)
+	}
+	return nil
+}
+
+// storedRun reads the run a step belongs to, as stored, under the run owner's
+// actor (workRunForOwner answers only the reader's own runs), past this node's
+// result cache.
+func (i *Integration) storedRun(ctx context.Context, runId string) (map[string]any, error) {
+	call, err := langparser.RenderCall("workRunForOwner", map[string]any{"runId": runId})
+	if err != nil {
+		return nil, err
+	}
+	res, err := i.engine.Execute(memql.ContextWithFreshRead(ctx), "query "+call)
+	if err != nil {
+		return nil, err
+	}
+	rows := memql.MaterializeRows(res)
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("workRunForOwner answered %d rows", len(rows))
+	}
+	return rows[0], nil
+}
+
+// engineOpenedTraining reports whether a stored run row is one the engine
+// opened to train exactly these inputs: a run of the trainSpecialist template,
+// triggered by the refresh cadence or by an approved training request, whose
+// input is what the template's one step hands this builtin. Ids compare in
+// either spelling, bare or canonical; an absent mode is the template's default.
+func engineOpenedTraining(run map[string]any, domainId, specialistId, topic, mode string) bool {
+	if strings.TrimSpace(stringArg(run, "automationName")) != trainSpecialistTemplate {
+		return false
+	}
+	switch strings.TrimSpace(stringArg(run, "triggeredBy")) {
+	case work.TriggeredByApprovedTraining, trainingOpenedByCadence:
+	default:
+		return false
+	}
+	input, _ := run["input"].(map[string]any)
+	openedMode := strings.TrimSpace(stringArg(input, "mode"))
+	if openedMode == "" {
+		openedMode = "initial"
+	}
+	sameId := func(a, b string) bool {
+		return memql.BareShortId(strings.TrimSpace(a)) == memql.BareShortId(strings.TrimSpace(b))
+	}
+	return sameId(stringArg(input, "domainId"), domainId) &&
+		sameId(stringArg(input, "specialistId"), specialistId) &&
+		strings.TrimSpace(stringArg(input, "topic")) == topic &&
+		openedMode == mode
 }
 
 // loadSpecialist resolves the target specialist's agent row. Returns an empty
@@ -224,13 +355,17 @@ func collectExistingCorpus(ctx context.Context, execute func(context.Context, st
 	return out, nil
 }
 
-// resetStaleAfterRefresh zeroes staleSignalCount and stamps lastSeededAt after
-// a successful refresh. Best-effort.
+// resetStaleAfterRefresh records a finished refresh on the domain's catalog
+// row through the seeder's own stamp (stampDomainSeeded): lastSeededAt, and
+// staleSignalCount zeroed. Without it the planner's refresh sweep reads the
+// domain as due again as soon as the refresh's six-hour claim lapses.
+//
+// Best-effort, as before: the trainer's chunks are already written, so a
+// failed stamp is logged rather than failing the training goal. Until the
+// mutation was declared this call always failed here, which is why
+// domain_stamp_test.go now resolves the statement against the real DSL.
 func (i *Integration) resetStaleAfterRefresh(ctx context.Context, domainId string) {
-	q := fmt.Sprintf(`mutation mutationResetStaleAfterRefresh(domainId:%s, lastSeededAt:%s)`,
-		langparser.QuoteString(domainId),
-		langparser.QuoteString(time.Now().UTC().Format(time.RFC3339)))
-	if _, err := i.engine.Execute(ctx, q); err != nil {
+	if err := i.stampDomainSeeded(ctx, domainId); err != nil {
 		i.Logger.Warn("trainSpecialist: resetStaleAfterRefresh failed",
 			"component", "knowledge.train", "domainId", domainId, "error", err)
 	}

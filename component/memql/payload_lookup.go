@@ -70,6 +70,12 @@ var payloadLookups = []payloadLookup{
 	// of every owner, so the index holds only this one's runs.
 	{index: "memory_nodes_work_run_revision_lookup_idx", field: "automationName", concepts: []string{"v1:work:run"},
 		partial: []payloadEquality{{"automationName", "reviseLibraryDocument"}}},
+	// A run's Work destination (table only, key 34; nothing builds the index
+	// named here). Only a deployable's runs carry one, so a value's range is
+	// that destination's own history, never MemQL OS's. No construct filters
+	// on it: scanDrivers starts a deployable session's read from it when
+	// nothing finer serves the read (work_scope.go, workScopeDriver).
+	{index: "memory_nodes_work_run_scope_lookup_idx", field: "workScope", concepts: []string{"v1:work:run"}},
 	// authSessionByTokenHash. It was the revocation check, run for every
 	// verified HTTP request and stream open; that check now reads the session
 	// by its id (authSessionByIdSystem), because the row holds the hash of a
@@ -97,7 +103,7 @@ var payloadLookups = []payloadLookup{
 	{index: "memory_nodes_calls_key_digest_lookup_idx", field: "digest", concepts: []string{"v1:calls:key"}},
 	// Only the shared table's key 33 is built; no new MemoryNodes index is allowed.
 	{index: "memory_nodes_calls_private_room_code_digest_lookup_idx", field: "codeDigest", concepts: []string{"v1:calls:privateRoom"}},
-	// A speech worker credential's digest (key 34), read on every worker stream open. Shared table only.
+	// A speech worker credential's digest (key 35), read on every worker stream open. Shared table only.
 	{index: "memory_nodes_calls_worker_credential_digest_lookup_idx", field: "digest", concepts: []string{"v1:calls:workerCredential"}},
 	{index: "memory_nodes_calls_session_digest_lookup_idx", field: "tokenDigest", concepts: []string{"v1:calls:session"}},
 	{index: "memory_nodes_calls_guest_digest_lookup_idx", field: "guestDigest", concepts: []string{"v1:calls:room", "v1:calls:scheduledCall"}},

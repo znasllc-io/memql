@@ -67,9 +67,9 @@ func validContainer(s string) bool {
 //
 //   - A connection string is read through the API from the Secret key the
 //     ObjectStore names, in namespace when the reference names none, and the
-//     client is built from it, so its own endpoint (on the emulator, the
-//     BlobEndpoint naming the account's path) decides where the store writes,
-//     as it decides where barman does.
+//     client is built from it, so its own endpoint (on the local emulator, a
+//     BlobEndpoint naming the account as its host) decides where the store
+//     writes, as it decides where barman does.
 //   - Workload identity is azidentity's credential for the job's own
 //     ServiceAccount, and the client is built from dest.ServiceURL. Without
 //     the webhook's three variables it is a *PrerequisiteError; on the

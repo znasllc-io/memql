@@ -10,6 +10,7 @@
 import { EMAIL_PERIODS, isPeriod, type Period } from "../../kit/statistics/period";
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /**
  * The sections this app declares, in manifest order.
@@ -182,7 +183,7 @@ export class LocalEmailSettingsStore implements EmailSettingsStore {
 
   load(): EmailSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_EMAIL_SETTINGS };
       return sanitizeEmailSettings(JSON.parse(raw));
     } catch {
@@ -194,7 +195,7 @@ export class LocalEmailSettingsStore implements EmailSettingsStore {
 
   save(settings: EmailSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

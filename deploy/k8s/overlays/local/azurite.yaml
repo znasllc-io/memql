@@ -4,13 +4,28 @@
 # exposes the Azure Blob Service Protocol on port 10000, so the same SDK +
 # connection string the production code uses works unchanged locally.
 #
-# CONNECTION STRING (stored in memql-secrets under AZURE_BLOB_CONNECTION_STRING):
-#   DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;
-#   AccountKey=<well-known Azurite dev key>;
-#   BlobEndpoint=http://azurite:10000/devstoreaccount1;
-# memql-secrets must carry this value for the blob integration to pick it up
-# through envFrom, like every other config value (epic memql#3958). See
-# scripts/k3d/seed-secrets.sh for how `make secrets` populates it.
+# TWO CONNECTION STRINGS, ONE ACCOUNT. Both carry the well-known Azurite
+# account and key (devstoreaccount1); they differ in how the endpoint names it.
+#
+#   The engine's, in memql-secrets under AZURE_BLOB_CONNECTION_STRING:
+#     BlobEndpoint=http://azurite:10000/devstoreaccount1   (account in the path)
+#   memql-secrets must carry it for the blob integration to pick it up through
+#   envFrom, like every other config value (epic memql#3958);
+#   scripts/k3d/seed-secrets.sh is how `make secrets` populates it.
+#
+#   The database backup's, in the Secret memql-db-backup-azurite below:
+#     BlobEndpoint=http://devstoreaccount1.azurite-blob:10000   (account as host)
+#   Retention deletes through Azure's Blob Batch API, and Azurite accepts a
+#   batch only on this form: the SDK writes each sub-request as
+#   /<container>/<blob>, Azurite requires it to begin with the batch's own
+#   path, and on the path-style endpoint that path is /<account>/<container>.
+#   With the engine's form every delete answered 400 and no backup was ever
+#   removed (the local overlay's ObjectStore patch has the whole story).
+#   Azurite reads the account from the host when the host has a dot and is not
+#   an IP ("production-style URL"); the name resolves because the pod below
+#   declares hostname devstoreaccount1 under the headless Service azurite-blob,
+#   and it is namespace-relative like every in-mesh address.
+#   TestLocalBackupRetentionCanDeleteOnAzurite holds these pieces together.
 #
 # IMAGE: mcr.microsoft.com/azure-storage/azurite:3.34.0 (Microsoft, MIT).
 # Pinned by tag (mutable); digest-pin gate skipped for the `local` overlay.
@@ -54,6 +69,11 @@ spec:
         app.kubernetes.io/part-of: memql
         memql/role: local-infra
     spec:
+      # devstoreaccount1.azurite-blob, the database backup's endpoint (see the
+      # header): a pod's hostname and subdomain become a DNS name only under a
+      # headless Service named after the subdomain, rendered below.
+      hostname: devstoreaccount1
+      subdomain: azurite-blob
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -111,3 +131,43 @@ spec:
     app.kubernetes.io/name: azurite
   ports:
     - { name: blob, port: 10000, targetPort: blob }
+---
+# The per-pod name devstoreaccount1.azurite-blob, which the database backup's
+# connection string dials (see the header). Headless, so it publishes the pod's
+# own address and adds no virtual IP; the engine keeps using `azurite` above.
+apiVersion: v1
+kind: Service
+metadata:
+  name: azurite-blob
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: azurite
+    app.kubernetes.io/part-of: memql
+    memql/role: local-infra
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: azurite
+  ports:
+    - { name: blob, port: 10000, targetPort: blob }
+---
+# The database backup's credential, read by the barman-cloud plugin through
+# the ObjectStore patch in kustomization.yaml. Rendered here, not seeded by
+# `make secrets`, so it reaches the cluster in the same sync as the ObjectStore
+# that names it: an ObjectStore synced ahead of its Secret stops WAL archiving
+# while the Cluster still reports Ready. The key is Azurite's published
+# development key, the same one seed-secrets.sh writes into memql-secrets
+# (allowed for this directory in .gitleaks.toml); it opens nothing outside
+# this emulator.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: memql-db-backup-azurite
+  namespace: memql
+  labels:
+    app.kubernetes.io/name: azurite
+    app.kubernetes.io/part-of: memql
+    memql/role: local-infra
+type: Opaque
+stringData:
+  AZURE_BLOB_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://devstoreaccount1.azurite-blob:10000;"

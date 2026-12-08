@@ -308,6 +308,24 @@ builtin accountAccess {
   accountId string!
 }
 
+/// The accounts the signed-in person is in, with the role each gives them, and the account their
+/// connection's session acts in. One row {accounts: [{accountId, name, primary, role}...],
+/// sessionAccountId, sessionAccountSetBy}; the two session fields are empty while the connection
+/// has bound no account. Only a person's own signed-in session may ask (person_session_required);
+/// every such person may, whatever their role, because it answers only their own accounts.
+@executor("myAccounts")
+builtin myAccounts { }
+
+/// Switch the signed-in person's own session to an account they are in. Answers {accountId, setBy};
+/// writes one authActivity row (account_chosen for the first choice, account_switched after) and
+/// the person's last account. A refusal is account_switch_refused: (an account the person is not in,
+/// or one no longer active), audited. Only a person's own signed-in session may switch
+/// (person_session_required); every such person may, whatever their role.
+@executor("accountSwitch")
+builtin accountSwitch {
+  accountId string!
+}
+
 /// Atomically change account roles, membership, app ceilings or ownership.
 /// The engine resolves the caller's current account authority in the write
 /// transaction; global principal capabilities are neither required nor granted.

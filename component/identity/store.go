@@ -845,7 +845,7 @@ type SelfSessionRow struct {
 	CreatedAt   time.Time
 }
 
-// SessionsForSelf returns the caller's own live sessions.
+// SessionsForSelf returns the caller's own live sessions, all of them.
 //
 // THE CONTEXT'S ACTOR IS THE ARGUMENT. authSessionsForSelf takes none: it
 // filters userId==actor.userId, so a caller cannot point it at another
@@ -853,8 +853,14 @@ type SelfSessionRow struct {
 // Pass a context carrying the caller (auth.ContextWithUserActor) -- passing a
 // system actor here would return an empty list, not a full one, which is the
 // right direction for a mistake to fail in.
+//
+// EVERY PAGE (2026-12-07). The read pages at 50, and this returned the first
+// page as the whole set. /me/devices revokes exactly this set for "sign out
+// everywhere", so a person with more than 50 live sessions kept the oldest of
+// them through it while the page said they were signed out everywhere. It now
+// walks the cursor to the end (sessions_for_self_db_test.go).
 func (s *Store) SessionsForSelf(ctx context.Context) ([]SelfSessionRow, error) {
-	nodes, err := s.executeAndExtract(ctx, `query authSessionsForSelf()`)
+	nodes, err := s.executeAndExtractEveryPage(ctx, `query authSessionsForSelf()`)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: sessions for self: %w", err)
 	}
@@ -1678,6 +1684,40 @@ func (s *Store) executeAndExtract(ctx context.Context, query string) ([]*memqlv1
 	if err != nil {
 		return nil, err
 	}
+	return resultNodes(res)
+}
+
+// executeAndExtractEveryPage is executeAndExtract for a paginated read whose
+// caller needs the WHOLE set rather than its first page: it walks the cursor
+// to the end (memqlengine.WalkQueryPages) and returns every page's nodes in
+// order. A walk that cannot finish is an error, never a shorter list.
+//
+// The budget is the one the engine's other full traversals use, 10,000 pages:
+// a guard against a cursor that never ends, not a working limit.
+func (s *Store) executeAndExtractEveryPage(ctx context.Context, query string) ([]*memqlv1.MemoryNode, error) {
+	if s == nil || s.Engine == nil {
+		return nil, errNoEngine
+	}
+	var out []*memqlv1.MemoryNode
+	err := memqlengine.WalkQueryPages(ctx, s.Engine.Execute, query, everyPageBudget, func(res *memqlengine.ExecuteResult) error {
+		nodes, err := resultNodes(res)
+		if err != nil {
+			return err
+		}
+		out = append(out, nodes...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// everyPageBudget bounds executeAndExtractEveryPage's walk.
+const everyPageBudget = 10000
+
+// resultNodes is the extraction half of executeAndExtract, for one result.
+func resultNodes(res *memqlengine.ExecuteResult) ([]*memqlv1.MemoryNode, error) {
 	if res == nil {
 		return nil, nil
 	}

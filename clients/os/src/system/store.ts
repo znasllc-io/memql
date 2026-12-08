@@ -10,6 +10,7 @@ import type { DockState } from "./dock";
 import type { DeskId } from "./windows";
 import { isBuiltInId } from "../themes/builtins";
 import { validateThemePack, type OsThemePack } from "../themes/pack";
+import { readAccountStorage, writeAccountStorage, type AccountStorageScope } from "./accountStorage";
 
 export interface DesktopDocument {
   version: 1;
@@ -241,15 +242,26 @@ export function sanitizeDocument(raw: unknown): DesktopDocument | null {
 }
 
 export class LocalDesktopStore implements DesktopStore {
-  /** Pass `null` for "no storage" (the default only replaces undefined). */
+  /**
+   * Pass `null` for no storage. Shell supplies the BASE key and the verified
+   * scope so scoped reads still inherit the legacy desktop once. An omitted
+   * key uses the active scope at call time; a custom key without a scope keeps
+   * its original unscoped test/fixture behavior.
+   */
   constructor(
     private readonly storage: Pick<Storage, "getItem" | "setItem"> | null | undefined = globalThis.localStorage,
-    private readonly key: string = DESKTOP_STORE_KEY,
+    private readonly key?: string,
+    private readonly scope?: AccountStorageScope | null,
   ) {}
+
+  private read(): string | null {
+    if (this.key === undefined) return readAccountStorage(this.storage, DESKTOP_STORE_KEY);
+    return readAccountStorage(this.storage, this.key, this.scope ?? null);
+  }
 
   load(): DesktopDocument | null {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = this.read();
       if (!raw) return null;
       return sanitizeDocument(JSON.parse(raw));
     } catch {
@@ -259,7 +271,9 @@ export class LocalDesktopStore implements DesktopStore {
 
   save(doc: DesktopDocument): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(doc));
+      const value = JSON.stringify(doc);
+      if (this.key === undefined) writeAccountStorage(this.storage, DESKTOP_STORE_KEY, value);
+      else writeAccountStorage(this.storage, this.key, value, this.scope ?? null);
     } catch {
       // Best-effort: a desktop layout is not worth failing an interaction
       // over (private windows and full quotas are normal cases).

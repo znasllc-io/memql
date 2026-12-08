@@ -162,9 +162,11 @@ type WorkStep struct {
 	ArtifactFileIDs []string
 	// Binding is the row's binding as stored. For a step the executor was
 	// handed it holds the step's attempt history and, between two attempts, when
-	// the next may start (attemptsFromBinding, attempts.go): what a replica
-	// taking the run over reads to learn which attempt was in flight or which
-	// one is due. Read as the engine parses it; nil when the row has none.
+	// the next may start, or for an attempt taken back unsent, when it was taken
+	// back (attemptsFromBinding, attemptsOfRow, attempts.go): what a replica
+	// taking the run over reads to learn which attempt was in flight, which one
+	// is due, or which one to send again. Read as the engine parses it; nil when
+	// the row has none.
 	Binding map[string]any
 }
 

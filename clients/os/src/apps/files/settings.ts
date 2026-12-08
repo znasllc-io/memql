@@ -1,5 +1,6 @@
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 // The Files app's own settings, and the store that keeps them (design D4).
 //
@@ -91,7 +92,7 @@ export class LocalFilesSettingsStore implements FilesSettingsStore {
 
   load(): FilesSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_FILES_SETTINGS };
       return sanitizeFilesSettings(JSON.parse(raw));
     } catch {
@@ -101,7 +102,7 @@ export class LocalFilesSettingsStore implements FilesSettingsStore {
 
   save(settings: FilesSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

@@ -43,6 +43,14 @@ type MemQLEngine struct {
 	// Sign in action (fleet_app_signin.go). Nil on a node with no route to one.
 	appSignInRelay AppSignInRelay
 
+	// liveDoors and boundSessions are account switching's two per-node memos
+	// (front_door_account.go, session_account_binding.go). Zero values work.
+	liveDoors     liveDoorSet
+	boundSessions boundSessionCache
+	// accountRecordExecutor is a test seam for activity/audit write failures.
+	// Nil in production: recordSwitch and recordRefusedSwitch call Execute.
+	accountRecordExecutor func(context.Context, string) (*ExecuteResult, error)
+
 	// vendorSignInWG counts the background sign-ins SignInToConfiguredVendors
 	// has started, so a test can wait for one (ai_vendor_signin_boot.go).
 	vendorSignInWG sync.WaitGroup
@@ -2266,12 +2274,10 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 		go e.runIntegrationDispatcher(ctx)
 	}
 
-	// Phase 0 of the llm-driven-decisions plan (see
-	// docs/internal/planning/llm-driven-decisions.md): each cache logs its
-	// hit/miss/eviction stats every 5 minutes so we can baseline
-	// real-world cache effectiveness before migrating decisions to
-	// LLM+cache. Emitters stay silent when the cache hasn't been touched --
-	// no log noise on a quiet system.
+	// Each cache logs its hit/miss/eviction stats every 5 minutes, the
+	// no-metrics fallback beside its Prometheus counters
+	// (docs/public/ai/llm-cost-control.md). Emitters stay silent when the
+	// cache hasn't been touched -- no log noise on a quiet system.
 	const statsInterval = 5 * time.Minute
 	if e.cache != nil {
 		e.cache.startStatsEmitter(ctx, e.Logger, statsInterval)
@@ -2309,6 +2315,10 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 	// providers.reload.<requestId>; this subscriber re-resolves on receipt.
 	// Scoped to the engine lifecycle context, like its siblings above.
 	e.StartProvidersReloadSubscriber(ctx)
+
+	// Account switching (Task 1.6): a switch announced by any node drops this
+	// node's memo of the session's account (session_account_announce.go).
+	e.StartSessionAccountSubscriber(ctx)
 
 	// Design 2026-11-21 (A5): this process is the one that signs in to a
 	// vendor, so it is the one that records its sign-ins where

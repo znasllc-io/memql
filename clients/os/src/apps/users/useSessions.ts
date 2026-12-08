@@ -25,6 +25,13 @@ import { holds } from "../../system/roles";
 // digests at all. Rendering a COUNT never needed the keys the auth hot path
 // looks rows up by.
 //
+// THE BARE ID IS ENOUGH. This passes the bare id the app holds, as every
+// client must (a client never composes a canonical id). A session row names
+// its person in one of two spellings -- the session somebody signed up with
+// holds the bare id, every later one the canonical id -- and the query asks
+// for both (dsl/identity/queries.memql). Until 2026-12-07 it compared one, so
+// this panel listed a person's first session and none after it.
+//
 // BEST-EFFORT BY CONTRACT. A refusal or a failure degrades to "--" and never
 // fails the panel: the sessions count is the least important line on it, and
 // a person's role and sign-in policy must still render on a cluster where

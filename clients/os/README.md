@@ -112,12 +112,25 @@ Identity or Settings door admitted; an explicit Profile deny wins. Saved deep
 links resolve before destination-section admission. Desktop documents do not
 persist windows.
 
-This is the Profile and shell UI piece. Account switching, account-bound
-sessions/desktops and the primary-account-only administration boundary still
-depend on the unimplemented sign-in/separation piece. The UI does not simulate
-those boundaries with a local account selection. Import and storage top-ups
-remain separate unfinished pieces; production stamping/export activation stays
-under its existing operator hold.
+The engine records, defaults and switches a session's account, announces
+switches across nodes, binds the account at the stream, HTTP and UTCP entry
+points, and reports it through `MyAccess`; the shell reads the `myAccounts` and
+`accountSwitch` builtins. A person in multiple accounts chooses at entry with
+the last account preselected, sees the current account beside the dock picture
+and as the phone home title, and can switch from Profile → Accounts. The shared
+shell list remains reachable when Profile is denied. A confirmed switch tells
+the session's other tabs and reloads into fresh connection and module state;
+`account_switched` and `account_left` stream closes are the fallback. An engine
+without the session-account fields gets no list or switch controls.
+
+Desktop caches, app views, client-scope choices and upload-resume records are
+keyed by person and session account, with one legacy-value migration into the
+first current-engine account. Theme and Ask preferences stay person-scoped.
+New organization records default to the session's account. The narrower
+row/role authorization boundary remains the later engine push: the UI does not
+simulate it with a local account selection. Import and storage top-ups remain
+separate unfinished pieces; production stamping/export activation stays under
+its existing operator hold.
 
 Passkeys keep their existing RP IDs. The identity host publishes
 `/.well-known/webauthn` for WebAuthn Related Origin Requests from OS. Passkey

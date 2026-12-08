@@ -8,10 +8,10 @@ import { AppsIndexSection } from "../settings/AppsIndexSection";
 import { DiagnosticsSection } from "../settings/DiagnosticsSection";
 import { ConnectionHistoryProvider } from "../settings/useConnectionHistory";
 import { AboutSection, AppearanceSection, AskSection } from "./PersonalSections";
+import { AccountsPanel } from "../../chrome/accounts/AccountsPanel";
 
-/** Personal controls use the same self-scoped services as before the app split.
- * Opening Profile grants no account authority; switching accounts will require
- * the server's account-bound session contract, never a local selection. */
+/** Personal controls use self-scoped services. Accounts calls the engine's
+ * session-bound switch; the shell-owned panel stays reachable without Profile. */
 export function ProfileApp(props: OsAppProps) {
   const { signOut } = useSession();
   return <ConnectionHistoryProvider>
@@ -21,6 +21,7 @@ export function ProfileApp(props: OsAppProps) {
 }
 
 function sectionFor({ sectionId, intent, consumeIntent }: OsAppProps) {
+  if (sectionId === "accounts") return <AccountsPanel />;
   if (sectionId === "devices") return <IdentityScreen key="devices" initialPath="/me/devices" embedded />;
   if (sectionId === "tokens") return <IdentityScreen key="tokens" initialPath="/me/tokens" embedded />;
   if (sectionId === "settings") return <IdentityScreen key="settings" initialPath="/me/settings" embedded />;

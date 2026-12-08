@@ -117,6 +117,7 @@ func toolPresentation(d map[string]any, name string) (string, string) {
 
 // Manual publishes the current actor's native HTTP call templates.
 func (s *Server) Manual(ctx context.Context, base string) (map[string]any, error) {
+	ctx = s.withSessionAccount(s.withActorEnvelope(ctx))
 	defs, err := s.definitions(ctx)
 	if err != nil {
 		return nil, err
@@ -188,7 +189,7 @@ func (s *Server) Call(ctx context.Context, name string, args map[string]any) (va
 		}
 		s.logger.Info("utcp tool call", "tool", name, "acting_user", s.cfg.ActingUser, "acting_role", s.cfg.ActingRole, "duration_ms", time.Since(started).Milliseconds(), "outcome", outcome)
 	}()
-	ctx = s.withActorEnvelope(ctx)
+	ctx = s.withSessionAccount(s.withActorEnvelope(ctx))
 	ctx, cancel := context.WithTimeout(ctx, s.toolTimeout)
 	defer cancel()
 	defs, err := s.definitions(ctx, name)

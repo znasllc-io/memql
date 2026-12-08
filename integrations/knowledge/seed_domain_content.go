@@ -4,17 +4,35 @@ package knowledge
 // for empty domain shells via the seedDomainContent prompt + embeds
 // each chunk + writes idempotent rows.
 //
-// See docs/internal/planning/knowledge-seeder.md for the strategy. Two
-// capabilities exposed:
+// Safety tiers (StandardDomain.Tier in seed.go). What a wrong answer
+// costs decides how much generated text a domain may hold, so each
+// domain carries a tier. Tier A (general knowledge) ships generated
+// text. Tier B (personal finance, basic legal and health questions,
+// parenting) ships it behind a disclaimer that it is general
+// information, not professional advice. Tier C (clinical medicine,
+// surgical technique, securities advice, legal practice) never gets
+// generated text, even with a disclaimer, because confident wrong
+// guidance there can cause real harm. A Tier C domain exists so people
+// can attach their own authoritative sources. Until they do, it holds
+// Wikipedia excerpts where an article is mapped (seed_wikipedia.go), or
+// one chunk asking for sources. The steps for each tier are
+// knowledgeSeedDomainWorkflow in dsl/knowledge/automations.memql.
+//
+// Two capabilities exposed:
 //
 //   seedDomainContent({domainId, recipeVersion?})
 //     Single-domain run. Useful for iterating on the recipe before
 //     spending API tokens on the full catalog.
 //
-//   seedAllDomainContent({recipeVersion?, tierFilter?})
-//     Full-catalog run. Loops every active KnowledgeDomain row,
-//     skips Tier C (writes a single placeholder), generates Tier A/B
-//     chunks via the prompt, and writes them.
+//   seedAllDomainContent({recipeVersion?, tierFilter?, domainIdPrefix?})
+//     Full-catalog run over every shipped and pack-registered seed
+//     domain, one domain at a time. Tier C domains get no generated
+//     text.
+//
+// A person calls either only holding `execute app:training/seed` (the
+// owner role; owner decision 2026-12-08). Both builtins declare it with
+// @requiresCapability (dsl/common/builtins.memql), so the engine refuses
+// everybody else before these handlers run; internal origin passes.
 //
 // Chunk ids are seedChunkId(recipeVersion, domainId, index): the recipe,
 // not the text. A re-run at the same recipeVersion is NOT a no-op: the
@@ -29,8 +47,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"time"
 
+	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
 	"github.com/znasllc-io/memql/component/memql"
@@ -196,10 +214,15 @@ func (i *Integration) seedAllDomainContentHandler(ctx context.Context, args map[
 //     is set on the StandardDomain; otherwise store the
 //     placeholder chunk only.
 //
-// On success, stamps lastSeededAt + seederRecipeVersion on the
-// domain row via markKnowledgeDomainSeeded. The training
-// pipeline reads those fields to decide whether to re-seed a stale
-// domain on retrain (per docs/internal/planning/knowledge-seeder.md, Phase 2).
+// The workflow's last step asks stampDomainSeeded to record the seed on
+// the domain's catalog row (lastSeededAt, and staleSignalCount zeroed)
+// through markKnowledgeDomainSeeded. The planner's refresh cron
+// (integrations/planner/refresh_cron.go) reads lastSeededAt to decide
+// when a domain is due for a refresh; it opens a trainSpecialist goal
+// and does not call this seeder. A domain with no catalog row (every
+// domain on an engine-only build, which declares no createKnowledgeDomain)
+// is refused by the stamp, and the workflow goes on past it
+// (`on error continue`).
 //
 // Returns the number of chunks written (so the caller can summarise).
 func (i *Integration) runSeederForDomain(ctx context.Context, d StandardDomain, recipeVersion string) (int, error) {
@@ -224,19 +247,24 @@ func (i *Integration) runSeederForDomain(ctx context.Context, d StandardDomain, 
 
 }
 
-// stampDomainSeeded calls markKnowledgeDomainSeeded to
-// record that the domain just successfully seeded at the given
-// recipe version. Used by both runSeederForDomain (above) and
-// any future per-domain refresher.
-func (i *Integration) stampDomainSeeded(ctx context.Context, domainId, recipeVersion string) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	q := fmt.Sprintf(
-		`mutation markKnowledgeDomainSeeded(domainId: %s, lastSeededAt: %s, seederRecipeVersion: %s)`,
-		quoteString(domainId),
-		quoteString(now),
-		quoteString(recipeVersion),
-	)
-	_, err := i.engine.Execute(ctx, q)
+// stampDomainSeeded records on the domain's catalog row that its corpus was
+// just rewritten, by a seed (runSeederForDomain) or a refresh
+// (resetStaleAfterRefresh): markKnowledgeDomainSeeded stamps lastSeededAt with
+// the engine's time and zeroes staleSignalCount.
+//
+// The recipe version is not stamped: every chunk carries it in its id and its
+// seed header, and nothing reads a domain-level copy, so the concept declares
+// no field for it.
+//
+// Internal origin, for this one write: the mutation is @serverOnly so a client
+// cannot move a catalog row's refresh clock (v1:knowledge:knowledgeDomain is on
+// the public tier). The callers are bounded operations inside the seed and
+// train workflows, whose own entry points admitted the caller. The update
+// contract refuses a domain with no catalog row, so the stamp never creates
+// one. Tests: domain_stamp_test.go, domain_stamp_db_test.go.
+func (i *Integration) stampDomainSeeded(ctx context.Context, domainId string) error {
+	q := fmt.Sprintf(`mutation markKnowledgeDomainSeeded(domainId: %s)`, quoteString(domainId))
+	_, err := i.engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
 	return err
 }
 
@@ -391,7 +419,7 @@ func (s *seedScope) operations() map[string]workflowhost.Operation {
 		"knowledgeResolveSeedEmbedder": func(ctx context.Context, _ map[string]any) (any, error) { return nil, s.resolveEmbedder(ctx) },
 		"knowledgeStoreSeedChunk":      s.store,
 		"knowledgeStampSeed": func(ctx context.Context, _ map[string]any) (any, error) {
-			return nil, s.i.stampDomainSeeded(ctx, s.domain.ID, s.recipe)
+			return nil, s.i.stampDomainSeeded(ctx, s.domain.ID)
 		},
 		"knowledgeFetchSeedArticle": func(ctx context.Context, a map[string]any) (any, error) {
 			title, body, url, err := fetchWikipediaArticle(ctx, stringArg(a, "article"))

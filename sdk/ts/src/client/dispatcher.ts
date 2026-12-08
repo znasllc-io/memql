@@ -71,7 +71,7 @@ export class Dispatcher {
   private readonly queuedQueries = new Map<string, { send: () => void; background: boolean }>();
   private readonly streams = new Map<string, StreamListener>();
   private readonly eventListeners = new Set<ServerListener>();
-  private readonly transportCloseListeners = new Set<() => void>();
+  private readonly transportCloseListeners = new Set<(reason: string) => void>();
 
   private stopped = false;
   private unexpected = false;
@@ -110,7 +110,7 @@ export class Dispatcher {
   // onTransportClose fires when the CURRENT socket dies while supervised.
   // The Connection uses it to drive the reconnect loop; consumers use
   // done() / unexpectedClose() as before.
-  onTransportClose(handler: () => void): Unregister {
+  onTransportClose(handler: (reason: string) => void): Unregister {
     this.transportCloseListeners.add(handler);
     return () => this.transportCloseListeners.delete(handler);
   }
@@ -341,9 +341,10 @@ export class Dispatcher {
     }
   }
 
-  private readonly handleClose = (): void => {
+  private readonly handleClose = (event: CloseEvent): void => {
     if (this.stopped) return; // already torn down via stop()
     if (this.socketDown) return; // one close per transport
+    const reason = typeof event.reason === "string" ? event.reason : "";
     this.socketDown = true;
     this.failAllPending(pendingError("stream closed", "transport"));
     // Reaching here without our own stop() call -> treat as
@@ -359,7 +360,7 @@ export class Dispatcher {
       // tell every consumer the connection ended each time a node rolled.
       for (const handler of [...this.transportCloseListeners]) {
         try {
-          handler();
+          handler(reason);
         } catch (err) {
           this.logger?.warn?.("memql sdk: transport-close listener threw", err);
         }

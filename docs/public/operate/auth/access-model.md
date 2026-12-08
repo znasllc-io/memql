@@ -330,6 +330,19 @@ FOR, from their stored role, groups and grants, never from the stand-in role
 that work continued on a person's behalf runs under
 ([who the cluster's account pays for](../api-keys.md#who-the-clusters-account-pays-for)).
 
+**Training carries one part only the owner role holds, `app:training/seed`**
+(owner decision 2026-12-08). `execute app:training/seed` lets a person seed a
+knowledge domain's corpus (`seedDomainContent`, `seedAllDomainContent`) or
+train it by hand (`trainSpecialist`). Each of those spends model calls and the
+cluster's embeddings and writes into a corpus other people's agents read, so
+the part is seeded on owner alone, and the owner gives it to a person or a
+group. No section is behind it. The engine's own training needs no part: a
+domain's refresh cadence and a training request a person approved each open a
+training run, and `trainSpecialist` recognizes such a run from what is stored
+on it, provided it is called with the inputs the run was opened with. A run a
+person derives from one (a fork, a branch, or a re-run that changes an input)
+needs the part, as a direct call does.
+
 **Settings carries one part that every predefined role holds,
 `app:settings/apikeys`** (vendor accounts design, K4 as amended 2026-11-22).
 `execute app:settings/apikeys` adds an API key and is seeded on owner,
@@ -1005,6 +1018,29 @@ revoked (memql#4303).
   that carries **no token hashes**.
 - `/me/devices` renders it server-side, marks the current session, and
   offers per-session and revoke-all sign-out.
+- The stream's sign-out messages (`RevokeCurrentSessionMsg`,
+  `RevokeSessionMsg`, `RevokeAllSessionsMsg`) read
+  `authSessionsForSelfIncludingRevoked`, the caller's rows with dead ones
+  included, and MemQL OS's Users app reads another person's through
+  `sessionsForSubjectAdmin` (`update` on `principal`). Both key on the row's
+  `subject`.
+- **Sign-out reads every page.** Each of these reads pages at 50 rows, and
+  every sign-out walks the cursor to the end: `/me/devices` and the stream's
+  three messages reach a session however many newer rows the person holds. A
+  read that cannot finish is an error and ends nothing; it is never answered
+  from a shorter list. Before 2026-12-07 both took the first page as the
+  whole set, so a session older than the newest 50 rows survived "sign out
+  everywhere".
+- **A person's id is stored in two spellings.** The sign-in that creates a
+  person writes the id identity just minted, bare, as that first session's
+  `subject` and as its first token's `sub`; every later sign-in writes the
+  canonical `v1:identity:user:<id>`. The two `subject` reads therefore ask
+  for both spellings of the id they are given, so the bare id a client sends
+  and the canonical id a server holds answer the same rows. Before
+  2026-12-07 they compared one spelling: "sign out everywhere" on the stream
+  left the session a person signed up with standing, and the Users app
+  listed only that one session. `authSessionsForSelf` keys on `userId`,
+  which the engine stores canonical, and never had this fault.
 - `MyAccessResult.session_id` names the session behind the current
   connection so a client can mark "this device" without decoding the JWT.
 
@@ -1015,6 +1051,126 @@ denial-of-service handle for anybody who can read the mailbox. The copy says
 to sign in and revoke from the profile page. Refresh rotations never send
 it; only a genuinely new session does. Audited
 `sign_in_notification_sent`.
+
+## The account a session acts in
+
+**Push 1 of account switching records and carries this account; it does not
+narrow access.** A person who belongs to two accounts still reads both, at the
+same role and with the same apps as before. The client boundary, subscriptions,
+write gates and cluster capabilities are unchanged. The OS account chooser,
+dock name and Profile account list are Push 2, forwarded/work account binding is
+Push 3, and authorization narrowing is Push 4.
+
+### Recorded outside the token
+
+Two plain PostgreSQL tables hold the state (`20261201100000_session_account`):
+
+- `session_account` has one row per sign-in session, keyed by the bare
+  `v1:identity:authSession` id carried as the token's `sid`. It records the
+  person, the bare account id (empty means no account), how it was set
+  (`default`, `chosen` or `door`), when, and the last node that wrote it.
+- `account_last_used` has one row per person and remembers their last account
+  for the next sign-in. Accepting an account invitation also writes it.
+
+The account is neither a token claim nor a field on `authSession`. A refresh
+keeps the same `sid` but rewrites the session row; during a rolling deploy, an
+older identity node would reject a rewritten row carrying a field its concept
+does not declare. A separate table leaves that path untouched. Neither table is
+exported or backed up as data: a restored cluster defaults each session again.
+
+### Defaulted, chosen and switched
+
+At the first request that finds no `session_account` row, the engine writes one
+from the first applicable rule:
+
+1. the account of the live front door the request came through, when the person
+   is in it, written as `door`;
+2. the person's last account, while they are still in it and it is active;
+3. their only account;
+4. the existing `CallAccount` rule;
+5. no account.
+
+Rules 2 to 5 write `default`. A row whose account the person has left, or whose
+account was archived, is reset by those rules on the next read. The later
+`account_left` stream close is part of Push 4, not this one.
+
+`myAccounts` lists the caller's active accounts and the role each gives them.
+`accountSwitch(accountId: ...)` moves the caller's own session. Both are
+builtins on the existing stream, not new HTTP routes. Both require a person's
+own session with a `sid`; a badge, app session, forwarded actor or operator
+credential cannot switch it. A switch is allowed only into an active account
+the person is in, and writes the session row and last-account preference in one
+transaction.
+
+A successful choice attempts one `v1:identity:authActivity` row with action
+`account_chosen` when the previous row was absent or `default`, and
+`account_switched` otherwise. Its `detail` carries `fromAccountId` and
+`toAccountId`, and `sessionId` names the session. A refused switch attempts one
+`v1:identity:auditEvent` with action `account_switch_refused`, category
+`authorization`, outcome `blocked`, and reason `not_in_account`; it announces
+nothing.
+
+These records are written after the switch commits and do not roll it back. If
+an activity or audit write fails, the failure is logged **and returned to the
+caller** rather than hidden. The session still switches, and the client can
+retry; an ambiguous storage failure can leave a row whose response was lost.
+
+### Announced and bound where the session is served
+
+After the switch commits, the engine publishes
+`sessionaccount.changed.<bareSid>` with the dedicated
+`KindSessionAccountChanged`. A broadcast routing rule carries it to every node
+type; receivers require both topic and kind, so an authored DSL publish on the
+same topic cannot close a stream. Every receiving node drops its memo for that
+session, and the gRPC server closes that session's open streams with
+`account_switched` (gRPC `Aborted`, the `memql-close-reason` trailer, and
+WebSocket close code 4001). The stream that made the switch is allowed a short
+bounded drain for its in-flight reply. A busy stream also re-reads the row at
+most every two seconds as a missed-announcement backstop; an idle stream reads
+nothing.
+
+The account is bound by `sid` at every entry point that serves the session:
+
+- at stream open, into every request context the stream builds;
+- again at an in-stream token rotation;
+- on the bff's person-scoped HTTP routes, including the Library's byte routes
+  and the account export download;
+- on UTCP manual discovery and tool calls.
+
+Stream open and rotation read through `SessionAccountFor`. HTTP and UTCP use a
+bounded two-second per-node memo, which the announcement invalidates. A failed
+read binds no account, is logged, and is not cached, so the next request tries
+again. On an account front door, the edge strips any client-supplied door
+header and stamps its own. The engine accepts that stamp only when it matches
+the account resolved from the request's actual host. A native
+`api.<reservedName>` request reaches the BFF directly and resolves the same live
+door from its host alone.
+
+New rows follow the bound account through `CallAccount`, and organization-owned
+writes use it as their default organization. This is stamping, not narrowing:
+Push 1 does not reject a write merely because it names another account.
+
+### Retention
+
+A daily engine pass on the identity replicas removes `session_account` rows
+whose latest `authSession` version has been ended for at least **24 hours**:
+revoked, past `expiresAt`, past the configured idle limit, or past the
+configured absolute maximum. The absolute rule uses `firstAuthenticatedAt`,
+falling back to the session row's `createdAt` as refresh does. The safety window
+keeps a refresh racing the expiry boundary out of deletion, and a latest-version
+fence in the `DELETE` skips any candidate whose session version advances during
+the sweep. One replica holds a transaction-scoped PostgreSQL lease at a time; a
+crashed holder releases it automatically. Missing or malformed session data is
+kept rather than treated as ended, and `account_last_used` is always preserved.
+
+Regression coverage lives in `component/memql/session_account_db_test.go`,
+`component/memql/account_switch_builtin_db_test.go`,
+`component/grpc/session_account_stream_test.go`,
+`component/grpc/session_account_hop_test.go`,
+`component/utcp/session_account_test.go`, and
+`component/memql/session_account_retention_db_test.go`. The hop test uses two
+real nodes, real event bridges and loopback NodeService streams; it is not a
+single-node substitute for the cross-replica path.
 
 ## My Access
 
@@ -1027,6 +1183,17 @@ There is no per-partition grant list to show any more -- the proto's
 `partitions` field is `reserved` (`component/grpc/memql.proto`), and a role
 is the only access-relevant fact a `v1:identity:user` row carries (see
 "Role spectrum," above).
+
+For a person's own session, `MyAccessResult` also reports:
+
+- `session_account_id` (field **15**): the bare account id the connection acts
+  in. Empty means no account, or a credential with no session.
+- `session_account_set_by` (field **16**): `default`, `chosen` or `door`.
+  Empty means no session account is bound; a bound session in no account has an
+  empty id with `default` here.
+
+These are the engine's answers for this connection, not something a client
+composes from its account list or decodes from a token.
 
 ## Groups and grants
 
@@ -2919,7 +3086,6 @@ check.
 - [identity-service.md](identity-service.md) -- operator-side
   narrative.
 - [docs/public/language/authoring-rules.md](../../language/authoring-rules.md)
-- [docs/internal/planning/roadmap.md](../../../internal/planning/roadmap.md) -- deferred follow-up work.
 
 ## Testing role behavior
 

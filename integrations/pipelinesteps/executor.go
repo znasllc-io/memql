@@ -225,7 +225,16 @@ func (e *Executor) Execute(ctx context.Context, req pl.StepRequest) (pl.StepResu
 }
 
 // execute routes one attempt to the surface its place names, and runs it.
+//
+// An attempt that reaches it after the drive stopped admitting work goes
+// nowhere (admissionClosed): the drive stops between handing an attempt over
+// and its arrival here as well as anywhere else. A recovery is not new work
+// and is routed as it always was: it asks after an attempt a previous driver
+// may have started, whose Job must be re-attached to.
 func (e *Executor) execute(ctx context.Context, req pl.StepRequest) (pl.StepResult, error) {
+	if !req.RecoverOnly && pl.AdmissionClosed(ctx) {
+		return admissionClosed(), nil
+	}
 	if res, refused := refuseStep(req); refused {
 		return res, nil
 	}
@@ -468,6 +477,13 @@ func (e *Executor) runPool(ctx context.Context, req pl.StepRequest, run StepRun,
 	if err != nil || ctx.Err() != nil || !req.ComputePlacement.CloudFallback || !fleetPreferenceRanOut(res) {
 		return res, err
 	}
+	// The cluster is a new Job, which a drive that stopped admitting work while
+	// the fleet was full must not create: the fleet started nothing, so the
+	// attempt goes back to the driver as one that started nothing at all
+	// (TestAPoolStepGoesToNoClusterOnceTheDriveStopsAdmitting).
+	if pl.AdmissionClosed(ctx) {
+		return admissionClosed(), nil
+	}
 	// Queue waiting does not consume the command's execution timeout, but it
 	// cannot extend the original run deadline. The receiving workbench also
 	// checks fresh cloud admission before each new Job effect.
@@ -676,6 +692,19 @@ func failedResult(code, message string) pl.StepResult {
 // refusedResult is a step the executor would not start.
 func refusedResult(code, message string) pl.StepResult {
 	return pl.StepResult{Status: pl.OutcomeRefused, ExitCode: -1, Failure: &pl.Failure{Code: code, Message: message}}
+}
+
+// admissionClosed is an attempt this executor did not hand to any machine or
+// Job because the drive running it stopped admitting new work
+// (pl.WithAdmission): its cleanup of another step went unconfirmed, and it
+// drains what has started before it stops. Classified where it is made,
+// nothing ran, because only this executor knows nothing was handed over. The
+// driver takes the attempt back rather than record it (pipelinerun's
+// takeBack), and the drive that carries the run on sends it again.
+func admissionClosed() pl.StepResult {
+	res := refusedResult(pl.CodeAdmissionClosed, "The drive running this run stopped admitting new work before the step was handed to a machine or a Job. Nothing ran; the drive that carries the run on sends the step again.")
+	res.AttemptClass = pl.AttemptNothingRan
+	return res
 }
 
 // cancelledResult is a step stopped before it reported.

@@ -719,7 +719,12 @@ semantically close yet demand opposite answers. So the semantic cache is:
    namespace's near-duplicate pairs (should hit) and lexically-close-but-opposite
    pairs (must not hit). Pick the lowest threshold whose false-positive rate
    stays under the agreed bound (0% over the curated opposite corpus at 0.95).
-3. Register it in `defaultSemanticNamespaces()` **or** set
+3. Name the namespace at the call site by setting
+   `AIInvocation.SemanticNamespace`. Only `aiRuntime.Invoke` consults the
+   semantic cache. A structured-output call through `InvokeAIStructured`
+   consults only the exact-match cache, so a structured classifier also needs
+   that path to consult the semantic cache. No call site names a namespace yet.
+4. Register it in `defaultSemanticNamespaces()` **or** set
    `MEMQL_SI_SEMANTIC_CACHE_NAMESPACES=<ns>:<threshold>[:<ttlSeconds>]` (comma-
    separated). Start above the eval-chosen threshold and tune down only with
    telemetry.

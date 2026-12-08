@@ -48,6 +48,12 @@
 # (account: devstoreaccount1, key: Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq
 # /K1SZFPTOtr/KBHBeksoGMGw==).  It is not secret but lives in memql-secrets
 # so the blob integration reads it through envFrom like every other value.
+# The database backup does not read this copy: it reads the local overlay's
+# own Secret, memql-db-backup-azurite (deploy/k8s/overlays/local/azurite.yaml),
+# whose endpoint names the account as its host, because Azurite refuses the
+# batch deletes backup retention makes on this path form.
+# TestLocalBackupRetentionCanDeleteOnAzurite holds that Secret's account and
+# key to AZURITE_ACCOUNT and AZURITE_KEY below.
 #
 # This is a CAPABILITY SCRIPT: non-interactive, structured params in, a single
 # JSON result envelope on stdout, human logs on stderr, honest exit codes.

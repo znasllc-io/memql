@@ -7,6 +7,7 @@
 // because an app learned a checkbox.
 
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /**
  * The sections this app declares, in manifest order. Exported because the
@@ -104,7 +105,7 @@ export interface ConceptsSettingsStore {
 export class LocalConceptsSettingsStore implements ConceptsSettingsStore {
   load(): ConceptsSettings {
     try {
-      const raw = window.localStorage.getItem(CONCEPTS_SETTINGS_KEY);
+      const raw = readAccountStorage(window.localStorage, CONCEPTS_SETTINGS_KEY);
       if (raw === null) return { ...DEFAULT_CONCEPTS_SETTINGS };
       return sanitizeConceptsSettings(JSON.parse(raw));
     } catch {
@@ -114,7 +115,7 @@ export class LocalConceptsSettingsStore implements ConceptsSettingsStore {
 
   save(next: ConceptsSettings): void {
     try {
-      window.localStorage.setItem(CONCEPTS_SETTINGS_KEY, JSON.stringify(next));
+      writeAccountStorage(window.localStorage, CONCEPTS_SETTINGS_KEY, JSON.stringify(next));
     } catch {
       // A full or blocked store loses the preference, not the session.
     }

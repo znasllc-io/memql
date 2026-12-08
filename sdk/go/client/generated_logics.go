@@ -680,41 +680,6 @@ func KnowledgeHasSeedArticlesBuild(args KnowledgeHasSeedArticlesArgs) string {
 	return b.String()
 }
 
-// KnowledgeRefreshEligible -- Event-driven refresh uses the stale-signal threshold; the sweep uses cadence.
-type KnowledgeRefreshEligibleArgs struct {
-	StaleEvent          bool
-	StaleSignalCount    float64
-	StaleSignalCountSet bool // set true to send an explicit zero; nonzero values are always sent
-	Due                 bool
-}
-
-// KnowledgeRefreshEligible calls the engine logic knowledgeRefreshEligible.
-func (qc *QueryClient) KnowledgeRefreshEligible(ctx context.Context, args KnowledgeRefreshEligibleArgs) (*Result, error) {
-	call := KnowledgeRefreshEligibleBuild(args)
-	return qc.executeNamed(ctx, "knowledgeRefreshEligible", call)
-}
-
-func KnowledgeRefreshEligibleBuild(args KnowledgeRefreshEligibleArgs) string {
-	var b strings.Builder
-	b.WriteString("logic knowledgeRefreshEligible(")
-	b.WriteString("staleEvent: ")
-	b.WriteString(fmt.Sprintf("%v", args.StaleEvent))
-	if args.StaleSignalCountSet || args.StaleSignalCount != 0 {
-		if b.Len() > 31 {
-			b.WriteString(", ")
-		}
-		b.WriteString("staleSignalCount: ")
-		b.WriteString(fmt.Sprintf("%v", args.StaleSignalCount))
-	}
-	if b.Len() > 31 {
-		b.WriteString(", ")
-	}
-	b.WriteString("due: ")
-	b.WriteString(fmt.Sprintf("%v", args.Due))
-	b.WriteString(")")
-	return b.String()
-}
-
 // LibraryRevisionReviewGrounding -- Validate review evidence against the candidate, never an attached older draft. Presence is mechanical; correctness and missing requirements remain model judgments.
 type LibraryRevisionReviewGroundingArgs struct {
 	Document   string

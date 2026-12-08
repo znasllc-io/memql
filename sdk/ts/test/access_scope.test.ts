@@ -43,3 +43,18 @@ test("an absent flag is false, not undefined", () => {
   assert.equal(summary?.primaryStaff, false);
   assert.equal(summary?.everyAccount, false);
 });
+
+test("session account fields survive MyAccess narrowing, and remain absent on an old engine", () => {
+  const current = accessSummaryFromWire({
+    requestId: "req-2",
+    userId: "u-1",
+    role: "owner",
+    sessionAccountId: "acme",
+    sessionAccountSetBy: "door",
+  });
+  assert.equal(current?.sessionAccountId, "acme");
+  assert.equal(current?.sessionAccountSetBy, "door");
+  const old = accessSummaryFromWire({ requestId: "req-3", userId: "u-1", role: "owner" });
+  assert.equal("sessionAccountId" in (old ?? {}), false);
+  assert.equal("sessionAccountSetBy" in (old ?? {}), false);
+});

@@ -102,3 +102,27 @@ query knowledgeDomain knowledgeDomainsDueRefresh {
  filter row => (isActiveRecord(row) || row.active == nil) && row.refreshCadenceDays > 0
  shape knowledgeDomainFull
 }
+
+/// One knowledge domain's label, by its id.
+///
+/// Two readers, each holding a domain id already. The agent replier names a
+/// cited chunk's domain from it (lookupDomainCached,
+/// integrations/agent/replier.go): `source` picks the citation's wording and
+/// `name` its label. A cross-domain bridge reads a domain outside the shipped
+/// catalog from it (resolveBridgeInputs, integrations/knowledge/seed_bridge.go).
+/// Both composed this name while no .memql file declared it, so every citation
+/// of a stored domain fell back to "your knowledge" and a bridge dropped every
+/// domain a person made. dsl_statements_test.go (integrations/knowledge) fails
+/// the build if a composed name loses its declaration again.
+///
+/// NO RANK FLOOR, unlike knowledgeDomainsAll: the replier runs for everyone an
+/// agent answers. The concept admits every signed-in caller to every row (see
+/// its header), so the shape is what keeps this read narrow:
+/// knowledgeDomainLabel carries the label fields and not the account tag.
+query knowledgeDomain knowledgeDomainById {
+  args {
+    domainId string!
+  }
+  filter row => row.id == args.domainId
+  shape  knowledgeDomainLabel
+}

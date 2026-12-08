@@ -30,6 +30,27 @@ import (
 // of a step that reached the executor (settle) with the history and the place
 // the last attempt ran. A write that named no binding would keep a stale
 // nextAttemptAt on a row whose step has moved on.
+//
+// A RUNNING ROW HAS ONE OF THREE SHAPES, told apart by how many records lead to
+// the row's attempt N and whether a nextAttemptAt is named (attemptsOfRow):
+//
+//   - records 1 to N-1, no nextAttemptAt: attempt N is IN FLIGHT. Its intent is
+//     on the row and nothing says how it ended; a takeover recovers it.
+//   - records 1 to N, with nextAttemptAt: attempt N ENDED and N+1 has not begun
+//     (Step.Retrying); a takeover continues at N+1 once nextAttemptAt has come.
+//   - records 1 to N-1, with nextAttemptAt: attempt N was TAKEN BACK unsent
+//     (runDriver.takeBack). It began, and the drive stopped admitting work
+//     before the executor handed it to a machine or a Job, so nothing of it
+//     exists; nextAttemptAt is when the drive took it back. A takeover sends
+//     attempt N again, as a new effect where it was placed. An engine that
+//     predates this shape reads it as in flight and recovers it, which is
+//     where every such row stood before.
+//
+// After a take-back of a first attempt the row carries a binding with no
+// record in it, so the next write of that step must name the binding even
+// though there is no history to restate (stepTrack.historyBinding): the intent
+// Step has always written for a first attempt names none, and would keep the
+// take-back's nextAttemptAt on an attempt that is in flight again.
 
 const (
 	bindingAttempts      = "attempts"
@@ -277,15 +298,22 @@ type rowAttempts struct {
 	// next is when the next attempt may start, for an ended attempt: the zero
 	// time when the row names none.
 	next time.Time
+	// takenBack: the attempt the row names began and was taken back unsent
+	// (runDriver.takeBack): its intent is on the row, no record says how it
+	// ended, and the row names a nextAttemptAt, which an attempt in flight never
+	// does. Nothing of it was handed to a machine or a Job, so it is sent again
+	// as a new effect, never recovered.
+	takenBack bool
 }
 
 // attemptsOfRow reads a running step's row. ok is false when its history does
 // not lead to the attempt the row names: records numbered other than 1, 2, 3...
 // in order, or ending neither at the row's attempt (that attempt ended) nor just
-// before it (that attempt is in flight). Every write of the row keeps that shape
-// -- attempt N's intent carries the records of attempts 1 to N-1, its outcome
-// adds record N -- so a history without it was not written by these rules, and
-// nothing in it can say which attempt to send, or where.
+// before it (that attempt is in flight, or was taken back when the row names a
+// nextAttemptAt). Every write of the row keeps that shape -- attempt N's intent
+// carries the records of attempts 1 to N-1, its outcome adds record N, its
+// take-back adds only a nextAttemptAt -- so a history without it was not written
+// by these rules, and nothing in it can say which attempt to send, or where.
 func attemptsOfRow(row WorkStep) (rowAttempts, bool) {
 	records, next := attemptsFromBinding(row.Binding)
 	for i, r := range records {
@@ -297,7 +325,7 @@ func attemptsOfRow(row WorkStep) (rowAttempts, bool) {
 	case attempt:
 		return rowAttempts{records: records, ended: true, next: next}, true
 	case attempt - 1:
-		return rowAttempts{records: records}, true
+		return rowAttempts{records: records, takenBack: !next.IsZero()}, true
 	}
 	return rowAttempts{}, false
 }

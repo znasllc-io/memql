@@ -7,6 +7,7 @@
 
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /**
  * The sections this app declares, in manifest order.
@@ -127,7 +128,7 @@ export class LocalTrainingSettingsStore implements TrainingSettingsStore {
 
   load(): TrainingSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_TRAINING_SETTINGS };
       return sanitizeTrainingSettings(JSON.parse(raw));
     } catch {
@@ -139,7 +140,7 @@ export class LocalTrainingSettingsStore implements TrainingSettingsStore {
 
   save(settings: TrainingSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

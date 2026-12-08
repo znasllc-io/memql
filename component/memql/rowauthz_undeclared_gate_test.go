@@ -409,8 +409,9 @@ const undeclared4306SelfSessionsReason = "memql#4306 -- self-scoped by its own f
 // It was `authSessionsForSubject(subject: ...)` and carried the grandfather
 // marker -- filtered on a caller-supplied id, with no role gate and no
 // @serverOnly, so any signed-in caller could read anyone's sessions. It now
-// takes no argument at all and filters `subject==actor.userId`, so there is
-// nothing left to enumerate: the caller IS the scope.
+// takes no argument at all and filters `subject` on the caller's own id (in
+// both spellings a row stores it in, since 2026-12-07), so there is nothing
+// left to enumerate: the caller IS the scope.
 //
 // The CONCEPT still cannot carry a tier (see
 // undeclared4306SelfSessionsReason: the session reads that run before a
@@ -418,7 +419,7 @@ const undeclared4306SelfSessionsReason = "memql#4306 -- self-scoped by its own f
 // callers live in component/grpc, which may never stamp internal origin --
 // that gap is memql#4769. Caller-scoping is what closes this one without
 // depending on either.
-const undeclared4768OwnSessionsReason = "memql#4768 -- caller-scoped with no argument (subject==actor.userId), so there is nothing to enumerate; the concept cannot carry a tier because the session reads that run before a request has an actor (authSessionByIdSystem, authSessionByTokenHash) could not pass one, and @serverOnly is unreachable from component/grpc (memql#4769)"
+const undeclared4768OwnSessionsReason = "memql#4768 -- caller-scoped with no argument (subject is actor.userId, either spelling), so there is nothing to enumerate; the concept cannot carry a tier because the session reads that run before a request has an actor (authSessionByIdSystem, authSessionByTokenHash) could not pass one, and @serverOnly is unreachable from component/grpc (memql#4769)"
 
 const undeclared4734SessionsForSubjectAdminReason = "memql#4734 -- owner/admin operator read of another person's sessions; the concept cannot carry a tier because the session reads that run before a request has an actor (authSessionByIdSystem, authSessionByTokenHash) could not pass one, so this query gates itself with requiresOwnerOrAdmin and projects a hash-free shape"
 

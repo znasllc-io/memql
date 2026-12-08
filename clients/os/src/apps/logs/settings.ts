@@ -8,6 +8,7 @@
 import { LEVEL_FLOORS, type LevelFloor } from "../../logs/filters";
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /**
  * The sections this app declares, in manifest order.
@@ -118,7 +119,7 @@ export class LocalLogsSettingsStore implements LogsSettingsStore {
 
   load(): LogsSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_LOGS_SETTINGS };
       return sanitizeLogsSettings(JSON.parse(raw));
     } catch {
@@ -130,7 +131,7 @@ export class LocalLogsSettingsStore implements LogsSettingsStore {
 
   save(settings: LogsSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

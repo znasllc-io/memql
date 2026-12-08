@@ -39,10 +39,9 @@ installed MemQL extension. To create the archive without installing it, use
 `make vscode-package`; the script prints the `.vsix` path. Packaging defaults
 to your host's OS and architecture.
 
-The repository also contains a release workflow targeting Marketplace and Open
-VSX for Linux x64/ARM64 and macOS x64/ARM64. A configured workflow does not prove
-that a particular version is available in a registry; this guide uses the
-source-build path rather than an unverified listing or download link.
+Each engine release also builds the extension for Linux x64/ARM64, macOS
+x64/ARM64 and the web as part of its release files. Nothing publishes it to the
+Visual Studio Marketplace or Open VSX, so this guide uses the source-build path.
 
 ## Appearance
 

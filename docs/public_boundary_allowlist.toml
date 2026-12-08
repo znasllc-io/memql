@@ -159,11 +159,6 @@ target = "supervised-visual-composition.md"
 rule   = "unselected-target"
 
 [[allow]]
-file   = "docs/public/operate/auth/access-model.md"
-target = "../../../internal/planning/roadmap.md"
-rule   = "leaves-public"
-
-[[allow]]
 file   = "docs/public/operate/auth/node-jwt.md"
 target = "../../../internal/design/auth-threat-model.md#51-inter-node-mesh-trust-f1"
 rule   = "leaves-public"

@@ -161,6 +161,17 @@ const (
 	// replica takes the bundle out of its own registry and scheduler. Same
 	// single-consumer broadcast shape, same append-only placement.
 	KindAuthoringDisarm
+
+	// KindSessionAccountChanged is emitted when a person's sign-in session is
+	// switched to another account (account switching, Task 1.6). It names the
+	// session, and every node closes that session's open streams
+	// (`account_switched`) and drops its cached answer. Same single-consumer
+	// broadcast shape and the same append-only placement as the arm kinds
+	// above: the mesh carries a kind as its int32 value, and the subscribers
+	// require this kind as well as the topic, which an authored event step
+	// cannot mint (steps.mapEventKind), so a DSL publish on the topic closes
+	// nobody's stream.
+	KindSessionAccountChanged
 )
 
 // String returns a human-readable name for the event kind.
@@ -240,6 +251,8 @@ func (k Kind) String() string {
 		return "authoring_arm"
 	case KindAuthoringDisarm:
 		return "authoring_disarm"
+	case KindSessionAccountChanged:
+		return "session_account_changed"
 	default:
 		return "unspecified"
 	}
@@ -343,6 +356,16 @@ const (
 	// single-consumer broadcast shape as cache.invalidate.* /
 	// authoring.promote.*, and the same zero automation side effects.
 	TopicProvidersReload = "providers.reload"
+
+	// Session-account broadcast (account switching, Task 1.6). A switch emits
+	// sessionaccount.changed.<sessionId>; a single broadcast routing rule
+	// (component/node/routing_session_account.go) forwards it to every node.
+	//
+	// NOT UNDER "session.": defaultRoutingRules BLOCKS "session.#" (the stream
+	// open/close chatter stays node-local), and a block rule beats a forward
+	// rule, so a topic under that prefix would die on the node that published
+	// it with every unit test still green.
+	TopicSessionAccountChanged = "sessionaccount.changed"
 
 	// UTCP Tool events
 	TopicToolCalled    = "tool.called"

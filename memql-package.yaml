@@ -37,13 +37,11 @@
 # neither named. A machine whose policy (pipelines.container_memory_mib)
 # allows less refuses the step before it starts, and it runs on the cluster.
 #
-# The command parity gates compare the retained GitHub lanes with this package.
-# Working legacy workflows remain until equivalent local and production evidence
-# and retirement gates are satisfied. Remaining gaps include installed-cluster
-# lifecycle tests, native editor host qualification,
-# SARIF publication and release publication. Release image builds are declared
-# below; their cloud publication still requires verified candidate receipts. The daily scan is declared here but still needs a real
-# run from an installed MemQL build. No missing lane is considered passed.
+# GitHub Actions no longer runs CI/CD for this repository (memql#5480), so this
+# file is its only pipeline. Release image builds are declared below, and their
+# cloud publication requires verified candidate receipts
+# (docs/public/operate/release-candidates.md). A lane this file does not
+# declare does not run, and nothing counts it as passed.
 formatVersion: 1
 name: memql
 pipeline:

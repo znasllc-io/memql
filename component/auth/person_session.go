@@ -188,6 +188,20 @@ func RequirePersonSession(ctx context.Context) (string, error) {
 	return ac.UserId, nil
 }
 
+// PersonSessionForAccountBinding answers the person whose session_account row
+// an HTTP or UTCP request should read. It deliberately skips ONLY the
+// deployable administration refusal above: a deployable session is still the
+// person's own sign-in, and its account must be recorded and carried the same
+// way as a stream's. Account switching, placement, export and every other act
+// that administers beyond the deployable must call RequirePersonSession instead.
+func PersonSessionForAccountBinding(ctx context.Context) (string, error) {
+	ac, why := personSession(ctx)
+	if why != "" {
+		return "", refusePersonSession(why)
+	}
+	return ac.UserId, nil
+}
+
 // sessionForDeployable reports whether the call on ctx, whose actor is ac, was
 // opened by a session for a deployable (RequirePersonSession).
 func sessionForDeployable(ctx context.Context, ac *AccessContext) bool {

@@ -3,7 +3,6 @@ package memql
 import (
 	"google.golang.org/grpc/codes"
 
-	"github.com/znasllc-io/memql/component/auth"
 	"github.com/znasllc-io/memql/component/deploycontrol"
 	memqlv1 "github.com/znasllc-io/memql/component/grpc/gen"
 )
@@ -105,7 +104,7 @@ func (s *streamSession) handleDeployControl(envelope *memqlv1.MemqlClientMessage
 	// caller it cannot resolve (Unauthenticated), which is the behaviour we
 	// want and NOT something to paper over here.
 	if ac := s.ensureAccess(ctx); ac != nil {
-		ctx = auth.ContextWithAccess(ctx, ac)
+		ctx = s.bindCaller(ctx, ac)
 	}
 
 	result := deploycontrol.Dispatch(ctx, s.service.deployControlHandler, msg)

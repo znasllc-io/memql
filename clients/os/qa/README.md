@@ -17,6 +17,15 @@ cd clients/os
 npx vite --config qa/vite.config.ts --port 5199 --strictPort
 ```
 
+`/accounts-switching.html` exercises the real account-switching shell over
+fixture calls. `view=choose`, `profile`, `confirm`, `door`, `phone`, `denied`,
+`empty`, `none`, `reading`, `failed`, `refused`, and `completion` cover entry,
+dock/Profile, the open-window question, front-door refusal, unavailable reads,
+retry and refused-switch re-read. Add `mode=dark`, `reducedMotion=1`, or
+`width=mobile` (a 390px iframe) as needed. `profile`, `denied`, `confirm`,
+`completion`, and `refused` press the actual named controls. No cluster write or
+page reload occurs: a confirmed fixture switch records its reload in the title.
+
 `/accounts-unassigned.html` exercises **Our Studio → Data → In no account →
 Browse** with an unavailable inventory and no assignment counters. It
 uses only local fixture records and the real rows page and move wizard. Check

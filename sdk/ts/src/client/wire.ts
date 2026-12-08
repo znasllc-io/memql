@@ -802,6 +802,12 @@ export interface MyAccessResultPayload {
   accountIds?: string[];
   everyAccount?: boolean;
   primaryStaff?: boolean;
+  // The account this person's own sign-in session acts in, and how it was
+  // chosen ("default", "chosen" or "door"). Absent on an engine that
+  // predates session accounts: that absence is the feature-detection signal,
+  // not an empty account answer.
+  sessionAccountId?: string;
+  sessionAccountSetBy?: string;
 }
 
 export interface RotateAuthResultPayload {

@@ -140,7 +140,10 @@ function mayChoose(access: ProfileAccess | null): boolean {
 
 /**
  * The client scope for this session: `stored` is the app's remembered choice
- * and `onStore` remembers a new one (each app keeps its own, in its settings).
+ * and `onStore` remembers a new one. Both come from the app's account-keyed
+ * settings store (system/accountStorage.ts), so the same id in two accounts is
+ * two remembered choices; an account switch's reload never reuses the other
+ * account's view. Theme and Ask preferences deliberately do not use that store.
  */
 export function useClientScope(stored: string, onStore: (value: string) => void): ClientScope {
   const { access } = useSession();

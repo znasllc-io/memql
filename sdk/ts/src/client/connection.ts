@@ -111,6 +111,10 @@ export interface ConnectionStatusEvent {
   attempt: number;
   // The failure that ended (or is preventing) the stream. Empty when healthy.
   error: string;
+  // The WebSocket close reason, preserved verbatim for the few intentional
+  // server endings a shell must act on ("account_switched", "account_left").
+  // Absent for an ordinary transport drop and for an older SDK host.
+  closeReason?: string;
 }
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000;
@@ -167,6 +171,7 @@ export class Connection {
   private statusValue: ConnectionStatus = "connected";
   private attemptCount = 0;
   private lastError = "";
+  private lastCloseReason = "";
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectInFlight = false;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
@@ -196,7 +201,7 @@ export class Connection {
     this.query = new QueryClient(this.dispatcher);
     this.subscriptions = new SubscriptionManager(this.dispatcher);
     if (this.reconnectCfg !== null) {
-      this.dispatcher.onTransportClose(() => this.onTransportLost());
+      this.dispatcher.onTransportClose((reason) => this.onTransportLost(reason));
       this.armStableTimer();
     }
   }
@@ -400,6 +405,7 @@ export class Connection {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.lastCloseReason = "";
     this.clearRotateTimer();
     this.clearReconnectTimer();
     this.clearStableTimer();
@@ -428,10 +434,11 @@ export class Connection {
 
   // ---- the reconnect loop -------------------------------------------------
 
-  private onTransportLost(): void {
+  private onTransportLost(reason = ""): void {
     if (this.closed || this.finished) return;
     this.clearStableTimer();
-    this.setStatus("reconnecting", this.lastError || "stream closed");
+    this.lastCloseReason = reason;
+    this.setStatus("reconnecting", reason || this.lastError || "stream closed");
     this.scheduleReconnect();
   }
 
@@ -498,6 +505,7 @@ export class Connection {
     this.subscriptions.replay();
     this.clearReconnectTimer();
     this.lastError = "";
+    this.lastCloseReason = "";
     this.armStableTimer();
     this.startAutoRotate();
     this.setStatus("connected", "");
@@ -558,7 +566,12 @@ export class Connection {
   }
 
   private statusEvent(): ConnectionStatusEvent {
-    return { status: this.statusValue, attempt: this.attemptCount, error: this.lastError };
+    return {
+      status: this.statusValue,
+      attempt: this.attemptCount,
+      error: this.lastError,
+      ...(this.lastCloseReason !== "" ? { closeReason: this.lastCloseReason } : {}),
+    };
   }
 
   private setStatus(status: ConnectionStatus, error: string): void {

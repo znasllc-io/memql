@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/znasllc-io/memql/component/edge/visit"
+	"github.com/znasllc-io/memql/component/frontdoor"
 	"github.com/znasllc-io/memql/core/httpstream"
 )
 
@@ -162,6 +163,19 @@ func (h *Handler) newBFFProxy(site *Site, stamp func(*httputil.ProxyRequest)) *h
 			// delete placed below it would take those with it.
 			for _, name := range accessStampHeaders {
 				pr.Out.Header.Del(name)
+			}
+			// THE DOOR'S ACCOUNT IS THE EDGE'S ALONE, ON EVERY PATH, by the same rule
+			// as the access stamp. The account each sign-in session acts in starts in
+			// the account whose front door it signed in through (account switching
+			// design, section 2), and the edge is the one place that knows the door,
+			// from its own resolution of the request host. A copy a client wrote never
+			// survives the hop; the real one is set only for a site resolved through an
+			// account's door. Before `stamp`, so a surface's stamp could still override
+			// it (none does). The bff re-checks it against a live door row, because a
+			// client can reach the bff's own API host directly.
+			pr.Out.Header.Del(frontdoor.DoorAccountHeader)
+			if site != nil && site.Account != nil && site.Account.ReservedName != "" {
+				pr.Out.Header.Set(frontdoor.DoorAccountHeader, site.Account.ID)
 			}
 			// THE ACCESS COOKIE GOES NO FURTHER THAN THE FIVE ROUTES, and the access
 			// surface puts it back in its own stamp. See accessStripCookie.

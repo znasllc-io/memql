@@ -1,0 +1,36 @@
+# Composition example: a PRODUCT BACKEND built on the engine's app.Run, given
+# the utcp node runtime by components/utcp-node.
+#
+# This is the shape a product repository writes (memql-meli's deploy/k8s/base
+# is the first), except that a product lists the component by a remote
+# reference pinned to an exact engine commit, normally the one its backend is
+# built from:
+#
+#   components:
+#     - https://github.com/znasllc-io/memql//deploy/k8s/components/utcp-node?ref=<engine commit>&timeout=120s&submodules=false
+#
+# deploy/k8s/components/utcp-node/component_test.go renders it and holds every
+# runtime field it ends up with equal to utcp's. Never applied anywhere.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: memql
+
+resources:
+  - backend.yaml
+
+components:
+  - ../../utcp-node
+
+patches:
+  # The instance settings, appended AFTER the component's envFrom, the way the
+  # engine's overlays append them to utcp (components/domain-derive). Kustomize
+  # applies a kustomization's own patches after its components, so this entry
+  # survives; written into backend.yaml it would be replaced by the component.
+  - target: { kind: Deployment, name: product-backend }
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/envFrom/-
+        value:
+          configMapRef:
+            name: memql-domain
