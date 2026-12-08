@@ -6,6 +6,7 @@
 // loses their desks because an app learned a checkbox.
 
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /**
  * The sections this app declares, in manifest order.
@@ -126,7 +127,7 @@ export class LocalAccountsSettingsStore implements AccountsSettingsStore {
 
   load(): AccountsSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_ACCOUNTS_SETTINGS };
       return sanitizeAccountsSettings(JSON.parse(raw));
     } catch {
@@ -138,7 +139,7 @@ export class LocalAccountsSettingsStore implements AccountsSettingsStore {
 
   save(settings: AccountsSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

@@ -10,6 +10,7 @@ import { decideBinDrop } from "../apps/bin/drop";
 import { LocalFilesSettingsStore } from "../apps/files/settings";
 import { useOsConnection } from "../live/connection";
 import { Button, Notice } from "../kit";
+import { DialogFrame } from "../kit/DialogFrame";
 import { IconButton } from "../kit/IconButton";
 import { InPlaceAsk } from "../kit/pressHold";
 import { dockOrder, isPinned } from "../system/dock";
@@ -24,6 +25,8 @@ import { ContextMenu, type MenuEntry } from "./ContextMenu";
 import { Mark } from "./Mark";
 import { AccountAvatar } from "./AccountAvatar";
 import { useOs, type OsNotice } from "./state";
+import { useSession } from "./access";
+import { AccountsPanel } from "./accounts/AccountsPanel";
 import { dragTranslate } from "../system/scale";
 
 // The one bar (spec A): Launcher at the left end; pinned then running apps
@@ -242,7 +245,15 @@ export function Dock({
   const connectionTone = canAsk ? connectionDotTone(connection, availability) : connection === "connected" ? "reachable" : connection === "disconnected" ? "off" : "unreachable";
   const connectionTooltip = canAsk ? connectionDotTooltip(connectionTone, askAccess) : connection === "connected" ? "Connected to the cluster." : connection === "disconnected" ? "Not connected to the cluster." : "Connecting to the cluster…";
   const [menu, setMenu] = useState<{ x: number; y: number; appId: AppId } | null>(null);
-  useEffect(() => { if (hidden) setMenu(null); }, [hidden]);
+  const { accounts } = useSession();
+  const accountList = accounts?.value?.accounts ?? [];
+  const currentAccount = accountList.find((account) => account.accountId === accounts?.value?.sessionAccountId);
+  const showAccount = accountList.length >= 2 && currentAccount !== undefined;
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  useEffect(() => {
+    if (hidden) setMenu(null);
+    if (hidden || !showAccount) setAccountsOpen(false);
+  }, [hidden, showAccount]);
 
   // `accessEpoch` in the deps for the launcher's reason (memql#4857):
   // fixturesFor reads the effective capability set out of band, so a fixture
@@ -491,6 +502,15 @@ export function Dock({
           aria-label={connectionTooltip}
         />
         <Clock />
+        {showAccount && currentAccount ? <button
+          type="button"
+          className="os-dock-account"
+          aria-label={`${currentAccount.name}: switch accounts`}
+          onClick={() => {
+            if (canOpen(registry, "profile")) actions.openApp("profile", "accounts");
+            else setAccountsOpen(true);
+          }}
+        >{currentAccount.name}</button> : null}
         <ProfileButton onSignOut={onSignOut} />
       </div>
       {!hidden && menu ? (
@@ -502,6 +522,9 @@ export function Dock({
           onClose={() => setMenu(null)}
         />
       ) : null}
+      {accountsOpen ? <DialogFrame title="Accounts" closeLabel="Close accounts" active={!hidden} onDismiss={() => setAccountsOpen(false)}>
+        <AccountsPanel />
+      </DialogFrame> : null}
     </footer>
   );
 }

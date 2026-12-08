@@ -87,6 +87,15 @@ export interface ProfileAccess {
    * than this or `everyAccount` alone.
    */
   primaryStaff?: boolean;
+  /** The sign-in session behind this connection; scopes the other-tab reload. */
+  sessionId?: string;
+  /**
+   * The account this session acts in and how it was set. Both are absent on an
+   * engine that predates account switching; that is deliberately different
+   * from an empty account on an engine that supports the contract.
+   */
+  sessionAccountId?: string;
+  sessionAccountSetBy?: string;
 }
 
 /**

@@ -1,3 +1,5 @@
+import { readAccountStorage, writeAccountStorage } from "../system/accountStorage";
+
 // The resume ledger (design D3): which chunked session belongs to which host
 // file, across reloads.
 //
@@ -73,7 +75,7 @@ export class LocalResumeStore implements ResumeStore {
 
   private load(): Ledger {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { version: 1, entries: {} };
       return sanitize(JSON.parse(raw), this.now());
     } catch {
@@ -83,7 +85,7 @@ export class LocalResumeStore implements ResumeStore {
 
   private save(ledger: Ledger): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(ledger));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(ledger));
     } catch {
       // Best-effort: losing a resume record costs a re-upload, not data.
     }

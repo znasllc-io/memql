@@ -84,6 +84,9 @@ export function accessFromSummary(summary: AccessSummary | null): ProfileAccess 
     // (isClusterStaff); a choice among every client asks for the first alone.
     everyAccount: summary.everyAccount === true,
     primaryStaff: summary.primaryStaff === true,
+    ...(typeof summary.sessionId === "string" && summary.sessionId !== "" ? { sessionId: summary.sessionId } : {}),
+    ...(typeof summary.sessionAccountId === "string" ? { sessionAccountId: summary.sessionAccountId.trim() } : {}),
+    ...(typeof summary.sessionAccountSetBy === "string" ? { sessionAccountSetBy: summary.sessionAccountSetBy.trim() } : {}),
   };
 }
 

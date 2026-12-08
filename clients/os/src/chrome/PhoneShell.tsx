@@ -7,7 +7,9 @@ import { ArrowLeft, LayoutGrid, LogOut } from "lucide-react";
 import { useAsk } from "../ask/AskProvider";
 import { AskSheet } from "../ask/AskSheet";
 import { ConnectionNotice } from "../kit/ConnectionNotice";
+import { DialogFrame } from "../kit/DialogFrame";
 import { ProvenanceDot } from "../kit";
+import { AccountsPanel } from "./accounts/AccountsPanel";
 import { IconButton } from "../kit/IconButton";
 import { PageNavigationProvider } from "../kit/pageNavigation";
 import { TrailRow } from "../kit/TrailRow";
@@ -56,7 +58,11 @@ export function PhoneShell({ onSignOut }: { onSignOut: () => void }) {
   // The same two gates the window frame computes, for the same reasons -- see
   // WindowFrame.tsx. The phone has no gear, so the mark rides on the Settings
   // entry of the section strip and nowhere else.
-  const { readiness } = useSession();
+  const { readiness, accounts } = useSession();
+  const accountList = accounts?.value?.accounts ?? [];
+  const currentAccount = accountList.find((account) => account.accountId === accounts?.value?.sessionAccountId);
+  const showAccount = !current && accountList.length >= 2 && currentAccount !== undefined;
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const sectionReqs = current
     ? requirementsFor(current, activeSection?.id ?? "")
     : { requires: [], wants: [] };
@@ -98,7 +104,15 @@ export function PhoneShell({ onSignOut }: { onSignOut: () => void }) {
         ) : (
           <Mark className="os-phone-mark" />
         )}
-        <span className="os-phone-title">{current ? current.name : "MemQL OS"}</span>
+        {showAccount && currentAccount ? <button
+          type="button"
+          className="os-phone-title os-phone-account"
+          aria-label={`${currentAccount.name}: switch accounts`}
+          onClick={() => {
+            if (canOpen(registry, "profile")) open("profile", "accounts");
+            else setAccountsOpen(true);
+          }}
+        >{currentAccount.name}</button> : <span className="os-phone-title">{current ? current.name : currentAccount && accountList.length >= 2 ? currentAccount.name : "MemQL OS"}</span>}
         <ConnectionNotice className="os-phone-connection" retryLabel="Retry" />
         {canOpen(registry, "profile") ? <button type="button" className="os-avatar-button" aria-label="Open Profile"
           onClick={() => open("profile")}><AccountAvatar /></button>
@@ -189,6 +203,9 @@ export function PhoneShell({ onSignOut }: { onSignOut: () => void }) {
         </button>}
       </footer>
       </div>
+      {accountsOpen ? <DialogFrame title="Accounts" closeLabel="Close accounts" onDismiss={() => setAccountsOpen(false)}>
+        <AccountsPanel />
+      </DialogFrame> : null}
       <AskSheet embedded onOpenApp={open} />
       </div>
     </div>

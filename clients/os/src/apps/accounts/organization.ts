@@ -9,6 +9,11 @@ import { accountIsArchived, accountIsSelf, type AccountRow } from "./rows";
  * resolved membership scope; list order carries no authority. */
 export function defaultOrganization(accounts: readonly AccountRow[], access: ProfileAccess | null): string {
   const active = accounts.filter((account) => !accountIsArchived(account));
+  // Push 2: the verified session account wins before every older heuristic.
+  const sessionAccount = access?.sessionAccountId?.trim() ?? "";
+  if (sessionAccount !== "") {
+    return active.find((account) => account.id === sessionAccount)?.id ?? "";
+  }
   if (isClusterStaff(access)) {
     return active.find(accountIsSelf)?.id ?? "";
   }

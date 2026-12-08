@@ -16,6 +16,7 @@
 // never as half a document.
 
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /**
  * The sections this app declares, in manifest order. Exported because the
@@ -173,7 +174,7 @@ export class LocalClusterSettingsStore implements ClusterSettingsStore {
 
   load(): ClusterSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_CLUSTER_SETTINGS };
       return sanitizeClusterSettings(JSON.parse(raw));
     } catch {
@@ -185,7 +186,7 @@ export class LocalClusterSettingsStore implements ClusterSettingsStore {
 
   save(settings: ClusterSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

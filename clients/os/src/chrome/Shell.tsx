@@ -41,12 +41,15 @@ import { OsConnectionProvider, useOsConnection } from "../live/connection";
 import { installCapture } from "../logs/capture";
 import type { ProfileAccess } from "../modules/profile/access";
 import { useResolvedAccess } from "../modules/profile/useResolvedAccess";
+import { useMyAccounts } from "./accounts/useMyAccounts";
+import { watchAccountSession } from "./accounts/switchAccount";
 import { useRoleLadder } from "../modules/profile/useRoleLadder";
 import { useEffectiveAccess } from "../modules/profile/useEffectiveAccess";
 import { DEFAULT_PLACEMENT, type PlacementTokens } from "../system/placement";
 import { activeDesk } from "../system/desks";
 import { GraphDesktopStore } from "../system/graphStore";
-import { LocalDesktopStore, type DesktopStore } from "../system/store";
+import { DESKTOP_STORE_KEY, LocalDesktopStore, type DesktopStore } from "../system/store";
+import { accountStorageKey, accountStorageScopeFor, accountStorageScopeKey, setAccountStorageScope } from "../system/accountStorage";
 import { desktopScale, setOsScale } from "../system/scale";
 import { SessionProvider, useSession } from "./access";
 import { CaptureContextInstaller } from "./CaptureContext";
@@ -265,9 +268,17 @@ function SessionScope({
   // Readiness is retained HERE and nowhere else, so every window, mark and
   // Set up group reads one answer. See src/live/readiness.tsx.
   const readiness = useReadinessFeed();
+  const accounts = useMyAccounts(resolved);
+  const sessionId = resolved?.sessionId ?? "";
+  const connection = useOsConnection();
+  useEffect(() => watchAccountSession(connection, sessionId), [connection, sessionId]);
+  useLayoutEffect(() => {
+    setAccountStorageScope(resolved);
+    return () => setAccountStorageScope(null);
+  }, [resolved]);
   const value = useMemo(
-    () => ({ access: resolved, config, signOut, ladderLoaded, accessEpoch, readiness }),
-    [resolved, config, signOut, ladderLoaded, accessEpoch, readiness],
+    () => ({ access: resolved, config, signOut, ladderLoaded, accessEpoch, readiness, accounts }),
+    [resolved, config, signOut, ladderLoaded, accessEpoch, readiness, accounts],
   );
   return <SessionProvider value={value}>{children}</SessionProvider>;
 }
@@ -291,7 +302,7 @@ function ShellRoster({
   layout: ChromeLayout;
   children: ReactNode;
 }) {
-  const { access, ladderLoaded, accessEpoch } = useSession();
+  const { access, accounts, ladderLoaded, accessEpoch } = useSession();
   // NO MODEL ACCESS, NO ASK (design record 2026-11-25-who-gets-into-memql-os).
   // The dock's and the phone bar's Ask, the sheet and every "Ask about this"
   // follow the Ask provider's `canAsk`. The Ask WIDGET is a registry entry and
@@ -302,12 +313,21 @@ function ShellRoster({
   // they have access. `holds()` is deliberately not touched: it is the
   // engine's answer about grants and nothing derived.
   const noAsk = useHasNoModelAccess();
-  const registry = useMemo(
-    () => (noAsk ? { ...OS_REGISTRY, widgets: OS_REGISTRY.widgets.filter((w) => w.requires !== "app:ask") } : OS_REGISTRY),
-    [noAsk],
-  );
+  const manyAccounts = (accounts?.value?.accounts.length ?? 0) >= 2;
+  const registry = useMemo(() => ({
+    ...OS_REGISTRY,
+    widgets: noAsk ? OS_REGISTRY.widgets.filter((w) => w.requires !== "app:ask") : OS_REGISTRY.widgets,
+    // Accounts is session-dependent, not a capability: an old engine, a person
+    // in one account, and the first pending read do not offer the section.
+    apps: OS_REGISTRY.apps.map((app) => app.id === "profile" && !manyAccounts
+      ? { ...app, sections: app.sections?.filter((section) => section.id !== "accounts") }
+      : app),
+  }), [noAsk, manyAccounts]);
   return (
     <OsProvider
+      // A resolved person/account gets a fresh provider over its own cache;
+      // the provisional pre-MyAccess document is never saved into that cache.
+      key={accountStorageScopeKey(access)}
       registry={registry}
       actorRole={access?.role ?? ""}
       // The effective set's epoch (epic memql#5289): the roster gates on the
@@ -368,6 +388,7 @@ function ShellTransports({
   children: (uploads: UploadProvider, store: DesktopStore) => ReactNode;
 }) {
   const connection = useOsConnection();
+  const { access } = useSession();
   const askAvailability = useAskReadiness();
   const askTransport = useMemo<AskTransport>(
     () => ports.askTransport ?? new SdkAskTransport(() => connection?.dispatcher ?? null),
@@ -393,25 +414,17 @@ function ShellTransports({
     }),
     [ports.uploads, source],
   );
-  // The desktop store, which is the local one until there is a cluster to
-  // roam to (epic memql#4746).
-  //
-  // IT IS BUILT FROM THE CONNECTION rather than given a getter for it, unlike
-  // the Ask transport above, because it SUBSCRIBES: `watch` has to be handed
-  // a live SubscriptionManager at the moment it registers, and a getter that
-  // was null then would leave a store that reads and writes but never hears
-  // another machine -- working, and silently half a feature.
-  //
-  // The identity therefore changes exactly once in a session, null -> dialed.
-  // The SDK owns reconnect (memql#4537: it redials and replays subscriptions
-  // on the same Connection), so a dropped socket does NOT rebuild this and
-  // does not restart the resolve-then-write sequence.
+  // The desktop store is local until there is a cluster to roam to. Its cache
+  // key is resolved BEFORE the account-scoped OsProvider mounts; an old engine
+  // keeps the original unkeyed name. A connection swap still creates the graph
+  // store, but an SDK reconnect does not restart the resolve-then-write sequence.
+  const desktopKey = accountStorageKey(DESKTOP_STORE_KEY, accountStorageScopeFor(access));
   const desktopStore = useMemo<DesktopStore>(() => {
     if (ports.store) return ports.store;
-    const fallback = new LocalDesktopStore(isRoleTestTab() ? null : undefined);
+    const fallback = new LocalDesktopStore(isRoleTestTab() ? null : undefined, DESKTOP_STORE_KEY, accountStorageScopeFor(access));
     if (connection === null) return fallback;
     return new GraphDesktopStore(fallback, new SdkDesktopGateway(connection));
-  }, [ports.store, connection]);
+  }, [ports.store, connection, desktopKey]);
   return (
     <AskProvider transport={askTransport} voice={askVoice} uploads={uploads} availability={askAvailability}>
       {children(uploads, desktopStore)}

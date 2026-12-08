@@ -58,9 +58,9 @@ class FakeWebSocket {
   }
   // drop simulates the server / network going away, which is a close the
   // client did not ask for.
-  drop(): void {
+  drop(reason = "abnormal"): void {
     this.readyState = 3;
-    this.dispatch("close", { type: "close", code: 1006, reason: "abnormal" });
+    this.dispatch("close", { type: "close", code: 1006, reason });
   }
   pushServer(payload: unknown): void {
     this.dispatch("message", { type: "message", data: JSON.stringify(payload) });
@@ -298,6 +298,24 @@ test("an exhausted attempt budget ends the connection rather than retrying forev
     await waitFor(() => doneResolved, "done() after the budget is spent");
     assert.equal(conn.status, "disconnected");
     assert.ok(sockets.length <= 3, `stopped retrying: ${sockets.length} dials`);
+  } finally {
+    conn.close();
+  }
+});
+
+test("an account switch close reason reaches status listeners before reconnect", { timeout: 8000 }, async () => {
+  const { sockets, factory } = scriptedDialer();
+  const conn = await Connection.dial({
+    endpoint: "wss://example.test/memql/ws",
+    webSocketFactory: factory,
+    reconnect: { enabled: true, initialDelayMs: 1000, maxDelayMs: 1000 },
+  });
+  try {
+    const seen: ConnectionStatusEvent[] = [];
+    conn.onStatusChange((event) => seen.push(event));
+    sockets[0]!.drop("account_switched");
+    await waitFor(() => seen.some((event) => event.closeReason === "account_switched"), "the close reason");
+    assert.equal(seen.at(-1)?.error, "account_switched");
   } finally {
     conn.close();
   }

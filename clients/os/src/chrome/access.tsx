@@ -3,6 +3,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { OsRuntimeConfig } from "../cluster/config";
 import type { ProfileAccess } from "../modules/profile/access";
 import type { Readiness } from "../live/readiness";
+import type { MyAccountsController } from "./accounts/useMyAccounts";
 
 // Who is signed in, against which cluster. Read by chrome (avatar menu),
 // Settings/About, and the items layer (the VS Code handoff needs the
@@ -11,6 +12,8 @@ import type { Readiness } from "../live/readiness";
 export interface SessionFacts {
   access: ProfileAccess | null;
   config: OsRuntimeConfig;
+  /** Shared once-per-connection account list; absent in older test harnesses. */
+  accounts?: MyAccountsController;
   /** The existing shell sign-out flow, also reachable from personal Profile. */
   signOut?: () => void;
   /**

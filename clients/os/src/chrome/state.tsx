@@ -618,6 +618,10 @@ export function OsProvider({
 
   const gridRef = useRef(grid);
   gridRef.current = grid;
+  // The account list can admit a section AFTER this provider mounts. Stable
+  // actions read the current registry through this ref, never the first render's.
+  const registryRef = useRef(registry);
+  registryRef.current = registry;
 
   // The CURRENT state, readable synchronously from an action. The older
   // "let outcome; set(updater); return outcome" shape only works when React
@@ -647,10 +651,11 @@ export function OsProvider({
         // minted inside would advance the counter once per run.
         const intent = payload ? { id: nextId("intent"), payload } : undefined;
         set((s) => {
-          if (!canOpen(registry, appId)) return s;
-          const manifest = registry.apps.find(app => app.id === appId);
+          const current = registryRef.current;
+          if (!canOpen(current, appId)) return s;
+          const manifest = current.apps.find(app => app.id === appId);
           if (sectionId && manifest?.sections?.length && !sectionsFor(manifest).some(section => section.id === sectionId)) return s;
-          const target = sectionId ?? defaultSection(registry, appId);
+          const target = sectionId ?? defaultSection(current, appId);
           const { state: shell, effect } = openAppFn(s.shell, appId, target, intent);
           lastEffect = effect;
           return { ...s, shell };
@@ -687,7 +692,7 @@ export function OsProvider({
       switchDeskBy: (delta) =>
         set((s) => ({ ...s, shell: switchDeskByFn(s.shell, delta, { deskHasSurfaceContent: hasContent(s) }) })),
       addDesk: () => set((s) => ({ ...s, shell: addDeskFn(s.shell, hasContent(s)) })),
-      pinApp: (appId) => set((s) => registry.apps.some(app => app.id === appId && app.listed === false) ? s : ({ ...s, dock: pinFn(s.dock, appId) })),
+      pinApp: (appId) => set((s) => registryRef.current.apps.some(app => app.id === appId && app.listed === false) ? s : ({ ...s, dock: pinFn(s.dock, appId) })),
       unpinApp: (appId) => set((s) => ({ ...s, dock: unpinFn(s.dock, appId) })),
       movePin: (appId, toIndex) => set((s) => ({ ...s, dock: movePinFn(s.dock, appId, toIndex) })),
       addFile: (entry, preferred) => {
@@ -791,7 +796,7 @@ export function OsProvider({
       addWidget: (widgetId) => {
         let ok = false;
         set((s) => {
-          const manifest = widgetById(registry, widgetId);
+          const manifest = widgetById(registryRef.current, widgetId);
           if (!manifest) return s;
           // THE ROLE GATE, which this action did not have (found while
           // re-reading every requirement for epic memql#4832, D1).
@@ -832,7 +837,7 @@ export function OsProvider({
       },
       ensureWidget: (widgetId, under) => {
         set((s) => {
-          const manifest = widgetById(registry, widgetId);
+          const manifest = widgetById(registryRef.current, widgetId);
           if (!manifest) return s;
           // The role gate addWidget states in full, for the reason it states:
           // an action that trusts its callers is an action whose next caller

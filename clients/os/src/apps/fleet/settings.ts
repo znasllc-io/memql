@@ -23,6 +23,7 @@
 
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 /** The sections this app declares, in manifest order. Exported because the
  *  manifest and the settings picker must offer the same set: a preference
@@ -145,7 +146,7 @@ export class LocalFleetSettingsStore implements FleetSettingsStore {
 
   load(): FleetSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_FLEET_SETTINGS };
       return sanitizeFleetSettings(JSON.parse(raw));
     } catch {
@@ -157,7 +158,7 @@ export class LocalFleetSettingsStore implements FleetSettingsStore {
 
   save(settings: FleetSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }

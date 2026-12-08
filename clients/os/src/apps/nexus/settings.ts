@@ -1,5 +1,6 @@
 import type { ModuleId } from "../../system/modules";
 import type { OsAppSection } from "../../system/registry";
+import { readAccountStorage, writeAccountStorage } from "../../system/accountStorage";
 
 // The Nexus app's own settings, kept in their own versioned store.
 //
@@ -146,7 +147,7 @@ export class LocalNexusSettingsStore implements NexusSettingsStore {
 
   load(): NexusSettings {
     try {
-      const raw = this.storage?.getItem(this.key);
+      const raw = readAccountStorage(this.storage, this.key);
       if (!raw) return { ...DEFAULT_NEXUS_SETTINGS };
       return sanitizeNexusSettings(JSON.parse(raw));
     } catch {
@@ -156,7 +157,7 @@ export class LocalNexusSettingsStore implements NexusSettingsStore {
 
   save(settings: NexusSettings): void {
     try {
-      this.storage?.setItem(this.key, JSON.stringify(settings));
+      writeAccountStorage(this.storage, this.key, JSON.stringify(settings));
     } catch {
       // Best-effort: a preference is not worth failing an interaction over.
     }
