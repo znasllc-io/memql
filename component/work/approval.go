@@ -49,6 +49,14 @@ const (
 	ApprovalKindSkillMint      = "skillMint"
 )
 
+// TriggeredByApprovedTraining is the triggeredBy of the run a decided
+// skillMint approval opens to train a specialist
+// (integrations/work/training.go). The trainSpecialist handler
+// (integrations/knowledge/train_specialist.go) admits a training run carrying
+// it without asking for the training seed part, because the approval was the
+// person's decision; both sides read this one value so they cannot drift apart.
+const TriggeredByApprovedTraining = "user.approved"
+
 // ApprovalRequest is the row createWorkApproval writes.
 type ApprovalRequest struct {
 	RunId        string           `json:"runId"`

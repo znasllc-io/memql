@@ -2005,10 +2005,11 @@ func citeAsTraining(domain map[string]any, _ string) string {
 }
 
 func citeAsBridge(domain map[string]any, _ string) string {
-	// Bridges intentionally don't have a domain row to look up
-	// (they live on v1:knowledge:knowledgeBridge). The bridge's id
-	// itself is opaque to the user; we just say "cross-domain
-	// knowledge" so the citation is honest without being noisy.
+	// Bridges have no domain row to look up: a bridge is its chunks,
+	// stored under the bridge id (integrations/knowledge/seed_bridge.go).
+	// The bridge's id itself is opaque to the user; we just say
+	// "cross-domain knowledge" so the citation is honest without being
+	// noisy.
 	if name := domainDisplayName(domain); name != "" {
 		return "your " + name + " (cross-domain insight)"
 	}
@@ -2132,9 +2133,9 @@ func (r *Replier) enrichChunksForRender(ctx context.Context, chunks []map[string
 		// Resolve the chunk's source. Two short-circuits before the
 		// general lookup:
 		//
-		// 1. Bridges (id prefix "bridge-") have their metadata on
-		//    v1:knowledge:knowledgeBridge instead of knowledgeDomain;
-		//    the lookup would always miss. Source: crossDomainBridge.
+		// 1. Bridges (id prefix "bridge-") have no knowledgeDomain row:
+		//    a bridge is its chunks (integrations/knowledge/seed_bridge.go),
+		//    so the lookup would always miss. Source: crossDomainBridge.
 		//
 		// 2. App-structure domains (e.g. the product pack's operator
 		//    UI domain) intentionally produce NO audible citation

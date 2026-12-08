@@ -15,13 +15,6 @@ builtin knowledgeEmbedSelectedChunk {
 }
 
 /// Bounded operation within an authorized knowledge workflow.
-@executor("integration.knowledge.knowledgeRollupSelectedDocument")
-@args(profile="object")
-builtin knowledgeRollupSelectedDocument {
- documentId string!
-}
-
-/// Bounded operation within an authorized knowledge workflow.
 @executor("integration.knowledge.knowledgeEmbeddingReceipts")
 builtin knowledgeEmbeddingReceipts {
 
@@ -107,10 +100,6 @@ builtin knowledgeBridgeExists { }
 /// Bounded operation inside the authorized knowledge bridge scope.
 @executor("integration.knowledge.knowledgeBridgeInputs")
 builtin knowledgeBridgeInputs { }
-
-/// Bounded operation inside the authorized knowledge bridge scope.
-@executor("integration.knowledge.knowledgeStampBridge")
-builtin knowledgeStampBridge { }
 
 /// Bounded operation in the knowledge catalog scope.
 @executor("integration.knowledge.knowledgeCatalogDomainExists")

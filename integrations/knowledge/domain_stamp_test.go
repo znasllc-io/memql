@@ -22,6 +22,8 @@ package knowledge
 //	             internal origin that lets it run.
 //
 // domain_stamp_db_test.go proves the stamp lands on a stored row.
+// dsl_statements_test.go holds every other statement the package composes to
+// the same rule, with the recording engine defined here.
 
 import (
 	"context"
@@ -39,18 +41,26 @@ import (
 type recordedStatement struct {
 	stmt     string
 	internal bool
+	fresh    bool // read past this node's result cache (memql.ContextWithFreshRead)
 }
 
-// recordingEngine answers every Execute with an empty result and records the
-// statement and whether the context carried internal origin. Only Execute is
-// called on these paths; the embedded nil interface is never reached.
+// recordingEngine records each statement, whether the context carried
+// internal origin and whether it asked for a fresh read. It answers with
+// respond's result when respond gives one, else an empty result. Only Execute
+// is called on these paths; the embedded nil interface is never reached.
 type recordingEngine struct {
 	memql.IntegrationEngineAccess
-	calls *[]recordedStatement
+	calls   *[]recordedStatement
+	respond func(stmt string) *memql.ExecuteResult
 }
 
 func (e recordingEngine) Execute(ctx context.Context, q string) (*memql.ExecuteResult, error) {
-	*e.calls = append(*e.calls, recordedStatement{stmt: q, internal: auth.OriginFromContext(ctx).IsInternal()})
+	*e.calls = append(*e.calls, recordedStatement{stmt: q, internal: auth.OriginFromContext(ctx).IsInternal(), fresh: memql.FreshReadFromContext(ctx)})
+	if e.respond != nil {
+		if result := e.respond(q); result != nil {
+			return result, nil
+		}
+	}
 	return &memql.ExecuteResult{}, nil
 }
 

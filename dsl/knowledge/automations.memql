@@ -71,23 +71,24 @@ automation knowledgeIngestWorkflow {
   }
 }
 
-/// Warm selected chunks, then update each touched document from actual index coverage.
+/// Warm the selected chunks and report each one's receipt.
+///
+/// It used to go on to roll each touched document's embeddingStatus up into
+/// v1:knowledge:document. No .memql file declares that concept or the mutation
+/// the rollup named, so every rollup failed, and nothing reads the status (the
+/// Training app reads v1:library:file's). Removed with its builtin.
 @template
 automation knowledgeEmbedDomainWorkflow {
-  args { domainId string! documentId string! chunks []any! documents []any! }
+  args { domainId string! documentId string! chunks []any! }
   for chunk in args.chunks {
     builtin knowledgeEmbedSelectedChunk(chunkId: chunk.id)
-  }
-  for documentId in args.documents {
-    builtin knowledgeRollupSelectedDocument(documentId: documentId)
   }
   receipts := builtin knowledgeEmbeddingReceipts()
   return {
     domainId: args.domainId, documentId: args.documentId, total: args.chunks.count(),
     embedded: receipts.chunks.where(item => item.status == "embedded").count(),
     already: receipts.chunks.where(item => item.status == "already").count(),
-    failed: receipts.chunks.where(item => item.status == "failed").count(),
-    documentsRolledUp: receipts.documents.where(item => item.ok).count()
+    failed: receipts.chunks.where(item => item.status == "failed").count()
   }
 }
 
@@ -170,6 +171,11 @@ automation knowledgeSeedDomainWorkflow {
 }
 
 /// Reuse a bridge or generate its cross-domain content once, with best-effort individual chunk writes.
+///
+/// The chunks are the bridge's only record: knowledgeBridgeExists reads whether
+/// any chunk carries the bridge id. A last step used to stamp a bridge row
+/// through a mutation no .memql file declares, so it failed on every run under
+/// `on error continue`; it is gone with its builtin.
 @template
 automation knowledgeBridgeWorkflow {
  args { bridgeId string! roleSlug string! }
@@ -185,7 +191,6 @@ automation knowledgeBridgeWorkflow {
   builtin knowledgeStoreSeedChunk(index: chunk.index, kind: chunk.kind, title: chunk.title, body: chunk.body,
    keyTerms: chunk.keyTerms, seedSource: "llm-bridge", source: "crossDomainBridge") on error continue
  }
- builtin knowledgeStampBridge() on error continue
  return args.bridgeId
 }
 
@@ -239,18 +244,19 @@ automation knowledgeRefreshSweep {
 /// An absent or unreadable seed timestamp is due; nonpositive cadence disables refresh.
 @template
 automation knowledgeRefreshDue {
- args { cadence number ageDays number! validSeedTime bool! staleSignalCount number }
+ args { cadence number ageDays number! validSeedTime bool! }
  cadence := args.cadence ?? 90
  return cadence > 0 && (!args.validSeedTime || args.ageDays > cadence)
 }
 
-/// Stale signals and cadence share one durable six-hour claim across planner replicas.
+/// Cadence alone opens a refresh, under one durable six-hour claim across planner
+/// replicas. A domain's staleSignalCount opens nothing: the event path that read it
+/// had no subscriber and was removed (owner decision 2026-12-08).
 @template
 automation knowledgeRefreshCandidateWorkflow {
- args { cadence number ageDays number! validSeedTime bool! staleSignalCount number staleEvent bool! }
- due := automation knowledgeRefreshDue(cadence: args.cadence, ageDays: args.ageDays, validSeedTime: args.validSeedTime, staleSignalCount: args.staleSignalCount)
- eligible := logic knowledgeRefreshEligible(staleEvent: args.staleEvent, staleSignalCount: args.staleSignalCount, due: due)
- if eligible {
+ args { cadence number ageDays number! validSeedTime bool! }
+ due := automation knowledgeRefreshDue(cadence: args.cadence, ageDays: args.ageDays, validSeedTime: args.validSeedTime)
+ if due {
   claimed := builtin knowledgeClaimRefresh(hours: 6)
   if claimed { builtin knowledgeOpenRefresh() }
  }

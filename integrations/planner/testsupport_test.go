@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/znasllc-io/memql/component/auth"
-	"github.com/znasllc-io/memql/component/events"
+	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	"github.com/znasllc-io/memql/component/memql"
 	workintegration "github.com/znasllc-io/memql/integrations/work"
 )
@@ -226,7 +226,7 @@ func TestRefreshCron_RespawnGuard(t *testing.T) {
 		c := NewRefreshCron(&fakeEngine{}, nil)
 		c.claims = claims
 		c.SetWorkGoals(goals)
-		if err := c.refreshCandidate(context.Background(), row, false, claims.now); err != nil {
+		if err := c.refreshCandidate(context.Background(), row, claims.now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -237,7 +237,7 @@ func TestRefreshCron_RespawnGuard(t *testing.T) {
 	c := NewRefreshCron(&fakeEngine{}, nil)
 	c.claims = claims
 	c.SetWorkGoals(goals)
-	if err := c.refreshCandidate(context.Background(), row, false, claims.now); err != nil {
+	if err := c.refreshCandidate(context.Background(), row, claims.now); err != nil {
 		t.Fatal(err)
 	}
 	if len(goals.opened()) != 2 {
@@ -345,36 +345,39 @@ func TestRefreshCron_RefusesWithNoGoalSurface(t *testing.T) {
 	}
 }
 
-// TestRefreshCron_StaleSignalThreshold: below the threshold, nothing; at it,
-// exactly one refresh.
-func TestRefreshCron_StaleSignalThreshold(t *testing.T) {
-	c := NewRefreshCron(&fakeEngine{}, nil)
-	c.claims = &fakeWorkflowClaims{now: time.Now(), until: map[string]time.Time{}}
-	goals := &fakeWorkGoals{}
-	c.SetWorkGoals(goals)
-
-	below := events.Event{Payload: map[string]any{
-		"id": "default:v1:knowledge:knowledgeDomain:physics_qm",
-		"payload": map[string]any{
-			"staleSignalCount": float64(2),
-			"name":             "Quantum Mechanics",
-		},
+// TestRefreshCron_AStaleSignalAloneOpensNoRefresh: a refresh opens on the
+// cadence alone. The candidate workflow had a second path, opened by a domain
+// update whose staleSignalCount reached three; nothing subscribed to the
+// update and nothing in this repository raises the count, so the owner had it
+// removed (2026-12-08). A domain seeded yesterday on a 90-day cadence is not
+// due, whatever its count and whatever a caller says about staleness; the
+// same facts a hundred days on open exactly one refresh, which shows the
+// operations are wired and the first half is not passing by accident.
+func TestRefreshCron_AStaleSignalAloneOpensNoRefresh(t *testing.T) {
+	claimed, opened := 0, 0
+	ops := workflowhost.Options{Operations: map[string]workflowhost.Operation{
+		"knowledgeClaimRefresh": func(context.Context, map[string]any) (any, error) { claimed++; return true, nil },
+		"knowledgeOpenRefresh":  func(context.Context, map[string]any) (any, error) { opened++; return nil, nil },
 	}}
-	c.HandleDomainUpdated(below)
-	if got := goals.opened(); len(got) != 0 {
-		t.Errorf("below-threshold stale signal should not spawn; got %v", got)
+	facts := func(ageDays float64) map[string]any {
+		return map[string]any{
+			"cadence": float64(90), "ageDays": ageDays, "validSeedTime": true,
+			"staleSignalCount": float64(9), "staleEvent": true,
+		}
 	}
 
-	at := events.Event{Payload: map[string]any{
-		"id": "default:v1:knowledge:knowledgeDomain:physics_qm",
-		"payload": map[string]any{
-			"staleSignalCount": float64(3),
-			"name":             "Quantum Mechanics",
-		},
-	}}
-	c.HandleDomainUpdated(at)
-	if got := goals.opened(); len(got) != 1 {
-		t.Errorf("at-threshold stale signal should open exactly one refresh; got %d", len(got))
+	if _, err := workflowhost.Run(context.Background(), "knowledgeRefreshCandidateWorkflow", facts(1), ops); err != nil {
+		t.Fatalf("candidate workflow: %v", err)
+	}
+	if claimed != 0 || opened != 0 {
+		t.Fatalf("a domain that is not due took %d claims and opened %d refreshes on its stale count", claimed, opened)
+	}
+
+	if _, err := workflowhost.Run(context.Background(), "knowledgeRefreshCandidateWorkflow", facts(100), ops); err != nil {
+		t.Fatalf("candidate workflow: %v", err)
+	}
+	if claimed != 1 || opened != 1 {
+		t.Fatalf("a due domain took %d claims and opened %d refreshes, want one of each", claimed, opened)
 	}
 }
 

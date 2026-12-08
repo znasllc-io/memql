@@ -199,13 +199,13 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		{
 			// Bulk domain-warm path (#645). Embeds every unembedded
 			// retrievable chunk in a domain (optionally scoped to one
-			// Document) and drives the parent Document's embeddingStatus
-			// none -> partial -> complete. Driven by the embedDomainItems
-			// work template (memql#5051), which a goal opens after a domain
-			// is seeded or a user uploads a file. It used to be a Plan and a
-			// graph-event dispatcher.
+			// Document) by running the knowledgeEmbedDomainWorkflow recipe.
+			// A Plan dispatcher used to drive it and nothing ever minted its
+			// Plans (dsl/knowledge/automations.memql); it also used to roll a
+			// Document's embeddingStatus up through a mutation nothing
+			// declared (embed_domain.go header).
 			Name:        capEmbedDomainItems,
-			Description: "Embed every unembedded validated chunk attached to a knowledge domain (optionally scoped to one Document), then recompute the parent Document's embeddingStatus (none -> partial -> complete). Idempotent. Returns {domainId, documentId, total, embedded, already, failed, documentsRolledUp}.",
+			Description: "Embed every unembedded validated chunk attached to a knowledge domain (optionally scoped to one Document). Idempotent. Returns {domainId, documentId, total, embedded, already, failed}.",
 			Handler:     i.embedDomainItemsHandler,
 			ArgsSchema: map[string]string{
 				"domainId":   "string (required) - the knowledge domain whose chunks to embed.",
@@ -226,7 +226,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 				"domainId":     "string (required) - the knowledge domain to train.",
 				"specialistId": "string (optional) - the specialist the corpus is tailored for; absent loses the role-tailoring nuance but still trains the domain.",
 				"topic":        "string (optional) - narrow the corpus to one topic.",
-				"mode":         "string (optional) - 'initial' (default) or 'refresh'. Refresh hands the Trainer the existing corpus so it can supersede stale chunks, and resets the domain's stale signal afterwards.",
+				"mode":         "string (optional) - 'initial' (default) or 'refresh'. Refresh hands the Trainer the existing corpus so it can supersede stale chunks, and stamps the domain freshly seeded afterwards (lastSeededAt), which restarts its refresh cadence.",
 				"partition":    "string (optional) - carried into the prompt.",
 			},
 		},

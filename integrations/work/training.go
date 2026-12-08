@@ -160,7 +160,10 @@ func (i *Integration) startApprovedTraining(ctx context.Context, owner, runId, k
 			"mode":         req.Mode,
 		},
 		RequestedVia: "api",
-		TriggeredBy:  "user.approved",
+		// The trainSpecialist handler admits a run carrying this value without
+		// asking the person for the training seed part (the approval was their
+		// decision); it reads the same constant.
+		TriggeredBy: work.TriggeredByApprovedTraining,
 	})
 	if err != nil {
 		i.log().Warn("work: an approved training request could not be opened",

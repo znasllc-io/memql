@@ -29,6 +29,11 @@ package knowledge
 //     domain, one domain at a time. Tier C domains get no generated
 //     text.
 //
+// A person calls either only holding `execute app:training/seed` (the
+// owner role; owner decision 2026-12-08). Both builtins declare it with
+// @requiresCapability (dsl/common/builtins.memql), so the engine refuses
+// everybody else before these handlers run; internal origin passes.
+//
 // Chunk ids are seedChunkId(recipeVersion, domainId, index): the recipe,
 // not the text. A re-run at the same recipeVersion is NOT a no-op: the
 // workflow generates the chunks again and writes every one over the same

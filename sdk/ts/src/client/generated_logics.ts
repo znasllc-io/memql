@@ -481,31 +481,6 @@ QueryClient.prototype.knowledgeHasSeedArticles = function (this: QueryClient, ar
   return this.executeNamed("knowledgeHasSeedArticles", buildKnowledgeHasSeedArticles(args), opts);
 };
 
-/** Event-driven refresh uses the stale-signal threshold; the sweep uses cadence. */
-export interface KnowledgeRefreshEligibleArgs {
-  staleEvent: boolean;
-  staleSignalCount?: number;
-  due: boolean;
-}
-
-export function buildKnowledgeRefreshEligible(args: KnowledgeRefreshEligibleArgs): string {
-  const parts: string[] = [];
-  parts.push("staleEvent: " + renderMemQLValue(args.staleEvent));
-  if (args.staleSignalCount !== undefined) parts.push("staleSignalCount: " + renderMemQLValue(args.staleSignalCount));
-  parts.push("due: " + renderMemQLValue(args.due));
-  return "logic knowledgeRefreshEligible(" + parts.join(", ") + ")";
-}
-
-declare module "./query.js" {
-  interface QueryClient {
-    knowledgeRefreshEligible(args: KnowledgeRefreshEligibleArgs, opts?: QueryCallOptions): Promise<Result>;
-  }
-}
-
-QueryClient.prototype.knowledgeRefreshEligible = function (this: QueryClient, args: KnowledgeRefreshEligibleArgs = {} as KnowledgeRefreshEligibleArgs, opts?: QueryCallOptions): Promise<Result> {
-  return this.executeNamed("knowledgeRefreshEligible", buildKnowledgeRefreshEligible(args), opts);
-};
-
 /** Validate review evidence against the candidate, never an attached older draft. Presence is mechanical; correctness and missing requirements remain model judgments. */
 export interface LibraryRevisionReviewGroundingArgs {
   document: string;

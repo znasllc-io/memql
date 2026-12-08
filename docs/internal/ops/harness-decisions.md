@@ -1326,6 +1326,75 @@ tool delivery across software, research, documents and answer-only sections.
 These tests do not establish that a model will recognize every missing need;
 that requires held-out goals, interaction evidence and measured interventions.
 
+## Who may seed or train a knowledge domain (2026-12-08)
+
+**Trigger.** `seedDomainContent`, `seedAllDomainContent` and `trainSpecialist`
+spend model calls and the cluster's embeddings and write into a domain's
+corpus, and any signed-in person could start one against any domain.
+
+**Decision (owner, 2026-12-08).** One part, `execute app:training/seed`, seeded
+on the owner role alone (`dsl/rbac/seeds.memql`) and given to others in
+Users > Access. The two seeders declare it with `@requiresCapability`.
+`trainSpecialist` asks for it in its handler (`mayTrain`,
+`integrations/knowledge/train_specialist.go`), because the engine's own
+training runs execute under their owner's stand-in role
+(`auth.ContextWithPersistedOwner` with no captured grant), which the
+annotation would refuse.
+
+**Evidence the handler accepts in place of the part.** Internal origin, as at
+every capability gate. Or the run's stored row, read through `workRunForOwner`
+under the run owner and past the result cache: template `trainSpecialist`,
+`triggeredBy` either `user.approved` (`work.TriggeredByApprovedTraining`,
+written by `integrations/work/training.go`) or `refresh.cadence` (written by
+the `knowledgeOpenRefreshWorkflow` recipe), and a stored input equal to the
+call's arguments. The context's run is never evidence by itself: a person's
+own goal, a compiled goal, a fork, a replay and a branch are runs too, each
+with a trigger of its own.
+
+**Alternatives rejected.** The annotation on `trainSpecialist` stops every
+refresh and every approved request. Stamping internal origin on the template's
+step would lift every other gate the step crosses, not this one.
+
+**What opens a refresh (owner, 2026-12-08).** The cadence alone:
+`knowledgeRefreshCandidateWorkflow` asks `knowledgeRefreshDue` and, when due,
+takes the six-hour claim and opens the run. A second path opened a refresh
+when a domain-updated event carried a `staleSignalCount` of three or more
+(`RefreshCron.HandleDomainUpdated`, `knowledgeRefreshEligible`); nothing
+subscribed the handler and nothing in this repository raises the count, so it
+was removed rather than wired. The field stays on the concept, the seed stamp
+still zeroes it, and a product that wants staleness to trigger a refresh
+writes its own automation for it.
+
+**Retries and re-runs.** A re-run keeps the run's row and may replace the
+step's arguments (`common.StepOverride.Inputs`). One that changes only the
+level, model or prompt keeps the stored input and is admitted; one that
+changes an input needs the part, as does a derived run. A run row that cannot
+be read refuses, naming the run.
+
+**Who pays when a person starts one.** The part does not change the payer.
+Model calls follow [Which account pays for a vendor call](#which-account-pays-for-a-vendor-call-2026-11-22):
+the person's own key, or the cluster's account only for a holder of
+`execute app:settings/clusteraccount`. Embeddings are always the cluster's
+account, so the part is what bounds that spend and the corpus writes.
+
+**Tests.** `TestSeedingAKnowledgeDomainRequiresTheTrainingSeedPart`
+(`component/memql`), `TestTrainingADomainDirectlyNeedsTheSeedPart`,
+`TestTheEnginesOwnTrainingRunsNeedNoPart` (runs the cadence's recipe and holds
+the run it opens to the gate) and
+`TestARunTheEngineDidNotOpenForThisTrainingNeedsThePart`
+(`integrations/knowledge`), which fake the run read, and
+`TestTheGateReadsTheEnginesTrainingRunFromTheDatabaseDB`, which writes the run
+with `createWorkRun` and reads it back on another replica under the step's
+stand-in role; `TestRefreshCron_AStaleSignalAloneOpensNoRefresh`
+(`integrations/planner`) for the refresh trigger.
+
+**Known limitations.** An approved request still admits any person who
+approves training of their own specialist: the approval is the consent, and
+that path was kept on purpose. A refresh of a domain with no owner opens its
+run as the bare id `system`, which is not a system actor id
+(`auth.IsSystemActorId` wants `system:`), so the router may find no account to
+pay for it. That was read from the code and not observed on a cluster.
+
 ## Execution decision map
 
 Explicit invocation is a supported automation entry path. The authoring emission

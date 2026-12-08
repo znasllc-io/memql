@@ -8,8 +8,6 @@
           "payload": {
             "ageDays": 3,
             "cadence": 3,
-            "staleEvent": true,
-            "staleSignalCount": 3,
             "validSeedTime": true
           },
           "topic": "automation.invocation.knowledgeRefreshCandidateWorkflow"
@@ -22,7 +20,6 @@
             "args": {
               "ageDays": 3,
               "cadence": 3,
-              "staleSignalCount": 3,
               "validSeedTime": true
             },
             "kind": "automation",
@@ -49,8 +46,6 @@
           "payload": {
             "ageDays": 3,
             "cadence": 3,
-            "staleEvent": true,
-            "staleSignalCount": 3,
             "validSeedTime": true
           },
           "topic": "automation.invocation.knowledgeRefreshCandidateWorkflow"
@@ -63,7 +58,6 @@
             "args": {
               "ageDays": 3,
               "cadence": 3,
-              "staleSignalCount": 3,
               "validSeedTime": true
             },
             "kind": "automation",

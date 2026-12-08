@@ -65,8 +65,13 @@ mutation documentChunk createDocumentChunk {
 // train workflows (integrations/knowledge stampDomainSeeded), which stamp
 // internal origin for this one write.
 //
-// Nothing in this repository increments `staleSignalCount`; the stale-event
-// path (knowledgeRefreshEligible) fires only for a count a product wrote.
+// Nothing in this repository raises `staleSignalCount`, and nothing reads it
+// either since the stale-event refresh path was removed (owner decision
+// 2026-12-08): the cadence alone opens a refresh
+// (knowledgeRefreshCandidateWorkflow, integrations/planner/refresh_cron.go).
+// The field stays on the concept and this stamp still zeroes it, so a product
+// that counts stale-content signals gets a count that restarts with each
+// rewrite of the corpus.
 //
 // Tests: integrations/knowledge/domain_stamp_test.go (the statement resolves
 // and passes only declared arguments) and domain_stamp_db_test.go (the stamp

@@ -16,7 +16,7 @@ func knowledgeWorkflowCapabilities() []memql.IntegrationCapability {
 		"knowledgePurgeRetiredCorpus":     nil,
 		"knowledgeSeedSelectedDomain":     nil,
 
-		"knowledgeBridgeExists": nil, "knowledgeBridgeInputs": nil, "knowledgeStampBridge": nil,
+		"knowledgeBridgeExists": nil, "knowledgeBridgeInputs": nil,
 		"knowledgeGenerateSeedChunks":  nil,
 		"knowledgeResolveSeedEmbedder": nil,
 		"knowledgeStoreSeedChunk":      nil,
@@ -24,13 +24,12 @@ func knowledgeWorkflowCapabilities() []memql.IntegrationCapability {
 		"knowledgeFetchSeedArticle":    nil,
 		"knowledgeSplitSeedText":       nil,
 
-		"knowledgeWriteIndexedChunk":      nil,
-		"knowledgeEmbedSelectedChunk":     nil,
-		"knowledgeRollupSelectedDocument": nil,
-		"knowledgeEmbeddingReceipts":      nil,
-		"knowledgeTrainingCorpus":         nil,
-		"knowledgeTrainingSpecialist":     nil,
-		"knowledgeTrainingTurn":           nil,
-		"knowledgeTrainingReset":          nil,
+		"knowledgeWriteIndexedChunk":  nil,
+		"knowledgeEmbedSelectedChunk": nil,
+		"knowledgeEmbeddingReceipts":  nil,
+		"knowledgeTrainingCorpus":     nil,
+		"knowledgeTrainingSpecialist": nil,
+		"knowledgeTrainingTurn":       nil,
+		"knowledgeTrainingReset":      nil,
 	})
 }

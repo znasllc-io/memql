@@ -330,6 +330,19 @@ FOR, from their stored role, groups and grants, never from the stand-in role
 that work continued on a person's behalf runs under
 ([who the cluster's account pays for](../api-keys.md#who-the-clusters-account-pays-for)).
 
+**Training carries one part only the owner role holds, `app:training/seed`**
+(owner decision 2026-12-08). `execute app:training/seed` lets a person seed a
+knowledge domain's corpus (`seedDomainContent`, `seedAllDomainContent`) or
+train it by hand (`trainSpecialist`). Each of those spends model calls and the
+cluster's embeddings and writes into a corpus other people's agents read, so
+the part is seeded on owner alone, and the owner gives it to a person or a
+group. No section is behind it. The engine's own training needs no part: a
+domain's refresh cadence and a training request a person approved each open a
+training run, and `trainSpecialist` recognizes such a run from what is stored
+on it, provided it is called with the inputs the run was opened with. A run a
+person derives from one (a fork, a branch, or a re-run that changes an input)
+needs the part, as a direct call does.
+
 **Settings carries one part that every predefined role holds,
 `app:settings/apikeys`** (vendor accounts design, K4 as amended 2026-11-22).
 `execute app:settings/apikeys` adds an API key and is seeded on owner,

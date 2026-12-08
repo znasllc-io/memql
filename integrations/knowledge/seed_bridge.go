@@ -11,23 +11,25 @@ package knowledge
 //
 // Architecture:
 //
-//   - Bridge id = sha256(roleSlug + ":" + sortedDomainIds.join(","))
-//     truncated to 16 hex chars, prefixed "bridge-".
-//   - The bridge metadata lives on a v1:knowledge:knowledgeBridge row.
-//   - The bridge chunks live as v1:knowledge:documentChunk rows where
-//     domainId == bridgeId. Same retrieval path as regular per-domain
-//     chunks; no special retrieval logic needed.
+//   - Bridge id = "bridge-" + the content id of (recipe version, role,
+//     sorted domain ids); see BridgeId.
+//   - A bridge IS its chunks: v1:knowledge:documentChunk rows whose
+//     domainId is the bridge id. Same retrieval path as regular
+//     per-domain chunks; no special retrieval logic needed. There is no
+//     bridge row and no knowledgeBridge concept. The completion stamp
+//     that once wrote one named a mutation no .memql file declared, so
+//     it failed on every run; its existence read failed the same way,
+//     and every call generated the bridge again (dsl_statements_test.go).
 //   - Agents whose (role, domains) match a bridge get the bridge id
 //     auto-attached to their capabilities.domains so retrieval picks
 //     up bridge content alongside their per-domain chunks.
 //
-// Trigger: this runs at the end of trainAgent (post step C). The
-// training handler calls EnsureBridgeForAgent which:
+// EnsureBridgeForAgent, behind the ensureKnowledgeBridge builtin:
 //   1. Computes the deterministic bridge id from the agent's
 //      (role, sortedDomains).
-//   2. Checks if the bridge row already exists.
-//   3. If not, generates ~10 chunks via the seedDomainBridge prompt,
-//      stores them, creates the bridge row.
+//   2. Reads whether any chunk carries that id (bridgeExists).
+//   3. If none does, generates ~10 chunks via the seedDomainBridge
+//      prompt and stores them (knowledgeBridgeWorkflow).
 //   4. Returns the bridge id so the caller can attach it to the
 //      agent's capabilities.
 
@@ -41,6 +43,7 @@ import (
 
 	"github.com/znasllc-io/memql/component/automations/workflowhost"
 	memorynodes "github.com/znasllc-io/memql/component/database/memory-nodes"
+	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
 )
 
@@ -175,11 +178,6 @@ func (i *Integration) EnsureBridgeForAgent(
 		domains, label := i.resolveBridgeInputs(ctx, roleSlug, domainIds)
 		return map[string]any{"domains": domains, "roleLabel": label}, nil
 	}
-	operations["knowledgeStampBridge"] = func(ctx context.Context, _ map[string]any) (any, error) {
-		query := fmt.Sprintf(`mutation mutationCreateKnowledgeBridge(bridgeId: %s, roleSlug: %s, domainIds: %s, combinationKey: %s, chunkCount: %d, recipeVersion: %s, generatedAt: %s)`, quoteString(bridgeId), quoteString(roleSlug), jsonArrayFromCleanedIds(domainIds), quoteString(combinationKey), scope.written, quoteString(bridgeRecipeVersion), quoteString(time.Now().UTC().Format(time.RFC3339)))
-		_, err := i.engine.Execute(ctx, query)
-		return nil, err
-	}
 	result, err := workflowhost.Run(ctx, "knowledgeBridgeWorkflow", map[string]any{"bridgeId": bridgeId, "roleSlug": roleSlug}, workflowhost.Options{Logger: i.Logger, Operations: operations})
 	if err != nil {
 		return "", err
@@ -188,15 +186,26 @@ func (i *Integration) EnsureBridgeForAgent(
 	return value, nil
 }
 
-// bridgeExists returns true if a knowledgeBridge row with the
-// given id already exists in the active partition.
+// bridgeExists reports whether any chunk carries the bridge's id as its
+// domainId. The chunks are the bridge's only record, so this is the whole
+// question: a bridge with a chunk is reused, not generated again.
+//
+// Any chunk counts, a rejected or superseded one included. Generating again
+// writes new versions under the same chunk ids (seedChunkId: recipe version,
+// bridge id, index), over whatever a reviewer decided about them. A bridge
+// cut short by a failure after its first chunk is reused as it stands; a new
+// bridgeRecipeVersion gives every combination a new id and a new corpus.
+//
+// The read skips this node's result cache: another replica may have written
+// the bridge a moment ago, and a cached empty answer would generate it again.
+// Tests: seed_bridge_test.go, seed_bridge_db_test.go.
 func (i *Integration) bridgeExists(ctx context.Context, bridgeId string) (bool, error) {
-	q := fmt.Sprintf(`query queryKnowledgeBridgeById(bridgeId: %s)`, quoteString(bridgeId))
-	res, err := i.engine.Execute(ctx, q)
+	q := fmt.Sprintf(`query documentChunksForDomain(domainId: %s)`, quoteString(bridgeId))
+	res, err := i.engine.Execute(memql.ContextWithFreshRead(ctx), q)
 	if err != nil {
 		return false, err
 	}
-	return res != nil && res.Bundle != nil && len(res.Bundle.Nodes) > 0, nil
+	return len(memql.MaterializeRows(res)) > 0, nil
 }
 
 // resolveBridgeInputs reads each domain's name + description from
@@ -287,7 +296,9 @@ func humanRoleLabel(slug string) string {
 // ensureKnowledgeBridgeHandler is the DSL-callable wrapper around
 // EnsureBridgeForAgent. Returns a synthetic memory node carrying
 // the bridge id so callers (notably the training pipeline) can
-// auto-attach the id to the agent's capabilities.
+// auto-attach the id to the agent's capabilities. The node's concept
+// labels this result only: it names no stored row and no declared
+// concept.
 func (i *Integration) ensureKnowledgeBridgeHandler(
 	ctx context.Context,
 	args map[string]any,
@@ -337,24 +348,4 @@ func stringSliceFromAny(v any) []string {
 		return out
 	}
 	return nil
-}
-
-// jsonArrayFromCleanedIds is a tiny helper to format a sorted-deduped
-// list of domain ids as a JSON array string for inline mutation
-// queries. Mirrors knowledge/seed.go's jsonArray helper but does
-// the cleaning step first.
-func jsonArrayFromCleanedIds(ids []string) string {
-	cleaned := make([]string, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, d := range ids {
-		d = strings.TrimSpace(d)
-		if d == "" || strings.HasPrefix(d, "bridge-") || seen[d] {
-			continue
-		}
-		seen[d] = true
-		cleaned = append(cleaned, d)
-	}
-	sort.Strings(cleaned)
-	out, _ := json.Marshal(cleaned)
-	return string(out)
 }

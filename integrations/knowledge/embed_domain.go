@@ -7,10 +7,7 @@
 //	integration.knowledge.embedDomainItems -- embed every unembedded
 //	                                          validated chunk for a
 //	                                          domain (optionally scoped
-//	                                          to one Document) and drive
-//	                                          the parent Document's
-//	                                          embeddingStatus none ->
-//	                                          partial -> complete.
+//	                                          to one Document).
 //
 // Both materialize embeddings into the SAME node_vectors table the
 // seed / ingest / training paths use (vector_field='content', keyed by
@@ -22,9 +19,23 @@
 //
 // embedChunk is the Trainer Agent's tool-loop sentinel (it writes a
 // chunk via writeKnowledgeChunk, then calls embedChunk to make it
-// retrievable). embedDomainItems is the bulk path the planner's
-// EmbedDomainItemsDispatcher drives when a domain is seeded or a user
-// uploads a file -- it warms the whole domain's index in one pass.
+// retrievable). embedDomainItems is the bulk path: it warms a whole
+// domain's index in one pass by running the knowledgeEmbedDomainWorkflow
+// recipe over the domain's chunks. Nothing in the tree calls it on an event
+// or a schedule: dsl/knowledge/automations.memql records why the dispatcher
+// that waited for its Plans, which nothing ever minted, was deleted rather
+// than ported.
+//
+// Neither records anything on a Document. embedDomainItems used to finish
+// by rolling each parent Document's embeddingStatus up through
+// mutationUpdateDocumentEmbeddingStatus, which no .memql file declares, so
+// no rollup ever wrote anything (the statement is refused at parse; the
+// failure was logged and dropped). Nothing read the status or the
+// documentsRolledUp count either: the Training app reads v1:library:file's
+// own embeddingStatus. Whether a chunk is retrievable is
+// answered by node_vectors, which is what similarTo() reads.
+// dsl_statements_test.go fails the build on a statement this package composes
+// against a construct the DSL does not declare.
 package knowledge
 
 import (
@@ -118,17 +129,15 @@ func (i *Integration) embedChunkHandler(ctx context.Context, args map[string]any
 }
 
 // embedDomainItemsHandler embeds every retrievable chunk attached to a
-// domain that doesn't already have a vector, then recomputes the parent
-// Document(s)' embeddingStatus. This is the bulk warm-up the
-// EmbedDomainItemsDispatcher runs after a domain is seeded or a user
-// uploads a file. Optional documentId scopes the run to a single
-// Document's chunks (so a per-upload Plan only touches its own items).
+// domain that doesn't already have a vector, running
+// knowledgeEmbedDomainWorkflow (dsl/knowledge/automations.memql) over the
+// selected chunks. Optional documentId scopes the run to a single
+// Document's chunks (so a run for one upload touches only its own items).
 //
-// Drives document.embeddingStatus none -> partial -> complete: after the
-// embed loop, every Document whose chunks were (partly) embedded gets its
-// embeddingStatus + embeddedItemCount recomputed from the live vector
-// coverage of its chunks. Seeded chunks have no parent Document, so they
-// embed but drive no Document rollup -- exactly the intended split.
+// The result counts the chunks it embedded, found already embedded and
+// failed on. It writes nothing to a Document: see the file header for the
+// rollup this used to attempt. Test: workflow_test.go,
+// TestEmbedRecipeReportsChunkReceiptsWithNoDocumentRollup.
 func (i *Integration) embedDomainItemsHandler(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	handlerStart := time.Now()
 
@@ -172,25 +181,13 @@ func (i *Integration) embedDomainItemsHandler(ctx context.Context, args map[stri
 
 	items := make([]any, 0, len(chunks))
 	byID := make(map[string]chunkRow, len(chunks))
-	documents := map[string]bool{}
 	for _, c := range chunks {
 		items = append(items, map[string]any{"id": c.id, "documentId": c.documentId})
 		byID[c.id] = c
-		if c.documentId != "" {
-			documents[c.documentId] = true
-		}
-	}
-	if documentId != "" {
-		documents[documentId] = true
-	}
-	docs := make([]any, 0, len(documents))
-	for doc := range documents {
-		docs = append(docs, doc)
 	}
 	results := []any{}
-	rolledUp := []any{}
 	result, err := workflowhost.Run(ctx, "knowledgeEmbedDomainWorkflow", map[string]any{
-		"domainId": domainId, "documentId": documentId, "chunks": items, "documents": docs,
+		"domainId": domainId, "documentId": documentId, "chunks": items,
 	}, workflowhost.Options{Logger: i.Logger, Operations: map[string]workflowhost.Operation{
 		"knowledgeEmbedSelectedChunk": func(ctx context.Context, a map[string]any) (any, error) {
 			c, ok := byID[stringArg(a, "chunkId")]
@@ -217,20 +214,8 @@ func (i *Integration) embedDomainItemsHandler(ctx context.Context, args map[stri
 			results = append(results, map[string]any{"status": status})
 			return nil, nil
 		},
-		"knowledgeRollupSelectedDocument": func(ctx context.Context, a map[string]any) (any, error) {
-			doc := stringArg(a, "documentId")
-			if !documents[doc] {
-				return nil, fmt.Errorf("document is outside this domain's selected input")
-			}
-			err := i.rollupDocumentEmbeddingStatus(ctx, doc, providerName, dimensions)
-			if err != nil {
-				i.Logger.Warn("knowledge.embedDomainItems: document rollup failed", "documentId", doc, "err", err)
-			}
-			rolledUp = append(rolledUp, map[string]any{"ok": err == nil})
-			return nil, nil
-		},
 		"knowledgeEmbeddingReceipts": func(context.Context, map[string]any) (any, error) {
-			return map[string]any{"chunks": results, "documents": rolledUp}, nil
+			return map[string]any{"chunks": results}, nil
 		},
 	}})
 	if err != nil {
@@ -428,93 +413,6 @@ func (i *Integration) hasVector(ctx context.Context, nodeId, provider string, di
 		return false, err
 	}
 	return true, nil
-}
-
-// rollupDocumentEmbeddingStatus recomputes one Document's embeddingStatus
-// + embeddedItemCount from the live vector coverage of its chunks, then
-// writes the result via mutationUpdateDocumentEmbeddingStatus.
-//
-//	0 chunks embedded                 -> none
-//	some but not all chunks embedded  -> partial
-//	every chunk embedded              -> complete
-//
-// Counts run against node_vectors (the source of truth for "is this
-// retrievable") rather than a stored flag, so the rollup self-heals if a
-// vector was added or removed out of band.
-//
-// staged-data: MUST-NOT-GATE -- gating this reports "complete" over chunks that
-// are not embedded, which is the answer that stops anything coming back for
-// them (epic memql#3974, task memql#3984).
-//
-// The rollup is what drives the backfill: `partial` is the signal that work
-// remains. Hide the staged chunks and the derived-table count sees zero
-// outstanding, the Document is stamped `complete`, and the backfill never runs
-// -- so when the concept goes live its chunks are present, unembedded and
-// unretrievable, and the status field says otherwise.
-//
-// Shape note, because it is the other reason a conjunct here is wrong: the
-// counts come from a LEFT JOIN over a derived table, so a predicate on the
-// outer aggregate is either a no-op or skews `total` and `embedded` by
-// different amounts -- turning a wrong-but-consistent answer into an
-// inconsistent one.
-func (i *Integration) rollupDocumentEmbeddingStatus(ctx context.Context, documentId, provider string, dimensions int) error {
-	if documentId == "" {
-		return nil
-	}
-	table, err := memql.EnsureEmbeddingVectorTable(ctx, i.db(), provider, memql.EmbeddingDimensions(ctx, provider, dimensions))
-	if err != nil {
-		return err
-	}
-	var total, embedded int
-	err = i.db().QueryRowContext(
-		ctx,
-		`SELECT
-		   COUNT(*) AS total,
-		   COUNT(nv.id) AS embedded
-		 FROM (
-		   SELECT DISTINCT ON (chunk.id) chunk.id
-		   FROM "MemoryNodes" chunk
-		   WHERE chunk.concept = 'v1:knowledge:documentChunk'
-		     AND chunk.payload->>'documentId' = $1
-		     AND COALESCE(chunk.payload->>'validationStatus', '') <> 'rejected'
-		   ORDER BY chunk.id, chunk."createdAt" DESC
-		 ) live_chunk
-		 LEFT JOIN `+table+` nv
-		   ON nv.id = live_chunk.id AND nv.vector_field = 'content'`,
-		documentId,
-	).Scan(&total, &embedded)
-	if err != nil {
-		return fmt.Errorf("count document chunks: %w", err)
-	}
-
-	status := "none"
-	switch {
-	case total == 0 || embedded == 0:
-		status = "none"
-	case embedded >= total:
-		status = "complete"
-	default:
-		status = "partial"
-	}
-
-	if i.engine == nil {
-		return fmt.Errorf("engine not configured for document rollup")
-	}
-	q := fmt.Sprintf(
-		`mutation mutationUpdateDocumentEmbeddingStatus(documentId: %s, embeddingStatus: %s, embeddedItemCount: %d)`,
-		quoteString(documentId),
-		quoteString(status),
-		embedded,
-	)
-	if _, err := i.engine.Execute(ctx, q); err != nil {
-		return fmt.Errorf("update embeddingStatus: %w", err)
-	}
-	if i.Logger != nil {
-		i.Logger.Info("knowledge.embedDomainItems: document rollup",
-			"documentId", documentId, "embeddingStatus", status,
-			"embedded", embedded, "total", total)
-	}
-	return nil
 }
 
 // embedChunkResult builds the single-node return payload for embedChunk.

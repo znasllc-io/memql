@@ -8,7 +8,6 @@
           "payload": {
             "ageDays": 3,
             "cadence": 3,
-            "staleSignalCount": 3,
             "validSeedTime": true
           },
           "topic": "automation.invocation.knowledgeRefreshDue"
@@ -30,7 +29,6 @@
           "payload": {
             "ageDays": 3,
             "cadence": 3,
-            "staleSignalCount": 3,
             "validSeedTime": true
           },
           "topic": "automation.invocation.knowledgeRefreshDue"

@@ -635,6 +635,17 @@ seed capability cap-developer-read-app-training-logs { roleSlug: "developer"  ve
 @description("admin: open the logs section of the training app -- reproduces the OS registry floor min admin (memql#5300).")
 seed capability cap-admin-read-app-training-logs { roleSlug: "admin"  verb: "read"  resourceType: "app:training/logs"  predefined: true }
 
+// ---- app:training/seed -- seed or train a knowledge domain's corpus by hand (owner decision 2026-12-08) ----
+// seedDomainContent, seedAllDomainContent and a direct trainSpecialist call spend model calls and
+// the cluster's embeddings, and write into a domain's corpus. Before this part any signed-in person
+// could start one against any domain. OWNER ONLY, by decision: the owner has it from the start and
+// gives it to a person or a group in Users > Access. There is no `read` beside it and no section
+// behind it. The engine's own training needs no part: the refresh cadence and an approved training
+// request open runs the trainSpecialist handler recognizes from the stored run
+// (integrations/knowledge/train_specialist.go).
+@description("owner: seed a knowledge domain's corpus or train it by hand, outside the engine's own training runs.")
+seed capability cap-owner-execute-app-training-seed { roleSlug: "owner"  verb: "execute"  resourceType: "app:training/seed"  predefined: true }
+
 // ---- app:nexus (registry floor: no floor) ----
 @description("owner: open the nexus app -- reproduces the OS registry floor no floor (memql#5300).")
 seed capability cap-owner-read-app-nexus { roleSlug: "owner"  verb: "read"  resourceType: "app:nexus"  predefined: true }
