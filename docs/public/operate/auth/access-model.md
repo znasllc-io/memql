@@ -1005,6 +1005,29 @@ revoked (memql#4303).
   that carries **no token hashes**.
 - `/me/devices` renders it server-side, marks the current session, and
   offers per-session and revoke-all sign-out.
+- The stream's sign-out messages (`RevokeCurrentSessionMsg`,
+  `RevokeSessionMsg`, `RevokeAllSessionsMsg`) read
+  `authSessionsForSelfIncludingRevoked`, the caller's rows with dead ones
+  included, and MemQL OS's Users app reads another person's through
+  `sessionsForSubjectAdmin` (`update` on `principal`). Both key on the row's
+  `subject`.
+- **Sign-out reads every page.** Each of these reads pages at 50 rows, and
+  every sign-out walks the cursor to the end: `/me/devices` and the stream's
+  three messages reach a session however many newer rows the person holds. A
+  read that cannot finish is an error and ends nothing; it is never answered
+  from a shorter list. Before 2026-12-07 both took the first page as the
+  whole set, so a session older than the newest 50 rows survived "sign out
+  everywhere".
+- **A person's id is stored in two spellings.** The sign-in that creates a
+  person writes the id identity just minted, bare, as that first session's
+  `subject` and as its first token's `sub`; every later sign-in writes the
+  canonical `v1:identity:user:<id>`. The two `subject` reads therefore ask
+  for both spellings of the id they are given, so the bare id a client sends
+  and the canonical id a server holds answer the same rows. Before
+  2026-12-07 they compared one spelling: "sign out everywhere" on the stream
+  left the session a person signed up with standing, and the Users app
+  listed only that one session. `authSessionsForSelf` keys on `userId`,
+  which the engine stores canonical, and never had this fault.
 - `MyAccessResult.session_id` names the session behind the current
   connection so a client can mark "this device" without decoding the JWT.
 

@@ -1297,9 +1297,12 @@ construct for the remainder of that request.
 nothing else, so any signed-in caller could read anyone's sessions; the
 `@serverOnly` route was unavailable for the same reason as here (both callers
 live in `component/grpc`, which may never stamp). It became
-`authSessionsForSelfIncludingRevoked()` — no argument, `filter
-subject==actor.userId` — which is this section's `stamp { ownerUserId:
-actor.userId }` fix in read form (memql#4768). The preference order both cases
+`authSessionsForSelfIncludingRevoked()` — no argument, filtered on the
+caller's own id (`actor.userId`) — which is this section's `stamp {
+ownerUserId: actor.userId }` fix in read form (memql#4768). Since 2026-12-07
+the filter asks for both spellings of that id, canonical and bare, because a
+session row's `subject` holds whichever the sign-in wrote; see
+[access-model.md](access-model.md#sessions-a-user-can-see-and-end). The preference order both cases
 landed on is now written down at the ban itself, in
 `component/auth/call_origin.go`: caller-scope the construct first; if the
 operation is genuinely about somebody else, use a purpose-built allowlisted

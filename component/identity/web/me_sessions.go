@@ -188,6 +188,11 @@ func (s *Server) handleMeSessionRevoke(w http.ResponseWriter, r *http.Request) {
 // actually wants. The caller lands back on /login on their next request,
 // which is the right outcome -- a "sign out everywhere" that quietly kept one
 // session alive would be worse than useless in exactly the case it exists for.
+//
+// EVERY LIVE SESSION, ON EVERY PAGE. The set is Store.SessionsForSelf, which
+// walks the read's cursor to the end. Until 2026-12-07 it returned the first
+// page of 50, so a person with more live sessions than that kept the oldest
+// through this and was told they had been signed out everywhere.
 func (s *Server) handleMeSessionRevokeAll(w http.ResponseWriter, r *http.Request) {
 	claims, err := s.requireUser(w, r)
 	if err != nil {

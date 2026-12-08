@@ -78,7 +78,7 @@ const callOriginKey contextKey = "callOrigin"
 //
 //  1. MAKE THE CONSTRUCT CALLER-SCOPED, and need no origin signal at all.
 //     If the operation is about the CALLER's own rows, say so in the
-//     construct: `filter subject==actor.userId` on a read,
+//     construct: a filter on `actor.userId` on a read,
 //     `stamp { ownerUserId: actor.userId }` on a write. The caller-supplied
 //     id disappears, and with it the reason @serverOnly was wanted.
 //

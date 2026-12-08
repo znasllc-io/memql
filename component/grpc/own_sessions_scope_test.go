@@ -19,7 +19,8 @@ import (
 // the argument bought nothing and cost everything.
 //
 // The fix removes the enumeration surface instead of gating it: the query
-// takes no argument and filters `subject==actor.userId`. That is only true
+// takes no argument and filters on the caller's own id (`actor.userId`, in
+// both the spellings a session row stores it in). That is only true
 // while THREE things hold together, and each is asserted below because each
 // fails silently on its own.
 //

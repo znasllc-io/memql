@@ -837,13 +837,39 @@ query authSession authSessionByTokenHash {
 // already has is not an argument, it is an attack surface. There is now
 // nothing here to enumerate.
 //
-// `subject` rather than `userId` is still the key, for the reason the old
-// header gave: session rows are written at token-issuance time, which can race
-// ahead of the magic-link verifier's user-row insert, leaving `userId`
-// transiently empty. Comparing it to `actor.userId` is exact rather than
-// approximate -- IdentityResolver.LoadFromClaims sets `UserId = subject` after
-// requiring the `v1:identity:user:` prefix, and FallbackFromClaims sets the
-// same value from the same claim, so the two spellings cannot diverge.
+// `subject` rather than `userId` is still the key: the concept populates it
+// unconditionally and documents `userId` as optional, and a revoke fan-out
+// must not depend on the optional field.
+//
+// # BOTH SPELLINGS OF THE PERSON (2026-12-07)
+//
+// `subject` is a plain string -- no @relationship, so the engine stores it as
+// written -- and a person's id reaches it in two spellings. A sign-in by
+// somebody who already has a user row stores the canonical
+// `v1:identity:user:<id>`, read back from that row. The sign-in that CREATES
+// the person stores the bare `<id>`: the magic-link verifier and OIDC
+// registration mint the new id bare (identity.NewRandomId("")) and hand it to
+// the session seam, which writes it as the token's `sub` and the row's
+// `subject`. That sign-in has had a row since memql#4303 (2026-08-23), so
+// everybody who signed up since holds one bare row, their first, and
+// canonical rows after it.
+//
+// actor.userId comes in both spellings as well. IdentityResolver.LoadFromClaims
+// answers canonical; FallbackFromClaims answers the bare `sub` of a first
+// session's first access token, until its first refresh mints `sub` from the
+// row's canonical userId.
+//
+// This filter used to compare `row.subject == actor.userId`, one spelling
+// against the other, which missed rows both ways: a signed-in person's "sign
+// out everywhere" left their FIRST session live (up to the session's maximum
+// age after sign-up), and a first-session caller saw none of their other rows.
+// So it asks for both spellings of whichever one the actor holds: canonicalId()
+// composes the canonical id from a bare one and passes a canonical one
+// through, and shortId() strips it back to bare. canonicalId() refuses only an
+// id under ANOTHER versioned concept, which no actor carries; a service
+// account's `system:...` subject has no version segment, so both return it
+// unchanged and it matches only itself.
+// component/memql/session_subject_spellings_db_test.go pins both directions.
 //
 // # WHY NOT @serverOnly, WHICH IS WHAT A SERVER READ USUALLY WANTS
 //
@@ -876,10 +902,13 @@ query authSession authSessionByTokenHash {
 /// expired ones. No argument: the caller is the scope. No token hashes.
 @actor
 query authSession authSessionsForSelfIncludingRevoked {
-  filter  row => row.subject == actor.userId
+  filter  row => row.subject == canonicalId(actor.userId, "user") || row.subject == shortId(actor.userId)
   // Pagination (5.3 / epic #1964): bounded first page + keyset cursor over
   // (createdAt, id) instead of a full-table pull. Literal page size -- the
-  // struct-query paginate directive only accepts an integer literal.
+  // struct-query paginate directive only accepts an integer literal. The
+  // revoke handlers walk EVERY page (listOwnSessions in component/grpc): this
+  // set holds dead rows too, so a first page of 50 can be all dead rows while
+  // an older live session sits on the next one.
   sort     "row.createdAt", "desc"
   paginate 50
   shape   authSessionAdminSummary
@@ -923,6 +952,16 @@ query authSession authSessionsForSelfIncludingRevoked {
 // query has to carry its own gate rather than inheriting one. That is tracked
 // debt, not an oversight here -- see the concept and
 // component/memql/rowauthz_undeclared_gate_test.go.
+//
+// BOTH SPELLINGS (2026-12-07). The Users app sends the BARE id, as every client
+// must (clients never compose a canonical id), and a session row stores its
+// person in one of two spellings: "Both spellings of the person" on
+// authSessionsForSelfIncludingRevoked above says which sign-in writes which.
+// Compared literally, the bare argument found only the person's first session:
+// production (engine 0.35.0) listed one row for an owner whose canonical id
+// holds more than a page. So the filter asks for both spellings of the id it is
+// given, bare or canonical, and both answer the same rows. An id under another
+// versioned concept is refused by canonicalId() rather than answered empty.
 
 /// Another person's auth-session rows, newest first, for an owner/admin operator surface. Includes
 /// revoked rows so a reader can tell a live session from a retired one. No token hashes.
@@ -931,7 +970,7 @@ query authSession sessionsForSubjectAdmin {
   args {
     subject  string!
   }
-  filter   row => row.subject == args.subject
+  filter   row => row.subject == canonicalId(args.subject, "user") || row.subject == shortId(args.subject)
   sort     "row.createdAt", "desc"
   paginate 50
   shape    authSessionAdminSummary
