@@ -102,6 +102,31 @@ func workScopeScan(ctx context.Context, q *bun.SelectQuery, concept string) *bun
 	return workRecordScan(ctx, q, concept)
 }
 
+// workScopeDriver is the session's Work destination as a lookup driver, for
+// scanDrivers (latest_scan_lookup.go, which says when and why a read starts
+// from it). It answers only for a deployable's session (MemQL OS writes no
+// destination, so its rows have no entries to find), on a kind whose
+// destination is a lookup (today the run, key 34), and only while this node
+// reads that key from the lookup table: past the cluster's switch, with the
+// key ready. Anywhere else the read keeps the plan it had, and workScopeScan
+// and the row gate decide the destination on the rows it reaches, as before.
+func (e *MemQLEngine) workScopeDriver(ctx context.Context, concept string) (lookupDriver, bool) {
+	scope := currentWorkScope(ctx)
+	if scope == "" || !workScopedConcept(concept) {
+		return lookupDriver{}, false
+	}
+	term := payloadLookupTerm{field: "workScope", values: []string{scope}}
+	lookup, ok := payloadLookupFor(concept, term, nil)
+	if !ok {
+		return lookupDriver{}, false
+	}
+	driver := lookupDriver{term: term, lookup: lookup}
+	if place, _ := e.lookupPlace(concept, []lookupDriver{driver}); place != lookupInTable {
+		return lookupDriver{}, false
+	}
+	return driver, true
+}
+
 var errWorkScope = errors.New("work is unavailable in this scope")
 
 func stampWorkScope(ctx context.Context, concept string, delta, prior map[string]any, existed bool) error {

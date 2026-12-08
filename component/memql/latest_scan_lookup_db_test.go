@@ -131,7 +131,7 @@ func TestLatestScanLookupMatchesOnlyTheLatestVersion(t *testing.T) {
 		require.NoError(t, err)
 		filter, ok := eng.tryCompileCombinedFilter(reader, plan.Root, "")
 		require.True(t, ok)
-		require.Contains(t, eng.latestScanKeys(plan.Root, &before).String(), digestLookupSQL)
+		require.Contains(t, eng.latestScanKeys(context.Background(), plan.Root, &before).String(), digestLookupSQL)
 		cutoff := before.Add(time.Minute)
 		nodes, err := eng.executeCombinedFilterQuery(reader, plan.Root, filter, &cutoff, 100, nil)
 		require.NoError(t, err)

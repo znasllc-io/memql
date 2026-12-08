@@ -19,18 +19,18 @@ func TestLatestScanKeysOnlyPushesMandatoryIntrinsicConstraints(t *testing.T) {
 		"negation":     irNot(bound),
 		"relationship": &RelationshipExpression{Function: RelOwns, Target: bound},
 	} {
-		t.Run(name, func(t *testing.T) { require.Nil(t, eng.latestScanKeys(expr, nil)) })
+		t.Run(name, func(t *testing.T) { require.Nil(t, eng.latestScanKeys(context.Background(), expr, nil)) })
 	}
 	expr := &LogicalExpression{Op: LogicalAnd, Left: bound, Right: irPayloadCmp("status", OpEq, "active")}
-	keys := eng.latestScanKeys(expr, nil)
+	keys := eng.latestScanKeys(context.Background(), expr, nil)
 	require.NotNil(t, keys)
 	require.NotContains(t, keys.String(), "payload", "history enumeration must not read historical JSON values")
 	require.Contains(t, keys.String(), `"mn"."id", "mn"."createdAt"`)
 	id := &ComparisonExpression{Field: FieldReference{Parts: []string{"id"}}, Operator: OpEq, Value: "one"}
-	keys = eng.latestScanKeys(&LogicalExpression{Op: LogicalAnd, Left: bound, Right: id}, nil)
+	keys = eng.latestScanKeys(context.Background(), &LogicalExpression{Op: LogicalAnd, Left: bound, Right: id}, nil)
 	require.Contains(t, keys.String(), keysetConcept+":one", "point reads must stay bounded to their resolved ID")
 	spaced := irConceptEq(" " + keysetConcept + " ")
-	keys = eng.latestScanKeys(&LogicalExpression{Op: LogicalAnd, Left: spaced, Right: id}, nil)
+	keys = eng.latestScanKeys(context.Background(), &LogicalExpression{Op: LogicalAnd, Left: spaced, Right: id}, nil)
 	require.NotNil(t, keys)
 	require.NotContains(t, keys.String(), "' "+keysetConcept+" '", "keys must normalize concept literals exactly as the predicate compiler does")
 	require.Contains(t, keys.String(), keysetConcept+":one")

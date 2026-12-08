@@ -690,10 +690,13 @@ with the 45 indexes and 0.75 ms with the 13 left after this change. Design
 record: `docs/superpowers/specs/2026-11-29-memory-nodes-lookup-table-design.md`.
 
 - **What an entry is.** One row per stored version per lookup key whose field
-  that version carries: `(key, value, id, created_at)`. The 32 keys are in
-  `memory_lookup_keys`, one field of one concept each. A lookup finds candidate
-  ids there and the engine reads each at its latest version, where the whole
-  filter, row authorization included, decides, as it did through the indexes.
+  that version carries: `(key, value, id, created_at)`. The keys are in
+  `memory_lookup_keys`, one field of one concept each: 32 from the migration
+  that created the table, then one per later migration, each of which only
+  inserts its key (33, a call room's code digest; 34, a run's Work
+  destination). A lookup finds candidate ids there and the engine reads each at
+  its latest version, where the whole filter, row authorization included,
+  decides, as it did through the indexes.
 - **Who writes it.** The database, through row triggers on `MemoryNodes`, in
   the same transaction as the version. Every writer is covered: the engine,
   maintenance jobs, restores and an older engine still running in a rollout.
@@ -738,6 +741,17 @@ in the last two days and repairs any entry that is missing or extra.
 Nothing here deletes or rewrites a row of `MemoryNodes`. Every index it drops
 can be rebuilt from the rows, and the table can be rewritten from the rows at
 any time (below). This work never blocks installing a later release.
+
+**A key added later** is filled the same way, by itself. Its migration inserts
+the key as `filling` under a lock of at most five seconds on `MemoryNodes`; the
+job fills and checks that concept while its other keys stay ready, and reads
+use the new key only once it is ready, so nothing reads it half filled. Key 34,
+a run's Work destination (2026-12-08), reads every run version twice, as the
+run lookups did at install. Until it is ready, a deployable's run feed reads as
+it did before: it walks the owner's runs in every destination, which for a
+person whose Work is mostly in MemQL OS can reach the statement timeout. Once
+it is ready, the feed reads the deployable's own runs. MemQL OS runs carry no
+destination and get no entry.
 
 ### Checking an instance
 

@@ -100,7 +100,9 @@ func (e *MemQLEngine) latestScanWalk(ctx context.Context, expr ExpressionNode, t
 	if concept == "" || len(ids) > 0 || memorynodes.HasLiveness(concept) {
 		return nil
 	}
-	drivers := lookupDrivers(concept, terms)
+	// A read its Work destination starts is not walked: scanDrivers returns
+	// the destination, a fine driver, in place of the owner.
+	drivers := e.scanDrivers(ctx, concept, terms)
 	if len(drivers) != 1 {
 		return nil
 	}
@@ -151,13 +153,17 @@ func (e *MemQLEngine) latestScanWalk(ctx context.Context, expr ExpressionNode, t
 	//     as the probe alone is: the fixture's estimate is the same 23 rows
 	//     with it and without.
 	//
-	// KNOWN LIMITATION. A session for a deployable still walks the owner's
-	// versions in every destination to reach its own, a probe each and a payload
-	// read for each latest one. That is a page's cost for a person whose Work
-	// is in that deployable, and the whole history for one whose Work is
-	// nearly all in MemQL OS. Bounding it needs the destination in an index or
-	// a lookup key; harness-decisions.md, "Work history across installed
-	// deployables", records the measurements and the choice.
+	// A SESSION FOR A DEPLOYABLE WALKS ONLY UNTIL ITS DESTINATION'S KEY IS
+	// READY (2026-12-08). Here it walks the owner's versions in every
+	// destination to reach its own, a probe each and a payload read for each
+	// latest one: a page's cost for a person whose Work is in that deployable,
+	// and the whole history for one whose Work is nearly all in MemQL OS (the
+	// fixture's destination with no runs: about 50,000 buffers). Once the
+	// cluster reads the lookup table and key 34 is ready, scanDrivers starts
+	// such a read from the destination's own runs and this walk is not taken;
+	// until then, and on an installation before the switch, the read walks as
+	// here. harness-decisions.md, "Work history across installed deployables",
+	// records the measurements and the choice.
 	if workScopedConcept(concept) {
 		latest = `CASE WHEN ` + latest + ` THEN COALESCE(w.payload->>'workScope','') = ? ELSE false END`
 		args = append(args, currentWorkScope(ctx))

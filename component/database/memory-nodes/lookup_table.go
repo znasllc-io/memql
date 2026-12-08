@@ -105,8 +105,9 @@ func (k LookupKey) partialJSON() string {
 }
 
 // LookupKeys is every key the lookup table holds. Keys 1-32 come from
-// 20261129040000_memory_lookup_table and key 33 from
-// 20261202000000_calls_private_room_code_lookup; TestLookupKeysAreTheMigratedKeys
+// 20261129040000_memory_lookup_table, key 33 from
+// 20261202000000_calls_private_room_code_lookup and key 34 from
+// 20261208120000_work_run_destination_lookup; TestLookupKeysAreTheMigratedKeys
 // holds the migrated rows equal to this list. Each of the original keys replaces
 // one concept's half of a lookup index of component/memql's payloadLookups; later
 // keys use the same table without adding an index. Numbers are stable and never reused.
@@ -152,6 +153,10 @@ var LookupKeys = []LookupKey{
 	{Key: 31, Name: "calls.room.mediaServerId", Concept: "v1:calls:room", Field: "mediaServerId"},
 	{Key: 32, Name: "platform.inboundRequest.status.failed", Concept: "v1:platform:inboundRequest", Field: "status", Partial: []LookupEquality{{"status", "failed"}}},
 	{Key: 33, Name: "calls.privateRoom.codeDigest", Concept: "v1:calls:privateRoom", Field: "codeDigest"},
+	// A run's Work destination. Only a deployable's runs carry one (MemQL OS
+	// writes no workScope), so the key holds what deployables write and starts
+	// a deployable session's run feed (component/memql scanDrivers).
+	{Key: 34, Name: "work.run.workScope", Concept: "v1:work:run", Field: "workScope"},
 }
 
 // LookupKeyFor returns the key that holds field of concept under exactly the

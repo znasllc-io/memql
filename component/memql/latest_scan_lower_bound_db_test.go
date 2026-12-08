@@ -38,7 +38,7 @@ func TestLatestScanKeysPushesOnlyATopLevelCreatedAtLowerBound(t *testing.T) {
 	concept := irConceptEq(keysetConcept)
 	const since = "2026-11-01T00:00:00Z"
 	const bound = `("createdAt" >= '2026-11-01 00:00:00+00:00')`
-	plain := eng.latestScanKeys(concept, nil)
+	plain := eng.latestScanKeys(context.Background(), concept, nil)
 	require.NotNil(t, plain)
 	require.NotContains(t, plain.String(), `"createdAt" >=`)
 
@@ -49,14 +49,14 @@ func TestLatestScanKeysPushesOnlyATopLevelCreatedAtLowerBound(t *testing.T) {
 		"the bound written last": irAnd(concept, irAnd(irPayloadCmp("status", OpEq, "active"), irCreatedAt(OpGe, since))),
 	} {
 		t.Run(name, func(t *testing.T) {
-			keys := eng.latestScanKeys(expr, nil)
+			keys := eng.latestScanKeys(context.Background(), expr, nil)
 			require.NotNil(t, keys)
 			require.Contains(t, keys.String(), bound)
 			require.NotContains(t, keys.String(), "payload", "the enumeration still reads no historical JSON")
 		})
 	}
 	asOf := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
-	keys := eng.latestScanKeys(irAnd(concept, irCreatedAt(OpGe, since)), &asOf)
+	keys := eng.latestScanKeys(context.Background(), irAnd(concept, irCreatedAt(OpGe, since)), &asOf)
 	require.Contains(t, keys.String(), bound)
 	require.Contains(t, keys.String(), `"createdAt" <= '2026-11-05 00:00:00+00:00'`, "an asOf read keeps its own bound")
 
@@ -75,7 +75,7 @@ func TestLatestScanKeysPushesOnlyATopLevelCreatedAtLowerBound(t *testing.T) {
 		"a payload field":         irAnd(concept, irPayloadCmp("createdAt", OpGe, since)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			keys := eng.latestScanKeys(expr, nil)
+			keys := eng.latestScanKeys(context.Background(), expr, nil)
 			require.NotNil(t, keys)
 			require.Equal(t, plain.String(), keys.String(), "a shape other than the one bound must enumerate as it did")
 		})

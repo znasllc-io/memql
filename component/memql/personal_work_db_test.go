@@ -23,14 +23,11 @@ func TestPersonalWorkGoalsReadOnlyVisibleFamilies(t *testing.T) {
 		first, runHistoryOwner, runHistoryOwner)
 	require.NoError(t, err)
 
+	// runHistoryFixture's lookup table already holds every run version's goal
+	// entry; the goals written above carry no entry, and only the goal key is
+	// ever marked ready below.
 	key, ok := memorynodes.LookupKeyFor("v1:work:run", "goalId", nil)
 	require.True(t, ok)
-	_, err = db.ExecContext(ctx, `CREATE TABLE memory_lookup (LIKE public.memory_lookup INCLUDING ALL)`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `INSERT INTO memory_lookup (key,value,id,created_at)
-		SELECT ?,payload->>'goalId',id,"createdAt" FROM "MemoryNodes"
-		WHERE concept='v1:work:run' AND payload->>'goalId' <> ''`, key)
-	require.NoError(t, err)
 	for _, tc := range []struct {
 		name  string
 		state *memorynodes.LookupTableState
