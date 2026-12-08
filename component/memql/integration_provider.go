@@ -39,7 +39,7 @@ type IntegrationCapability struct {
 	// default-sort case.
 	//
 	// Leave false (the default) for handlers that don't care about
-	// order. The only current consumer is knowledge.lookup.
+	// order.
 	PreserveOrder bool
 }
 

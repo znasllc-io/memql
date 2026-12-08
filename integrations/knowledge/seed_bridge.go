@@ -1,8 +1,8 @@
 package knowledge
 
-// Cross-domain "bridge" content (v2 of the knowledge-seeder plan).
+// Cross-domain "bridge" content, a supplement to the per-domain seeder.
 //
-// Per-domain chunks (the v1 seeder) cover what's INSIDE each domain.
+// Per-domain chunks (seed_domain_content.go) cover what's INSIDE each domain.
 // Bridge chunks cover the INTERSECTION between an agent's domains
 // for a given role. They're a small supplementary corpus generated
 // once per (role, sortedDomainIds) pair across the whole tenant --

@@ -125,8 +125,8 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
-			// Single-domain LLM-driven seeder. See
-			// docs/internal/planning/knowledge-seeder.md for the full pipeline.
+			// Single-domain LLM-driven seeder. See seed_domain_content.go
+			// for the pipeline and the reasons for its safety tiers.
 			// Useful for iterating on the recipe before paying for the
 			// full-catalog run.
 			Name:        "seedDomainContent",
@@ -151,8 +151,8 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
-			// Cross-domain bridge generation (v2 of the seeder plan).
-			// See integrations/knowledge/seed_bridge.go.
+			// Cross-domain bridge generation, a supplement to the
+			// per-domain seeder. See integrations/knowledge/seed_bridge.go.
 			Name:        "ensureKnowledgeBridge",
 			Description: "For an agent's (roleSlug, domainIds) combination, ensures a cross-domain bridge corpus exists -- generating it via the seedDomainBridge prompt if missing. Hash-keyed by (roleSlug, sortedDomainIds) so identical combinations across agents share the same bridge id + chunks. Returns a node carrying the bridge id (or empty when no bridge is needed -- e.g. fewer than 2 domains).",
 			Handler:     i.ensureKnowledgeBridgeHandler,

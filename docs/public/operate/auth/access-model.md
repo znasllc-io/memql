@@ -3073,7 +3073,6 @@ check.
 - [identity-service.md](identity-service.md) -- operator-side
   narrative.
 - [docs/public/language/authoring-rules.md](../../language/authoring-rules.md)
-- [docs/internal/planning/roadmap.md](../../../internal/planning/roadmap.md) -- deferred follow-up work.
 
 ## Testing role behavior
 

@@ -175,8 +175,8 @@ func TestDocsDoNotTeachRetiredDeclarationKeywords(t *testing.T) {
 				// Strip a markdown quote/list prefix before asking the parser.
 				// The parser's own pattern anchors at `^[ \t]*`, so `> func
 				// (Mutation) ...` inside a blockquoted example reads identically
-				// to a human and slips past it -- and this very file's fix to
-				// shape-drift-hardening.md uses a blockquoted discussion, so the
+				// to a human and slips past it -- and a planning note fixed
+				// alongside this gate argued its case in a blockquote, so the
 				// bypass is one edit away rather than theoretical.
 				if err := parser.RejectLegacyProceduralAuthorForm(stripDocPrefix(line)); err == nil {
 					continue
@@ -372,21 +372,6 @@ func retiredReceiverGateExempt(rel string) bool {
 		// itself retired (memql#984), so the block is a record of something
 		// that never shipped rather than instruction.
 		return true
-	case "docs/internal/planning/shape-drift-hardening.md":
-		// An UNSHIPPED design note (`status: draft`, "Proposed. Not shipped."),
-		// whose three `func (Mutation)` blocks argue full-replace vs merge
-		// semantics. Exempt rather than rewritten, deliberately: the blocks'
-		// BODIES are pre-#303 procedural too (`return insert({...})`, `get()`,
-		// `merge()`), so rewriting only the receiver line yields source that is
-		// still un-loadable while now LOOKING current, and rewriting them fully
-		// means inventing live syntax for a `patch()` helper that does not
-		// exist -- a design call on someone else's open proposal, not a
-		// mechanical swap. memql#3053 anticipated exactly this split. The
-		// document instead carries a note at that section pointing readers at
-		// the live form, so the "reader implements the proposal and writes a
-		// declaration that cannot load" harm is addressed without this change
-		// silently editing what the proposal claims.
-		return true
 	}
 	return false
 }
@@ -524,7 +509,6 @@ func TestRetiredReceiverExemptionsNameRealFiles(t *testing.T) {
 	for _, rel := range []string{
 		"docs/public/language/authoring-rules.md",
 		"docs/internal/design/dsl-syntax-audit-964.md",
-		"docs/internal/planning/shape-drift-hardening.md",
 	} {
 		if !retiredReceiverGateExempt(rel) {
 			t.Errorf("%s is listed here but retiredReceiverGateExempt does not exempt it -- the "+
@@ -591,7 +575,7 @@ func TestReceiverGateAppliesToProseAndSkeletonsOnly(t *testing.T) {
 		{"component/memql/legacy_procedural_rejection_test.go", false},
 		{"component/language/parser/parser_test.go", false},
 		{"scripts/dev/thing.sh", false},
-		{"docs/internal/planning/shape-drift-hardening.md", false}, // exempt
+		{"docs/internal/design/dsl-syntax-audit-964.md", false}, // exempt
 	} {
 		if got := receiverGateApplies(tc.rel); got != tc.want {
 			t.Errorf("receiverGateApplies(%q) = %v, want %v -- arm 2 is enforcing on the wrong "+
@@ -600,8 +584,8 @@ func TestReceiverGateAppliesToProseAndSkeletonsOnly(t *testing.T) {
 	}
 }
 
-// A blockquoted declaration must still be caught: the fix this PR makes to
-// shape-drift-hardening.md uses a blockquoted discussion, so the bypass is one
+// A blockquoted declaration must still be caught: a planning note fixed
+// alongside this gate argued its case in a blockquote, so the bypass is one
 // edit away.
 func TestReceiverGateSeesThroughABlockquote(t *testing.T) {
 	const decl = "func (Mutation) updateAgent(args any) error {"

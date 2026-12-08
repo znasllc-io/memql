@@ -2263,12 +2263,10 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 		go e.runIntegrationDispatcher(ctx)
 	}
 
-	// Phase 0 of the llm-driven-decisions plan (see
-	// docs/internal/planning/llm-driven-decisions.md): each cache logs its
-	// hit/miss/eviction stats every 5 minutes so we can baseline
-	// real-world cache effectiveness before migrating decisions to
-	// LLM+cache. Emitters stay silent when the cache hasn't been touched --
-	// no log noise on a quiet system.
+	// Each cache logs its hit/miss/eviction stats every 5 minutes, the
+	// no-metrics fallback beside its Prometheus counters
+	// (docs/public/ai/llm-cost-control.md). Emitters stay silent when the
+	// cache hasn't been touched -- no log noise on a quiet system.
 	const statsInterval = 5 * time.Minute
 	if e.cache != nil {
 		e.cache.startStatsEmitter(ctx, e.Logger, statsInterval)

@@ -9,240 +9,102 @@ owner: znas
 
 # Struct-form rewriter retirement -- planning doc
 
-**Status:** deferred. Not blocked on anything; deferred because the
-work needs coordinated grammar + AST + evaluator changes that don't
-fit in a single coherent commit.
+**Status:** deferred. No decision has been made yet on whether a query and a
+mutation should ever leave the rewriter. This page lists what retiring it would
+take, checked against the code on 2026-12-08.
 
-> **Partly done (2026-09-14, epic memql#5370).** The logic, automation and
-> terse-automation stages are deleted: the parser reads a `logic` and an
-> `automation` natively as statements (`component/language/parser/v1_body.go`)
-> and refuses their retired forms by name. `rewriter.go` now lowers only a
-> `query`, a `mutation` and the file-top `args` block (`structFormSteps`), so
-> what remains of this plan is those two constructs.
+**Already shipped:** a `logic` and an `automation` are parsed natively, as
+statements ([`v1_body.go`](../../../component/language/parser/v1_body.go),
+epic memql#5370). The file-top `args` stage is a no-op, because the parser reads
+`args.X` itself.
 
-**Last landed:** the commit hash previously cited here (`daaec10`) does not
-resolve in this repo's history -- the five-file consolidation
-(`query_rewrite.go` / `mutation_rewrite.go` / `logic_rewrite.go` /
-`automation_rewrite.go` / `args_rewrite.go` plus `normalise_all.go`) predates
-this repo's tracked history: `component/language/parser/rewriter.go` already
-existed as a single consolidated file at the repo's first commit
-(`ad7acaa6`, "Initial commit: MemQL core (post-split residual)", 2026-05-14),
-so the actual consolidation commit is not recoverable from this tree. The
-consolidated
-[`component/language/parser/rewriter.go`](../../../component/language/parser/rewriter.go)
-is currently 2750 LOC (grown well past the 936 LOC figure previously cited
-here, from ongoing struct-form grammar work -- see "Retired author-side
-forms" in root CLAUDE.md). The "five rewriters" stop existing as separate
-concerns but the rewriter as a concept stays -- it still pre-processes
-struct-form source into procedural source before tokenization.
+The five per-construct rewriter files that the 0.9.0 audit counted were already
+one file, [`rewriter.go`](../../../component/language/parser/rewriter.go), at
+this repository's first commit. This page covers removing what remains of it.
+[component/language/CLAUDE.md](../../../component/language/CLAUDE.md)
+describes how the rewriter behaves today.
 
-This doc captures the actual retirement path: deleting `rewriter.go`
-entirely by teaching the parser struct-form grammar natively.
+## What remains
 
----
+### 1. `structFormSteps`: a query and a mutation are rewritten, not parsed
 
-## Why this is multi-day work
+`parser.NormaliseAll` runs the stages of `structFormSteps` in order:
 
-A failed attempt during the cleanup audit pass tried to embed the
-rewriter into `parser.NewLexer` so callers wouldn't need to invoke
-it explicitly. That broke four tests in
-`component/memql/declared_usage_validator_test.go` plus
-`TestParser_ConditionalFilterWithArgsFieldName`. The failure mode
-showed why "just delete the rewriter" doesn't cleanly land in one
-commit:
+- `query` (`LooksLikeStructQuery`, `NormaliseQuerySource`) lowers
+  `query <Concept> <name> { ... }` to the internal receiver form. Its clauses
+  become one expression (`buildStructQueryExpr`), and an edition-2026 filter
+  lambda is emitted as `concept==<id> && (<lambda>)`.
+- `mutation` (`LooksLikeStructMutation`, `NormaliseMutationSource`) lowers
+  `mutation <Concept> <name> { args, insert | update }` the same way.
+- `file-top args` (`LooksLikeFileTopArgs`, `NormaliseFileTopArgs`) changes
+  nothing. It stays in the chain so that callers did not have to change.
 
-1. The rewriter has TWO outputs that downstream code depends on
-   (procedural source AND a specific args/concept binding format).
-2. Other source-level transformations
-   (`translateConceptPathsToPayload`, `args.X -> ctx.X`) run AFTER
-   the rewriter today. Those transformations expect the rewriter's
-   normalized output. If the rewriter shifts position in the
-   pipeline, they mangle un-rewritten input.
-3. The parser already handles `args.X` natively as `ArgRefExpr`,
-   but the rewriter translates `args.X -> ctx.X`, producing
-   different AST shapes for the same author syntax. The engine
-   evaluator has paths for both.
+Both live stages are line-oriented text passes. To retire them, the parser
+must build the query and mutation definitions itself, as `parseV1Definition`
+does for a logic and an automation, and register the same constructs.
 
-A native-grammar approach has to coordinate three changes; doing
-them in isolation breaks tests.
+Other pieces change with the stages:
 
----
+- `StructFormKeywords` is derived from `structFormSteps` and
+  `statementConstructKeywords`. `component/language/dslspec/drift_test.go`
+  and `test/dslconformance/naming_conventions_test.go` read it.
+- `RewriteError` and `PositionRewriteError` (`rewrite_errors.go`) and
+  `PositionLowering` (`position_markers.go`) exist so that a refusal or a
+  token in rewritten text can name the author's line and column.
+- `component/memql/concepts_only_extractor.go` cuts concept blocks out of a
+  file so that the rewriter never sees them. It may no longer be needed once
+  the rewriter is gone (section 3.2 of `docs/internal/design/dsl-engine-audit.md`);
+  this has not been checked.
+- The expression the query stage emits is also the internal query form a
+  client sends to `Execute`. That grammar (`ParseExpression`) stays, whatever
+  happens to the rewriter.
 
-## The three coupled changes
+### 2. The `NormaliseAll` callers
 
-### 1. Native struct-form productions in `parser.go`
+Every site that lexes a query or a mutation calls `NormaliseAll` first:
 
-[`component/language/parser/parser.go:299-356`](../../../component/language/parser/parser.go)
-(`parseDefinition`) currently dispatches on `TokenKeywordFunc` and
-the contextual `concept` identifier. Add three more contextual
-dispatches:
+| Package | Functions |
+|---|---|
+| `component/language/compiler` (`api.go`) | `CompileSource`, `applyFullRewriteChain`, `ParseMemQL`, `ValidateMemQL` |
+| `component/language/parser` | `parseVocabularySource` (`allowed_roles.go`), `resolvedConstructDescs` (`rewrite_doc_comments.go`) |
+| `component/memql` | `sliceTextFactsOf` (`function_slice_text_memo.go`), `rewrittenForKind` (`authoring_diagnostic_position.go`) |
+| `component/memql/sense` | `applyRewriteChain` (`diagnose.go`) |
 
-- `query <NAME> { args, filter, shape, sort, paginate, asOf }` ->
-  `*FunctionDef{Receiver: Query, Body: shape(concept==X;filter, "shape")}`
-- `mutation <NAME> { args, insert <concept> {...} | update <concept> {...} }` ->
-  `*FunctionDef{Receiver: Mutation, Body: insert(...) or update(...)}`
-- `logic <NAME> { args, body { ... } }` ->
-  `*FunctionDef{Receiver: Logic, Body: <body statements>}`
-- `automation <NAME> { step <name> { ... } ... }` ->
-  `*FunctionDef{Receiver: Automation, Body: <step assignments>}`
+47 test files also call it. Most are in `component/language/parser` and
+`component/memql`. The others are in `cmd/`, `component/automations`,
+`component/language/compiler`, `component/campaigns`, `component/emailrules`,
+`examples/`, `integrations/` and `packs/`. Each of these callers has to move
+to the native parse.
 
-The lexer already treats lowercase `query`, `mutation`, `logic`,
-`automation` as identifiers (capitalized variants are keywords --
-see [`component/language/parser/lexer.go:572-577`](../../../component/language/parser/lexer.go)).
-No lexer change needed.
+### 3. `translateSignatureConceptPathsToPayload`
 
-The hard part: each `parseStructX` needs to BUILD the Body
-`ExpressionNode` AST without going through source roundtrip. The
-existing expression parser uses tokens; the struct-form fields
-(`filter`, `shape`) need to be tokenized and parsed inline. This
-is doable -- the parser methods can call `parseExpression()` on
-the next tokens until end-of-line -- but the line-vs-token
-boundary is fiddly.
+In [`function_loader.go`](../../../component/memql/function_loader.go),
+`tryParseFunctionSliceInNamespace` rewrites every `<Concept>.` in a
+construct's rewritten source to `payload.` before the parser sees it. That
+way the evaluator keeps reading `payload.X`. The rewrite is a plain
+regular-expression replacement. It is skipped for a query whose filter is an
+edition-2026 lambda (memql#5366). A native parse would resolve these
+references in the AST instead.
 
-Estimated: ~500 LOC of new parser code in
-`component/language/parser/parser.go` or a new sibling file
-`struct_form_parser.go`.
+Until it is replaced, it reads the lowering, so it must run before
+`PositionLowering` marks that lowering for positions.
 
-### 2. AST-level concept-name resolution
+## Order
 
-[`component/memql/function_loader.go:118-141`](../../../component/memql/function_loader.go)
-(`tryParseNewFunctionSyntax`) runs
-`translateConceptPathsToPayload(content, name)` on the SOURCE
-string. This naive `\b<name>\.` regex replacement converts
-`space.X` references inside the function body to `payload.X` so the
-engine's existing `payload.X` evaluator path keeps working.
+1. Resolve `<Concept>.X` references in the AST and delete
+   `translateSignatureConceptPathsToPayload`. Check that the registered
+   functions do not change.
+2. Add native query and mutation productions to the parser. Check that they
+   register the same constructs as the rewriter's output, across the whole
+   `dsl/` tree and the conformance corpus.
+3. Delete `structFormSteps`, `NormaliseAll` and the calls listed above. Then
+   delete any position machinery that only rewritten text needs.
 
-Two problems with leaving this as-is:
-
-- It runs on raw source, so it mangles the `insert space {` block
-  header in a struct-form mutation source unless the rewriter has
-  already converted that to `insert(<fully-qualified-id>, ...)`.
-  This is what broke during the lexer-embed attempt.
-- It's a load-bearing source transformation that exists because the
-  parser/AST converter doesn't know about `@useConcept(name)`
-  bindings at AST construction time.
-
-Replace with: when building the FunctionDef AST in #1, the
-`@useConcept(<name>)` annotation is attached to the FunctionDef
-struct. The AST converter (or an early pass before it) walks the
-Body ExpressionNode tree and rewrites identifier references to
-`payload.X` when their head matches the bound concept's bare name.
-
-Estimated: ~150 LOC change. Lives in
-`component/memql/concept_resolver.go` (already exists for similar
-post-parse work).
-
-### 3. Reconcile `args.X` handling
-
-The parser has native `args.X -> ArgRefExpr` conversion at
-[`component/language/parser/parser.go:3720-3732`](../../../component/language/parser/parser.go).
-The rewriter translates `args.X -> ctx.X` BEFORE lexing, which
-means most struct-form-emitted source never hits the parser's
-ArgRefExpr path. Procedural-form-authored sources that include an
-`args { ... }` file-top block DO hit it (see
-`TestParser_ConditionalFilterWithArgsFieldName`).
-
-To eliminate the rewriter, pick ONE canonical form:
-
-**Option A: parser-native ArgRefExpr everywhere.** Remove the
-`args.X -> ctx.X` translation from the rewriter. The engine
-evaluator already has an ArgRefExpr handler at
-[`component/memql/executor_filter.go`](../../../component/memql/executor_filter.go)
-and a few other sites (search for `*ArgRefExpr`); audit them and
-add coverage for the contexts that today rely on ctx.X form.
-
-**Option B: never use ArgRefExpr.** Remove the parser's `args.X ->
-ArgRefExpr` conversion. Force everything through ctx-form. This
-loses the explicit author-surface distinction but simplifies the
-runtime.
-
-Option A is more in line with the existing parser design (ArgRefExpr
-is a real AST node, not a placeholder). Estimated: ~200 LOC of
-engine evaluator changes + ~150 LOC of test coverage to ensure no
-silent semantic shifts.
-
-### 4. Other call sites that disappear
-
-Once #1-#3 land, these explicit rewriter calls go away:
-
-- [`component/memql/function_loader.go`](../../../component/memql/function_loader.go) --
-  `languageParser.NormaliseAll` invocation in
-  `tryParseNewFunctionSyntax`.
-- [`component/language/compiler/api.go`](../../../component/language/compiler/api.go) --
-  `parser.NormaliseAll` in `CompileSource`, `ParseMemQL`,
-  `ValidateMemQL`, `applyFullRewriteChain`.
-- [`component/automations/loader.go`](../../../component/automations/loader.go) --
-  the `LooksLikeStructLogic`/`NormaliseLogicSource` +
-  `LooksLikeStructAutomation`/`NormaliseAutomationSource` pair in
-  `parseResolveCompile`. The `LooksLikeLegacyAutomation` rejection
-  stays (it's a real product behavior) but the regex inlines.
-
-Plus the test files in `component/language/parser/`:
-- `automation_within_automation_test.go`
-- `logic_automation_rewrite_test.go`
-- `mutation_rewrite_test.go`
-
-These need updating to either exercise the new native grammar path
-or use lower-level `parseExpression`-style calls. If the parser
-produces correct FunctionDefs, the test rewrite is straightforward.
-
----
-
-## Recommended order
-
-1. **Item 2 first (AST-level concept resolution).** It's the load-
-   bearing piece blocking #1. Adding `@useConcept` resolution to the
-   AST converter is mechanically straightforward and can ship as a
-   standalone commit with tests verifying the existing rewriter
-   output and the new AST-resolved output produce identical
-   `Function` registrations.
-
-2. **Item 3 (args.X reconciliation).** Pick Option A. Audit
-   evaluator paths for ArgRefExpr handling; add coverage. Ship as a
-   standalone commit. After this commit, the rewriter's
-   `translateArgsRefsToCtx` becomes a no-op and can be deleted (no
-   change to rewriter callers).
-
-3. **Item 1 (native grammar).** Add the struct-form parser
-   productions; verify against the same `Function` outputs as the
-   rewriter. Delete `rewriter.go`. Update callers
-   (function_loader, compiler/api.go, automations/loader.go) to
-   stop invoking `NormaliseAll` -- the parser now handles
-   struct-form natively.
-
-Each commit independently revertable, each leaves the tree in a
-green state.
-
----
-
-## Estimated total cost
-
-| Step | LOC | Risk |
-|---|---|---|
-| 1. Native grammar | +500 / -936 | Medium -- new AST construction paths |
-| 2. AST concept resolution | +150 / -50 | Low -- well-bounded source-to-AST swap |
-| 3. args.X reconciliation | +200 / -50 + test coverage | High -- engine semantic risk |
-| Caller updates | -100 (cleanup) | Low |
-| **Net** | **~-300 LOC** | **High overall** |
-
-The work pays back ~300 LOC of removal plus eliminates the
-preprocessor-style transformation layer entirely. The cost is real
-multi-commit coordination with engine semantic verification.
-
----
+Each step should leave the tree green on its own.
 
 ## When to do this
 
-When one of these things motivates the work:
-
-- A new construct kind wants to land as struct-form, and adding a
-  sixth rewriter feels worse than investing in native grammar.
-- An engine semantic bug surfaces from the rewriter's source
-  transformations interacting unexpectedly with downstream rewrites.
-- The team has a stretch of focus to dedicate to a multi-commit
-  refactor with cross-package test coverage.
-
-Until one of these arrives, the 936-LOC `rewriter.go` is the
-practical landing point. It's one cohesive file with a clear API
-(`NormaliseAll` + per-construct helpers); no duplication; no
-five-file footprint.
+- A new construct kind would otherwise need a rewriter stage.
+- A bug is traced to a text pass over the lowering.
+- The owner decides that a query and a mutation should leave the rewriter.
+  That decision has not been made.

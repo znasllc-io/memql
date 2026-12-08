@@ -31,18 +31,19 @@ type StandardDomain struct {
 	// behavior and are NOT audibly cited (see the citation registry in
 	// integrations/agent/replier.go appStructureDomainIds).
 	Source string
-	// Tier drives the seeder's content strategy per
-	// docs/internal/planning/knowledge-seeder.md:
+	// Tier drives the seeder's content strategy. The reasons for the
+	// tiers are in the header comment of seed_domain_content.go.
 	//   "A" -- general knowledge, LLM-generated chunks ship as-is.
 	//   "B" -- safety-relevant; LLM-generated + a disclaimer chunk
 	//          ("general info, not professional advice") prepended.
 	//   "C" -- high-stakes specialist (clinical medicine, surgical
-	//          technique, securities advice, legal practice). Don't
-	//          auto-seed; the seeder writes a single placeholder
-	//          chunk telling the user to upload their own
-	//          authoritative content. Empty string defaults to "A"
-	//          for backwards-compat with domains added before this
-	//          field landed.
+	//          technique, securities advice, legal practice). Never
+	//          LLM-generated: the seeder stores Wikipedia excerpts when
+	//          the domain has an article mapping (seed_wikipedia.go),
+	//          otherwise a single placeholder chunk telling the user
+	//          to upload their own authoritative content.
+	// An empty string falls back to tierOverride, then "A", for
+	// backwards-compat with domains added before this field landed.
 	Tier string
 	// BroadSurvey marks a domain whose scope spans many sub-areas
 	// (multi-millennium history, multi-civilization cultural studies,

@@ -104,8 +104,7 @@ builtin databaseStats {
 //   - Future direct calls if we add a "regenerate bridges" admin
 //     surface.
 //
-// See docs/internal/planning/knowledge-seeder.md (v2 bridge chunks) and
-// integrations/knowledge/seed_bridge.go for the pipeline.
+// See integrations/knowledge/seed_bridge.go for the pipeline.
 
 @executor("integration.knowledge.ensureKnowledgeBridge")
 @args(profile="object", additionalProperties="true")
@@ -293,8 +292,10 @@ builtin routerListPolicies { }
 //   - domainIdPrefix -- only seed domains whose id starts with
 //     this string (e.g. 'physics_')
 //
-// Cost: ~$300-500 for the full ~250-domain catalog at recipe v1;
-// partial runs proportional. See docs/internal/planning/knowledge-seeder.md.
+// Cost: the first estimate was ~$300-500 for a ~250-domain catalog at
+// recipe v1. The shipped catalog is larger now, and a run costs in
+// proportion to the domains it seeds. See
+// integrations/knowledge/seed_domain_content.go for the safety tiers.
 
 @executor("integration.knowledge.seedAllDomainContent")
 @args(profile="object", additionalProperties="true")
@@ -322,8 +323,8 @@ builtin seedAllDomainContent {
 //       query: 'seedDomainContent(domainId: "physics_quantum_mechanics")'
 //     })
 //
-// See docs/internal/planning/knowledge-seeder.md and
-// integrations/knowledge/seed_domain_content.go for the pipeline.
+// See integrations/knowledge/seed_domain_content.go for the pipeline
+// and the reasons for its safety tiers.
 
 @executor("integration.knowledge.seedDomainContent")
 @args(profile="object", additionalProperties="true")

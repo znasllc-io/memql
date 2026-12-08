@@ -2,10 +2,10 @@ package knowledge
 
 // Tier-C authoritative-source ingest via Wikipedia.
 //
-// Per docs/internal/planning/knowledge-seeder.md: Tier C domains (clinical
-// medicine, surgical specialties, etc.) are deemed too high-stakes
-// for LLM-generated baseline content. The original design called
-// for them to ship with a single "upload your own authoritative
+// Tier C domains (clinical medicine, surgical specialties, etc.) are
+// too high-stakes for LLM-generated baseline content; the header
+// comment of seed_domain_content.go gives the reasons. The original
+// design gave them only a single "upload your own authoritative
 // content" placeholder. This file implements the second path:
 // fetch + chunk + embed Wikipedia article content for Tier C
 // domains that have an article mapping (tierCWikipediaArticles in

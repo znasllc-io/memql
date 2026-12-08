@@ -4,17 +4,30 @@ package knowledge
 // for empty domain shells via the seedDomainContent prompt + embeds
 // each chunk + writes idempotent rows.
 //
-// See docs/internal/planning/knowledge-seeder.md for the strategy. Two
-// capabilities exposed:
+// Safety tiers (StandardDomain.Tier in seed.go). What a wrong answer
+// costs decides how much generated text a domain may hold, so each
+// domain carries a tier. Tier A (general knowledge) ships generated
+// text. Tier B (personal finance, basic legal and health questions,
+// parenting) ships it behind a disclaimer that it is general
+// information, not professional advice. Tier C (clinical medicine,
+// surgical technique, securities advice, legal practice) never gets
+// generated text, even with a disclaimer, because confident wrong
+// guidance there can cause real harm. A Tier C domain exists so people
+// can attach their own authoritative sources. Until they do, it holds
+// Wikipedia excerpts where an article is mapped (seed_wikipedia.go), or
+// one chunk asking for sources. The steps for each tier are
+// knowledgeSeedDomainWorkflow in dsl/knowledge/automations.memql.
+//
+// Two capabilities exposed:
 //
 //   seedDomainContent({domainId, recipeVersion?})
 //     Single-domain run. Useful for iterating on the recipe before
 //     spending API tokens on the full catalog.
 //
-//   seedAllDomainContent({recipeVersion?, tierFilter?})
-//     Full-catalog run. Loops every active KnowledgeDomain row,
-//     skips Tier C (writes a single placeholder), generates Tier A/B
-//     chunks via the prompt, and writes them.
+//   seedAllDomainContent({recipeVersion?, tierFilter?, domainIdPrefix?})
+//     Full-catalog run over every shipped and pack-registered seed
+//     domain, one domain at a time. Tier C domains get no generated
+//     text.
 //
 // Chunk ids are seedChunkId(recipeVersion, domainId, index): the recipe,
 // not the text. A re-run at the same recipeVersion is NOT a no-op: the
@@ -196,10 +209,14 @@ func (i *Integration) seedAllDomainContentHandler(ctx context.Context, args map[
 //     is set on the StandardDomain; otherwise store the
 //     placeholder chunk only.
 //
-// On success, stamps lastSeededAt + seederRecipeVersion on the
-// domain row via markKnowledgeDomainSeeded. The training
-// pipeline reads those fields to decide whether to re-seed a stale
-// domain on retrain (per docs/internal/planning/knowledge-seeder.md, Phase 2).
+// The workflow's last step asks stampDomainSeeded to record
+// lastSeededAt and seederRecipeVersion through markKnowledgeDomainSeeded.
+// This repository declares no mutation of that name, and knowledgeDomain
+// has no seederRecipeVersion field, so that step fails and the workflow
+// goes on past it (`on error continue`). The planner's refresh cron
+// (integrations/planner/refresh_cron.go) reads lastSeededAt to decide
+// when a domain is due for a refresh; it opens a trainSpecialist goal
+// and does not call this seeder.
 //
 // Returns the number of chunks written (so the caller can summarise).
 func (i *Integration) runSeederForDomain(ctx context.Context, d StandardDomain, recipeVersion string) (int, error) {
