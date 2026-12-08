@@ -33,12 +33,24 @@ change when a deployable is renamed, given another domain or promoted, so a
 promotion keeps each destination's history. Shared TimescaleDB storage keeps
 its existing time partitions; nothing is partitioned by destination.
 
-**Status, 2026-12-06: held by the tests named here, and not yet run in a
-cluster.** Issuing a deployable's session is behind
-`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` (default false). No rule below has
-been observed on a deployed installation, local or cloud, and no browser has
-been driven through the sign-in rules: what a browser sends as `Origin` and
-how it reads a malformed address are reasoned from the code and the standards.
+**Status, 2026-12-08: running on one cloud installation since engine 0.35.0,
+and checked there read-only.** Issuing a deployable's session is behind
+`MEMQL_IDENTITY_DEPLOYABLE_WORK_ENABLED` (default false). That installation
+turned it on at 02:17Z on 2026-12-08. A browser then signed in at one
+deployable's production and sandbox addresses, and each page connected. The
+connection rule admits only that destination's own session at those
+addresses. No log or audit line names a session's destination, so this was
+shown by behaviour alone. Both destinations showed no Work. The person's MemQL
+OS goals, none of them stamped, stayed in MemQL OS. The check also found the
+run feed defect fixed under
+[A deployable's run feed reads its own destination](#a-deployables-run-feed-reads-its-own-destination).
+Not yet observed:
+
+- Work written in one deployable destination and read from another. The
+  deployable had none.
+- How a browser reads a malformed address. This is still reasoned from the
+  code and the standards.
+
 The operator's page is
 [Work in a deployable](../../public/operate/deployables.md#work-in-a-deployable).
 
