@@ -1,0 +1,75 @@
+# The pod half of the utcp node runtime (see ../kustomization.yaml). A
+# strategic merge: volumes merge by name, so a consumer's own volumes stay
+# beside these, and the two scalars are set.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  # A placeholder. The component's target selects by label, and kustomize
+  # applies this patch to every Deployment it selects.
+  name: utcp-node
+spec:
+  template:
+    spec:
+      # The engine's workload identity (deploy/k8s/base/anthropic-federation.yaml):
+      # the subject the vendors federate (system:serviceaccount:<ns>:memql-engine)
+      # and the engine's RBAC bindings name.
+      serviceAccountName: memql-engine
+      # Graceful shutdown (#552): must exceed MEMQL_SHUTDOWN_DRAIN_DELAY (5s
+      # default) + the app Stop budget (30s) so drain + GracefulStop finish.
+      terminationGracePeriodSeconds: 45
+      volumes:
+        # The token the email pack exchanges for Azure Communication Services
+        # (integrations/email reads /var/run/secrets/azure-email/token).
+        - name: azure-email-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: api://AzureADTokenExchange
+                  expirationSeconds: 3600
+                  path: token
+        - name: package-config
+          configMap:
+            name: memql-package
+            optional: true
+        - name: memql-ca
+          secret:
+            secretName: memql-ca
+            # ONLY ca.crt. cert-manager issues memql-ca as a kubernetes.io/tls
+            # Secret carrying tls.crt, tls.key AND ca.crt, and a volume with no
+            # `items:` projects EVERY key -- which would put the internal CA's
+            # PRIVATE KEY inside this pod, with SSL_CERT_DIR scanning it. The
+            # openssl path (make secrets) produces ca.crt alone, so the selector
+            # is correct for both and the two remain interchangeable (memql#4484).
+            items:
+              - { key: ca.crt, path: ca.crt }
+        # The pod's OWN identity, minted for Anthropic and nobody else
+        # (memql#4336). audience is what makes this token non-interchangeable
+        # with the default kube-api-access one: Anthropic verifies it against
+        # the cluster's public OIDC JWKS and refuses a token minted for
+        # anything but itself. expirationSeconds is 600, the lowest Kubernetes
+        # accepts, and kubelet replaces the file in place at 80 percent of it,
+        # about every 8 minutes. That period is how long a container restarted
+        # inside a living pod goes without Anthropic: Anthropic accepts an
+        # identity token once, and the new process reads the token the old one
+        # used (design record 2026-11-21-vendor-accounts-and-api-keys, A3 and
+        # A4). The engine re-reads the file on every sign-in, so rotation needs
+        # no restart. It costs nothing on a cluster that is not federating.
+        - name: anthropic-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: https://api.anthropic.com
+                  expirationSeconds: 600
+                  path: token
+        # The same identity again, minted for OpenAI (epic memql#5088). A
+        # projected token carries ONE audience, so the Anthropic volume above
+        # cannot be reused here -- OpenAI verifies the token against the
+        # cluster's public OIDC JWKS and refuses one minted for anybody else.
+        # Same ServiceAccount, same subject, second audience.
+        - name: openai-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: https://api.openai.com/v1
+                  expirationSeconds: 3600
+                  path: token

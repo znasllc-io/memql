@@ -1,0 +1,153 @@
+# The container half of the utcp node runtime (see ../kustomization.yaml),
+# applied to container 0 by index, because a strategic merge would match a
+# container by a name every consumer chooses for itself.
+#
+# lifecycle, envFrom and volumeMounts are SET (an add on an existing member
+# replaces it); every env entry is APPENDED after the consumer's own. The
+# appended order matters once: MEMQL_NODE_ADDRESS expands $(POD_IP), which
+# Kubernetes resolves only from an entry EARLIER in the list.
+
+# preStop drain (memql#1817): pause before SIGTERM so the node deregisters and
+# its DB pool closes gracefully instead of being SIGKILLed at the grace
+# deadline and orphaning Postgres backends.
+#
+# The NATIVE sleep action, not `exec: /bin/sh -c sleep 5`. The runtime image is
+# distroless and has no shell, so the exec form fails on every drain --
+# silently, because a failed preStop is logged as an event and the pod is
+# terminated anyway. Requires k8s >= 1.30 (GA 1.32); the local cluster pins
+# v1.32.
+- op: add
+  path: /spec/template/spec/containers/0/lifecycle
+  value:
+    preStop:
+      sleep:
+        seconds: 5
+
+- op: add
+  path: /spec/template/spec/containers/0/envFrom
+  value:
+    # Workbench exports publish exact bytes into the same Library container
+    # used by the authenticated download route.
+    - configMapRef:
+        name: memql-storage
+        optional: true
+    # The installation's mail sender (Azure Communication Services). An
+    # install that must deliver mail and has no sender refuses to boot
+    # (memql#4477, integrations/email/plugin.go). A backend without this
+    # runtime is how meli-backend crash-looped on 2026-12-08.
+    - configMapRef:
+        name: memql-email-installation
+        optional: true
+    - secretRef:
+        name: memql-secrets
+    # The four Anthropic federation ids. optional: true because the base ships
+    # them EMPTY and the local overlay leaves them that way; a cluster that
+    # never applied the ConfigMap still boots.
+    - configMapRef:
+        name: memql-anthropic-federation
+        optional: true
+    # The two OpenAI federation ids, on the same terms.
+    - configMapRef:
+        name: memql-openai-federation
+        optional: true
+    # Bounded Postgres pool (MAX_OPEN_CONNS/MAX_IDLE_CONNS) so the mesh stays
+    # under max_connections during a rollout (memql#1858).
+    - configMapRef:
+        name: memql-db-pool
+
+# The identity-token files the two vendor doors read. A path alone configures
+# nothing: a vendor is federated only when its ids are set too, and a partial
+# set refuses that vendor naming both halves.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_AI_ANTHROPIC_IDENTITY_TOKEN_FILE, value: "/var/run/secrets/anthropic.com/token" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_AI_OPENAI_IDENTITY_TOKEN_FILE, value: "/var/run/secrets/openai.com/token" }
+# Selects the node type for an UNTAGGED build. A binary built with the utcp tag
+# calls itself utcp whatever this says (node.CompiledNodeType, memql#5115); a
+# product backend built with that tag agrees with it.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_NODE_TYPE, value: "utcp" }
+# Advertise this replica, so forwards reach its worker streams.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: POD_IP
+    valueFrom:
+      fieldRef:
+        fieldPath: status.podIP
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_NODE_ADDRESS, value: "$(POD_IP):50060" }
+# Unique per-pod mesh identity (#1042). Overrides the shared genesis
+# MEMQL_NODE_ID=bff-local (set-if-absent) so PeerManager keys each node
+# distinctly.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_NODE_ID, valueFrom: { fieldRef: { fieldPath: metadata.name } } }
+# Deployment id (#1873): ties this node's v1:cluster:node row to the deploy
+# that created it. pod-template-hash is unique per rollout revision, so every
+# pod of one deploy shares it and a pod left over from a previous deploy
+# carries a different value -- the orphan signal nodesNotInDeployment surfaces.
+# Stamped at registration by logicRegisterNode via EmitSystemStartup
+# (MEMQL_DEPLOYMENT_ID).
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_DEPLOYMENT_ID, valueFrom: { fieldRef: { fieldPath: "metadata.labels['pod-template-hash']" } } }
+# The three listeners every engine node opens: the mesh (50060), gRPC (50051)
+# and the standard HTTP server (8085) that /healthz and /livez answer on. A
+# consumer's container ports and probes must name these numbers.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_NODE_SERVICE_ADDRESS, value: ":50060" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_GRPC_ADDRESS, value: ":50051" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_SERVER_ADDRESS, value: "0.0.0.0:8085" }
+# Capability tier (Gate A). authoring = named tools + session-scoped define;
+# role gate (Gate B) still applies on top. Owner-confirmed. The acting identity
+# is taken from the caller's verified token claims, so every caller acts as
+# themselves rather than a shared pinned identity.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_UTCP_MODE, value: "authoring" }
+# --- identity verifier (bearer-JWT auth for /utcp) ---
+# The issuer is derived from MEMQL_DOMAIN (the memql-domain ConfigMap the
+# instance delivers), so it is deliberately not set here.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_IDENTITY_VERIFIER_BASE_URL, value: "https://identity:8085" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_IDENTITY_VERIFIER_AUDIENCE, value: "memql" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_IDENTITY_ENABLED, value: "true" }
+# Internal TLS: trust the cluster CA when calling https://identity:8085.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_HTTP_TLS_CA_FILE, value: "/etc/memql/cacerts/ca.crt" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: SSL_CERT_DIR, value: "/etc/ssl/certs:/etc/memql/cacerts" }
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMQL_SERVER_ALLOWED_ORIGINS, value: "*" }
+# Only identity runs the migrations (base/kustomization.yaml: it comes up
+# first). No other node migrates on start.
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: { name: MEMORY_NODES_DATABASE_MIGRATE_ON_START, value: "false" }
+
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts
+  value:
+    - { name: azure-email-identity, mountPath: /var/run/secrets/azure-email, readOnly: true }
+    - { name: package-config, mountPath: /etc/memql/package, readOnly: true }
+    - { name: memql-ca, mountPath: /etc/memql/cacerts, readOnly: true }
+    - { name: anthropic-identity, mountPath: /var/run/secrets/anthropic.com, readOnly: true }
+    - { name: openai-identity, mountPath: /var/run/secrets/openai.com, readOnly: true }

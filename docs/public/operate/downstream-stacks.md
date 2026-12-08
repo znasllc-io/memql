@@ -193,6 +193,60 @@ then once more to register the product Application (`--no-secrets`, since
 secrets were already seeded) after packaging and importing the product's
 data-only DSL bundle image and client image.
 
+## A product backend runs as a utcp node
+
+A product with its own Go backend built on the engine's `app.Run` and the
+`utcp` build tag runs the utcp engine binary with routes of its own. It joins
+the mesh and the shared database as the utcp node does, can take the
+cluster's scheduled work and sends the cluster's mail, so it needs the utcp
+node's pod runtime: the `memql-engine` ServiceAccount, all of `memql-secrets`,
+the storage, email, federation, database-pool and package ConfigMaps, the
+projected identity tokens, the CA bundle and the mesh and verifier
+environment. Without the mail sender, an engine node on a domain that is not
+a local name refuses to start.
+
+The engine defines that runtime once, as the kustomize Component
+`deploy/k8s/components/utcp-node`, and its own utcp node reads the same
+component. A product lists it by a remote reference pinned to an exact engine
+commit and adds the installation's settings after it:
+
+```yaml
+# deploy/k8s/base/kustomization.yaml in the product repository
+resources:
+  - backend.yaml
+components:
+  - https://github.com/znasllc-io/memql//deploy/k8s/components/utcp-node?ref=<engine commit>&timeout=120s&submodules=false
+patches:
+  # Applied after the component: the installation's domain settings.
+  - target: {kind: Deployment, name: <product>-backend}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/envFrom/-
+        value: {configMapRef: {name: memql-domain}}
+```
+
+The backend's own manifest:
+
+- carries `memql/node-type: utcp` in the Deployment's own `metadata.labels`,
+  which is what the component selects (a pod-template label selects nothing);
+- runs the engine binary in its first container, under any container name;
+- declares an `env` list with its own `MEMQL_SERVICE_NAME` and
+  `MEMQL_UTCP_HTTP_ADDR` (the component appends the runtime after them, and
+  the build fails when there is no list);
+- writes no ServiceAccount, grace period, volumes, `envFrom`, volume mounts or
+  `lifecycle`: the component sets those, and a product patch that overrides
+  one splits the backend from the engine.
+
+Pin `ref` to an exact commit, normally the one the backend binary is built
+from, and have the product's checks hold its rendered backend to the engine's
+rendered utcp at the binary's commit, so that a stale pin or an overriding
+patch fails before a deploy. The comparison is of renders, not references, so
+it also covers an engine commit older than the component, whose utcp wrote
+its runtime inline. The engine's worked example is
+`deploy/k8s/components/examples/utcp-node-product-backend`, and
+`deploy/k8s/components/utcp-node/component_test.go` fails when the engine's
+utcp and a product-shaped backend stop carrying the same runtime.
+
 ## Design rules for new seams
 
 1. The engine never names a product. Product identifiers (concept ids,

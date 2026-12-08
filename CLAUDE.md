@@ -549,6 +549,17 @@ the mesh nodes (`redis` has no `volumes:` key). Working shapes:
 `deploy/k8s/components/examples/`, rendered by
 `deploy/k8s/components/dsl-mount/component_test.go`.
 
+**A product backend built on `app.Run` with the `utcp` tag IS an engine node,
+and its pod runtime is the utcp node's, from one place:
+`deploy/k8s/components/utcp-node`** (design record
+[2026-12-08](docs/superpowers/specs/2026-12-08-utcp-node-runtime-design.md)).
+The engine's base lists it and `base/utcp.yaml` writes no runtime of its own; a
+product lists it by a remote reference pinned to an engine commit and labels
+its Deployment `memql/node-type: utcp`. Runtime written straight into
+`utcp.yaml` would reach utcp and no product backend, which is the drift that
+crash-looped a product backend in production on 2026-12-08; the component's
+`component_test.go` fails on it.
+
 "Never product code" is enforced by two narrow guards (memql#3326):
 `TestEngineIsProductNeutral` (a banned-names list) and
 `TestClientsDirectoryIsAllowlisted` (an allowlist of `clients/`). Everything

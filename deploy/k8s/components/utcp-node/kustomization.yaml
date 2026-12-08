@@ -1,0 +1,77 @@
+# The runtime of a utcp engine node, defined once
+# (design record docs/superpowers/specs/2026-12-08-utcp-node-runtime-design.md).
+#
+# WHO CONSUMES IT. Two kinds of Deployment run the utcp engine binary: the
+# engine's own utcp node (deploy/k8s/base/utcp.yaml, through the base's
+# `components:`), and every product backend built on the engine's app.Run with
+# the utcp build tag (memql-meli's meli-backend is the first). A product lists
+# this component by a remote reference pinned to an engine commit:
+#
+#   components:
+#     - https://github.com/znasllc-io/memql//deploy/k8s/components/utcp-node?ref=<engine commit>&timeout=120s&submodules=false
+#
+# A product backend is an engine node. It runs the same binary, reads the same
+# Secret, signs in to the same vendors as the same ServiceAccount and sends the
+# same mail, so it needs the same pod runtime. On 2026-12-08 meli-backend
+# crash-looped in production because its hand-written pod spec lacked that
+# runtime (the email pack refuses log-only mail on a non-local domain,
+# memql#4477). The fix copied utcp's pod spec into the product by hand, and the
+# copy already differed from utcp's the day it was written: it left out the two
+# identity-token paths. This component replaces both copies. utcp reads its
+# runtime from here, and so does every product backend.
+#
+# WHAT IT SELECTS. Every Deployment labelled memql/node-type=utcp on its OWN
+# metadata, which is what a kustomize target matches (a pod-template label
+# selects nothing). Container 0 is taken to be the engine container. In the
+# engine's base only utcp carries the label; a test holds that, because any
+# other Deployment carrying it would be given MEMQL_NODE_TYPE=utcp.
+#
+# WHAT IT OWNS, and how each field is applied:
+#   - serviceAccountName, terminationGracePeriodSeconds: set.
+#   - volumes: merged by name, so a consumer's own volumes stay beside these.
+#   - container 0 env: APPENDED after the consumer's own entries. A consumer
+#     must therefore declare an env list (its MEMQL_SERVICE_NAME, at least). A
+#     Deployment with none fails the build loudly at
+#     /spec/template/spec/containers/0/env/-.
+#   - container 0 envFrom, volumeMounts and lifecycle: SET, replacing whatever
+#     the consumer's own resource wrote there. A consumer adds entries of its
+#     own AFTER the component, in the consuming kustomization's `patches:`,
+#     which kustomize applies after that kustomization's `components:`.
+#
+# Why container fields go by index: a strategic merge matches a container by
+# its `name`, and every consumer names its own (utcp, backend). A merge patch
+# naming `utcp` would ADD a second container to a product's Deployment. JSON
+# 6902 addresses container 0 whatever it is called. Env is appended rather
+# than set so the consumer keeps its own entries in its own file; envFrom and
+# the mounts are set because a consumer has none of its own before them, and
+# an append to a list the consumer never declared fails the build.
+#
+# WHAT IT DOES NOT OWN: the name, labels, replicas, strategy, image, ports,
+# probes, resources and securityContext; the consumer's own env (its service
+# name and UTCP listen address); and everything an overlay or an instance adds
+# per node. The instance settings, the memql-domain ConfigMap, stay with
+# whoever delivers them: components/domain-derive in the engine's overlays,
+# components/tenant for a tenant, a product's own patch for its backend. Each
+# appends memql-domain after this component's envFrom, so placing it here
+# would mount it twice wherever one of them runs.
+#
+# THE GATES. component_test.go here fails when base/utcp.yaml carries runtime
+# of its own (so the runtime can only come from here), and when a
+# product-shaped Deployment rendered through this component
+# (components/examples/utcp-node-product-backend) differs from utcp in any
+# field this component owns. A product repo holds its rendered backend to the
+# engine's rendered utcp at the engine commit its binary is built from
+# (memql-meli: scripts/ci/product-overlay.py), which catches a stale pin and a
+# product patch that overrides the runtime.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+patches:
+  - path: patches/pod.yaml
+    target:
+      kind: Deployment
+      labelSelector: memql/node-type=utcp
+  - path: patches/container.yaml
+    target:
+      kind: Deployment
+      labelSelector: memql/node-type=utcp

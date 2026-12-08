@@ -47,7 +47,17 @@ import (
 // component are resource lists with only a namespace and labels on top, which
 // change nothing recorded here -- so reading the resources directly is the
 // render, and readKustomization REFUSES any other key (a patch, an image
-// override, a nested component) rather than silently reading around it.
+// override) rather than silently reading around it.
+//
+// ONE EXCEPTION, applied rather than refused: a local Component the base lists
+// under `components:` whose patches select Deployments by label
+// (components/utcp-node, the utcp node runtime a product backend consumes
+// too; design record 2026-12-08-utcp-node-runtime-design). It carries utcp's
+// MEMQL_NODE_TYPE, its memql-db-pool mount and the identity address it dials,
+// all recorded here, so reading around it would drop utcp's runs_on,
+// connects_to and dials edges. applyComponent applies exactly the operations
+// that component uses and refuses every other one, so the rule above still
+// holds for anything it does not understand.
 var (
 	deployBase      = filepath.Join("deploy", "k8s", "base")
 	deployEngineBFF = filepath.Join("deploy", "k8s", "components", "engine-bff")
@@ -63,6 +73,7 @@ type kustomization struct {
 	Kind       string    `yaml:"kind"`
 	Namespace  string    `yaml:"namespace"`
 	Resources  []string  `yaml:"resources"`
+	Components []string  `yaml:"components"`
 	Labels     yaml.Node `yaml:"labels"`
 }
 
@@ -79,9 +90,20 @@ func readKustomization(root, dir string) (*kustomization, error) {
 	var k kustomization
 	if err := dec.Decode(&k); err != nil {
 		return nil, fmt.Errorf("%s/kustomization.yaml uses something the deploy pass does not render "+
-			"(it reads resources, namespace and labels only): %w", dir, err)
+			"(it reads resources, components, namespace and labels only): %w", dir, err)
 	}
 	return &k, nil
+}
+
+type envVar struct {
+	Name  string `yaml:"name"`
+	Value string `yaml:"value"`
+}
+
+type envFromSource struct {
+	ConfigMapRef *struct {
+		Name string `yaml:"name"`
+	} `yaml:"configMapRef"`
 }
 
 type container struct {
@@ -91,15 +113,8 @@ type container struct {
 		Name          string `yaml:"name"`
 		ContainerPort int    `yaml:"containerPort"`
 	} `yaml:"ports"`
-	Env []struct {
-		Name  string `yaml:"name"`
-		Value string `yaml:"value"`
-	} `yaml:"env"`
-	EnvFrom []struct {
-		ConfigMapRef *struct {
-			Name string `yaml:"name"`
-		} `yaml:"configMapRef"`
-	} `yaml:"envFrom"`
+	Env     []envVar        `yaml:"env"`
+	EnvFrom []envFromSource `yaml:"envFrom"`
 }
 
 // k8sDoc is the slice of a manifest the pass reads. Selector is a node because
@@ -108,7 +123,8 @@ type container struct {
 type k8sDoc struct {
 	Kind     string `yaml:"kind"`
 	Metadata struct {
-		Name string `yaml:"name"`
+		Name   string            `yaml:"name"`
+		Labels map[string]string `yaml:"labels"`
 	} `yaml:"metadata"`
 	Spec struct {
 		Selector yaml.Node `yaml:"selector"`
@@ -159,7 +175,176 @@ func readResources(root, dir string) ([]k8sDoc, error) {
 			}
 		}
 	}
+	// Kustomize applies a kustomization's components after its resources.
+	for _, comp := range k.Components {
+		if strings.Contains(comp, "://") || strings.HasPrefix(comp, "github.com/") {
+			return nil, fmt.Errorf("%s lists the remote component %q; the deploy pass reads local files only", dir, comp)
+		}
+		if err := applyComponent(root, filepath.Join(dir, comp), docs); err != nil {
+			return nil, err
+		}
+	}
 	return docs, nil
+}
+
+// componentKustomization is the one Component shape the deploy pass applies:
+// patch files whose target is Deployments carrying one label. A resource, a
+// generator, an inline patch or a target by name is refused by KnownFields,
+// for the reason readKustomization refuses a patch.
+type componentKustomization struct {
+	APIVersion string `yaml:"apiVersion"`
+	Kind       string `yaml:"kind"`
+	Patches    []struct {
+		Path   string `yaml:"path"`
+		Target struct {
+			Kind          string `yaml:"kind"`
+			LabelSelector string `yaml:"labelSelector"`
+		} `yaml:"target"`
+	} `yaml:"patches"`
+}
+
+// Container fields a component may set that nothing here records, so applying
+// them changes nothing in the graph. A path not on this list and not handled
+// below is refused rather than skipped.
+var unrecordedContainerPaths = map[string]bool{
+	"/spec/template/spec/containers/0/lifecycle":    true,
+	"/spec/template/spec/containers/0/volumeMounts": true,
+}
+
+// Pod-spec fields a strategic-merge patch may set that nothing here records.
+var unrecordedPodFields = map[string]bool{
+	"serviceAccountName":            true,
+	"terminationGracePeriodSeconds": true,
+	"volumes":                       true,
+}
+
+// applyComponent applies the component at dir to the Deployments in docs that
+// its patch targets select, the way kustomize would for the operations it
+// understands, and refuses the rest.
+func applyComponent(root, dir string, docs []k8sDoc) error {
+	raw, err := os.ReadFile(filepath.Join(root, dir, "kustomization.yaml"))
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	var k componentKustomization
+	if err := dec.Decode(&k); err != nil {
+		return fmt.Errorf("%s/kustomization.yaml uses something the deploy pass does not apply "+
+			"(it applies patch files targeting Deployments by one label): %w", dir, err)
+	}
+	if k.Kind != "Component" {
+		return fmt.Errorf("%s is listed under components: but is a %q, not a Component", dir, k.Kind)
+	}
+	for _, p := range k.Patches {
+		if p.Target.Kind != "Deployment" {
+			return fmt.Errorf("%s: patch %s targets kind %q; the deploy pass applies Deployment patches only", dir, p.Path, p.Target.Kind)
+		}
+		key, value, ok := strings.Cut(p.Target.LabelSelector, "=")
+		if !ok || key == "" || value == "" || strings.ContainsAny(p.Target.LabelSelector, ",!() ") || strings.Contains(value, "=") {
+			return fmt.Errorf("%s: patch %s selects %q; the deploy pass applies a single key=value label selector only", dir, p.Path, p.Target.LabelSelector)
+		}
+		body, err := os.ReadFile(filepath.Join(root, dir, p.Path))
+		if err != nil {
+			return err
+		}
+		var patch yaml.Node
+		if err := yaml.Unmarshal(body, &patch); err != nil {
+			return fmt.Errorf("%s/%s: %w", dir, p.Path, err)
+		}
+		if patch.Kind != yaml.DocumentNode || len(patch.Content) != 1 {
+			return fmt.Errorf("%s/%s is not a single YAML document", dir, p.Path)
+		}
+		for i := range docs {
+			d := &docs[i]
+			if d.Kind != "Deployment" || d.Metadata.Labels[key] != value {
+				continue
+			}
+			if err := applyPatch(d, patch.Content[0]); err != nil {
+				return fmt.Errorf("%s/%s on Deployment %s: %w", dir, p.Path, d.Metadata.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// applyPatch applies one patch document: a JSON 6902 operation list, or a
+// strategic merge that touches only pod fields nothing here records.
+func applyPatch(d *k8sDoc, patch *yaml.Node) error {
+	switch patch.Kind {
+	case yaml.SequenceNode:
+		for _, opNode := range patch.Content {
+			var op struct {
+				Op    string    `yaml:"op"`
+				Path  string    `yaml:"path"`
+				Value yaml.Node `yaml:"value"`
+			}
+			if err := opNode.Decode(&op); err != nil {
+				return err
+			}
+			if op.Op != "add" {
+				return fmt.Errorf("the deploy pass applies JSON 6902 add only, not %q", op.Op)
+			}
+			containers := d.Spec.Template.Spec.Containers
+			if len(containers) == 0 {
+				return fmt.Errorf("%s has no container 0", op.Path)
+			}
+			c := &containers[0]
+			switch {
+			case op.Path == "/spec/template/spec/containers/0/env/-":
+				// Kustomize refuses an append to a list that is absent; so does this.
+				if c.Env == nil {
+					return fmt.Errorf("appends to an env list container 0 does not declare")
+				}
+				var e envVar
+				if err := op.Value.Decode(&e); err != nil {
+					return err
+				}
+				c.Env = append(c.Env, e)
+			case op.Path == "/spec/template/spec/containers/0/envFrom":
+				var from []envFromSource
+				if err := op.Value.Decode(&from); err != nil {
+					return err
+				}
+				c.EnvFrom = from
+			case unrecordedContainerPaths[op.Path]:
+			default:
+				return fmt.Errorf("the deploy pass does not apply an add at %s", op.Path)
+			}
+		}
+		return nil
+	case yaml.MappingNode:
+		var smp struct {
+			APIVersion string `yaml:"apiVersion"`
+			Kind       string `yaml:"kind"`
+			Metadata   struct {
+				Name string `yaml:"name"`
+			} `yaml:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec map[string]yaml.Node `yaml:"spec"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		var buf bytes.Buffer
+		enc := yaml.NewEncoder(&buf)
+		if err := enc.Encode(patch); err != nil {
+			return err
+		}
+		dec := yaml.NewDecoder(&buf)
+		dec.KnownFields(true)
+		if err := dec.Decode(&smp); err != nil {
+			return fmt.Errorf("a strategic merge the deploy pass applies touches spec.template.spec only: %w", err)
+		}
+		for field := range smp.Spec.Template.Spec {
+			if !unrecordedPodFields[field] {
+				return fmt.Errorf("a strategic merge sets spec.template.spec.%s, which the deploy pass does not apply", field)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("a patch is a JSON 6902 list or a strategic-merge object")
+	}
 }
 
 func selectorLabels(kind string, n yaml.Node) (map[string]string, error) {

@@ -93,6 +93,16 @@ resources:
   # Connection-budget monitor: */5 leak/storm early-warning (memql#1958).
   - conn-monitor-cronjob.yaml
 
+# The utcp node's runtime -- its ServiceAccount, memql-secrets, the federation,
+# email and package ConfigMaps, the three projected identity tokens, the mesh
+# and verifier env -- is this component, not utcp.yaml. A product backend built
+# on the engine's app.Run lists the SAME component by a remote reference pinned
+# to an engine commit, so the two cannot drift (design record
+# docs/superpowers/specs/2026-12-08-utcp-node-runtime-design.md). It selects by
+# the memql/node-type=utcp label, which only utcp carries here.
+components:
+  - ../components/utcp-node
+
 labels:
   - pairs:
       app.kubernetes.io/part-of: memql
