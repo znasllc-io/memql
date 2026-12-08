@@ -159,7 +159,7 @@ func TestCallKeyManualAndPolicyAreSeparatePublicDocuments(t *testing.T) {
 		if path == memql.CallsUTCPPath {
 			require.Len(t, got, 3)
 			require.NotEmpty(t, got["tools"])
-			require.Equal(t, "2.15.0", got["manual_version"])
+			require.Equal(t, "2.16.0", got["manual_version"])
 		} else {
 			require.NotEmpty(t, got["agent_policy"])
 			require.NotEmpty(t, got["application_messages"])

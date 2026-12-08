@@ -1264,6 +1264,40 @@
       ]
     },
     {
+      "concept": "v1:calls:phoneRecord",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "accountId",
+        "address",
+        "externalId",
+        "keyId",
+        "kind",
+        "operationId",
+        "ownerUserId",
+        "provider",
+        "roomId",
+        "siteId",
+        "stateData",
+        "workPending"
+      ],
+      "required": [
+        "keyId",
+        "kind",
+        "ownerUserId",
+        "siteId",
+        "stateData"
+      ],
+      "enums": {
+        "kind": [
+          "call",
+          "consent",
+          "message",
+          "number",
+          "port"
+        ]
+      }
+    },
+    {
       "concept": "v1:calls:policy",
       "file": "calls/concepts.memql",
       "fields": [

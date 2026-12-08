@@ -974,3 +974,27 @@ concept cameraReportAddress {
  @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
  @relationship(type="references", as="forKey", field="keyId", target=key, direction="outgoing")
 }
+
+/// One server-owned Callkey Phone entity. The native payload is typed by kind; indexed fields
+/// are bounded lookup metadata, never a browser authority grant. Raw rows remain client-unreadable.
+@serverWritten
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@displayCard(primary="kind", secondary="keyId", status="workPending")
+@belongsTo(account, via="siteId")
+concept phoneRecord {
+  siteId string! @description("The deployable owning this phone record.")
+  ownerUserId string! @description("The site owner, stamped from the native borrowed actor.")
+  keyId string! @description("The Callkey account that owns the entity.")
+  kind enum("number", "message", "call", "port", "consent")!
+  provider string @maxLength(32)
+  externalId string @maxLength(256) @description("Provider resource ID, used only for authenticated reconciliation.")
+  address string @maxLength(32) @description("E.164 address used for number and consent lookups.")
+  roomId string @maxLength(128) @description("Phone media room used for SIP event correlation.")
+  operationId string @maxLength(128) @description("Native operation identity used for exact replay and uncertain recovery.")
+  workPending bool @description("Whether the reconciliation pass still owes this record work.")
+  stateData string! @maxLength(1048576) @description("Bounded native JSON payload; never returned as a raw row to a client.")
+  accountId string @description("Organization account assignment, filled by @belongsTo.")
+  @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
+  @relationship(type="references", as="siteOwner", field="ownerUserId", target=user, direction="outgoing")
+  @relationship(type="references", as="phoneAccount", field="keyId", target=key, direction="outgoing")
+}

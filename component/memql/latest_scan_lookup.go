@@ -9,7 +9,7 @@ import (
 )
 
 // payloadLookupTerm is a required equality or membership term on one payload
-// field. Every accepted value is a set string.
+// field. Values use their text spelling in the lookup table, including booleans.
 type payloadLookupTerm struct {
 	field  string
 	values []string
@@ -44,6 +44,14 @@ func payloadLookupTermOf(n *ComparisonExpression) (payloadLookupTerm, bool) {
 	}
 	values := make([]string, 0, len(members))
 	for _, member := range members {
+		if value, ok := member.(bool); ok {
+			if value {
+				values = append(values, "true")
+			} else {
+				values = append(values, "false")
+			}
+			continue
+		}
 		value, ok := member.(string)
 		if !ok || isUnsetValue(value) {
 			return payloadLookupTerm{}, false
@@ -65,8 +73,8 @@ func payloadLookupTermOf(n *ComparisonExpression) (payloadLookupTerm, bool) {
 // the filter runs on those rows afterwards, so a read that requires
 // payload.emailDigest == D still reads every recipient's latest version to keep
 // one (measured at 200,000 recipients: 804,053 buffers, about a second per
-// read, hit or miss). When the filter REQUIRES a payload field to equal a set
-// value or belong to a set-string list, and a lookup serves that field for the
+// read, hit or miss). When the filter REQUIRES a payload field to equal a
+// value or belong to a string set, and a lookup serves that field for the
 // concept (payloadLookups), the enumeration starts from the ids carrying one of
 // the accepted values on some version, each taken at its latest version.
 //

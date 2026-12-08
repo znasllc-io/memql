@@ -127,6 +127,7 @@ var clientUnreadableConcepts = map[string]string{
 	"v1:calls:cameraReportAddress":  callsClientUnreadableReason,
 	"v1:calls:commerceState":        callsClientUnreadableReason,
 	"v1:calls:simulatedWalletEntry": callsClientUnreadableReason,
+	"v1:calls:phoneRecord":          "its rows hold private phone numbers, message content, call state, porting state and consent; only the native calls service projects an authorized response",
 	"v1:calls:credential":           callsClientUnreadableReason,
 	"v1:calls:history":              callsClientUnreadableReason,
 	"v1:calls:historyReceipt":       callsClientUnreadableReason,

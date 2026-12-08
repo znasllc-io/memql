@@ -144,7 +144,8 @@ func UTCPManual(endpoint string) map[string]any {
 	tools = append(tools, presentationUTCPTools(endpoint)...)
 	tools = append(tools, cameraWatchUTCPTools(endpoint)...)
 	tools = append(tools, bootstrapUTCPTools(endpoint)...)
-	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.15.0", "tools": tools}
+	tools = append(tools, phoneUTCPTool(endpoint))
+	return map[string]any{"utcp_version": "1.1.0", "manual_version": "2.16.0", "tools": tools}
 }
 
 // AgentPolicyDocument publishes conduct and messaging metadata independently of

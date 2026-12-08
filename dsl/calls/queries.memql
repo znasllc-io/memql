@@ -1318,3 +1318,100 @@ query cameraReportAddress callsCameraReportAddressById {
  paginate 1
  shape callsCameraReportAddressFull
 }
+
+/// One native phone entity by its internal ID. Only the calls integration reads it.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordById {
+ args { id string! }
+ filter row => row.id == args.id && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsPhoneRecordFull
+}
+
+/// One bounded kind of phone history for one Callkey account.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordsForKey {
+ args { keyId string! kind string! }
+ filter row => row.keyId == args.keyId && row.kind == args.kind && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ sort "row.createdAt", "desc"
+ paginate 1000
+ shape callsPhoneRecordFull
+}
+
+/// Resolve a number or consent address during authenticated provider delivery.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordsByAddress {
+ args { kind string! address string! }
+ filter row => actor.isClusterOwner == true && row.kind == args.kind && row.address == args.address
+ paginate 10
+ shape callsPhoneRecordFull
+}
+
+/// Resolve one provider resource without trusting webhook account metadata.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordByExternalId {
+ args { kind string! externalId string! }
+ filter row => actor.isClusterOwner == true && row.kind == args.kind && row.externalId == args.externalId
+ paginate 2
+ shape callsPhoneRecordFull
+}
+
+/// Resolve one phone media room for a SIP lifecycle event.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordByRoom {
+ args { roomId string! }
+ filter row => actor.isClusterOwner == true && row.kind == "call" && row.roomId == args.roomId
+ paginate 2
+ shape callsPhoneRecordFull
+}
+
+/// Exact native replay lookup inside one Callkey account.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordByOperation {
+ args { keyId string! kind string! operationId string! }
+ filter row => row.keyId == args.keyId && row.kind == args.kind && row.operationId == args.operationId && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+ paginate 1
+ shape callsPhoneRecordFull
+}
+
+/// Resolve a number order by its server-issued native reference during a signed provider callback.
+/// actor.userId scoping is not the fix: the authenticated callback cannot select an account; the native operation binding is verified before the write.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordByOperationGlobal {
+ args { kind string! operationId string! }
+ filter row => actor.isClusterOwner == true && row.kind == args.kind && row.operationId == args.operationId
+ paginate 2
+ shape callsPhoneRecordFull
+}
+
+/// Bounded provider reconciliation work across the installation.
+/// actor.userId scoping is not the fix: native Callkey Phone authority, account ownership and provider correlation are enforced by the calls integration before any projection.
+@serverOnly
+@actor
+@cache(0)
+query phoneRecord callsPhoneRecordsPending {
+ filter row => actor.isClusterOwner == true && row.workPending == true
+ sort "row.id", "asc"
+ paginate 1000
+ shape callsPhoneRecordFull
+}

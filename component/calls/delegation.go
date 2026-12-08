@@ -32,29 +32,31 @@ type DelegationRequest struct {
 	ReviewDigest   string `json:"reviewDigest,omitempty"`
 	// Communication and booking authority are explicit. A proposed participant
 	// label is not proof of identity or permission to email arbitrary recipients.
-	InvitationRecipients []string                `json:"invitationRecipients,omitempty"`
-	AllowAnyRecipient    bool                    `json:"allowAnyRecipient,omitempty"`
-	ScheduleStart        time.Time               `json:"scheduleStart,omitempty"`
-	ProposalID           string                  `json:"proposalId,omitempty"`
-	MaxCalls             int                     `json:"maxCalls,omitempty"`
-	SkillVersions        []SkillVersionAuthority `json:"skillVersions,omitempty"`
-	ResourceIDs          []string                `json:"resourceIds,omitempty"`
-	RoomIDs              []string                `json:"roomIds,omitempty"`
-	PrivateRoomIDs       []string                `json:"privateRoomIds,omitempty"`
-	Terms                string                  `json:"terms"`
-	Participation        string                  `json:"participation"`
-	AuthorityAccepted    bool                    `json:"authorityAccepted"`
-	Action               string                  `json:"action"`
-	GrantID              string                  `json:"grantId,omitempty"`
-	Label                string                  `json:"label,omitempty"`
-	Scopes               []string                `json:"scopes,omitempty"`
-	MaxCallCents         int64                   `json:"maxCallCents,omitempty"`
-	PeriodLimitCents     int64                   `json:"periodLimitCents,omitempty"`
-	LifetimeLimitCents   int64                   `json:"lifetimeLimitCents,omitempty"`
-	MaxParticipants      int                     `json:"maxParticipants,omitempty"`
-	MaxDurationMinutes   int                     `json:"maxDurationMinutes,omitempty"`
-	ExpiresAt            time.Time               `json:"expiresAt,omitempty"`
-	Topup                AutoTopupLimit          `json:"topup"`
+	InvitationRecipients   []string                `json:"invitationRecipients,omitempty"`
+	AllowAnyRecipient      bool                    `json:"allowAnyRecipient,omitempty"`
+	PhoneRecipients        []string                `json:"phoneRecipients,omitempty"`
+	AllowAnyPhoneRecipient bool                    `json:"allowAnyPhoneRecipient,omitempty"`
+	ScheduleStart          time.Time               `json:"scheduleStart,omitempty"`
+	ProposalID             string                  `json:"proposalId,omitempty"`
+	MaxCalls               int                     `json:"maxCalls,omitempty"`
+	SkillVersions          []SkillVersionAuthority `json:"skillVersions,omitempty"`
+	ResourceIDs            []string                `json:"resourceIds,omitempty"`
+	RoomIDs                []string                `json:"roomIds,omitempty"`
+	PrivateRoomIDs         []string                `json:"privateRoomIds,omitempty"`
+	Terms                  string                  `json:"terms"`
+	Participation          string                  `json:"participation"`
+	AuthorityAccepted      bool                    `json:"authorityAccepted"`
+	Action                 string                  `json:"action"`
+	GrantID                string                  `json:"grantId,omitempty"`
+	Label                  string                  `json:"label,omitempty"`
+	Scopes                 []string                `json:"scopes,omitempty"`
+	MaxCallCents           int64                   `json:"maxCallCents,omitempty"`
+	PeriodLimitCents       int64                   `json:"periodLimitCents,omitempty"`
+	LifetimeLimitCents     int64                   `json:"lifetimeLimitCents,omitempty"`
+	MaxParticipants        int                     `json:"maxParticipants,omitempty"`
+	MaxDurationMinutes     int                     `json:"maxDurationMinutes,omitempty"`
+	ExpiresAt              time.Time               `json:"expiresAt,omitempty"`
+	Topup                  AutoTopupLimit          `json:"topup"`
 	// TranscriptNotice is the transcript notice version the approving person
 	// agreed to on the agent's behalf (design 2026-11-29-transcripts section 2,
 	// "Agents"), as Participation above is its participation declaration: a
@@ -95,6 +97,7 @@ type DelegationResult struct {
 // AgentRequest exposes named product operations, never an arbitrary HTTP, SQL,
 // shell, or engine call. The bearer credential cannot perform account ceremonies.
 type AgentRequest struct {
+	Phone             *PhoneRequest             `json:"phone,omitempty"`
 	Message           *MessageRequest           `json:"message,omitempty"`
 	Spotlight         *SpotlightRequest         `json:"spotlight,omitempty"`
 	Report            *ReportRequest            `json:"report,omitempty"`
@@ -145,7 +148,7 @@ type AgentRequest struct {
 // own. transcripts (decision 3 of the transcripts design) lets the agent read the
 // transcript of a call one of its grant's seats was admitted to, after the transcript
 // closes; no other scope implies it.
-var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations", "transcripts", "frames", "notify"}
+var DelegationScopes = []string{"read", "join", "host", "schedule", "control", "topup", "skills_read", "skills_write", "skills_control", "resources_read", "resources_publish", "resources_control", "invite", "portraits_write", "processing", "report", "message", "questions", "observations", "transcripts", "frames", "notify", "phone_read", "phone_call", "phone_message"}
 
 func ValidDelegation(r DelegationRequest, now time.Time) bool {
 	if r.PortraitData != "" || !ValidPortraitReference(r.PortraitID, r.PortraitDigest) {
@@ -186,6 +189,16 @@ func ValidDelegation(r DelegationRequest, now time.Time) bool {
 			return false
 		}
 		recipients[mailbox] = true
+	}
+	if len(r.PhoneRecipients) > 100 || r.AllowAnyPhoneRecipient && len(r.PhoneRecipients) != 0 || !seen["phone_call"] && !seen["phone_message"] && (r.AllowAnyPhoneRecipient || len(r.PhoneRecipients) != 0) {
+		return false
+	}
+	phoneRecipients := map[string]bool{}
+	for _, raw := range r.PhoneRecipients {
+		if !ValidPhoneAddress(raw) || phoneRecipients[raw] {
+			return false
+		}
+		phoneRecipients[raw] = true
 	}
 	if !r.ScheduleStart.IsZero() && (!seen["schedule"] || r.MaxCalls != 1 || !r.ScheduleStart.After(now) || r.ScheduleStart.Add(time.Duration(r.MaxDurationMinutes)*time.Minute).After(r.ExpiresAt)) {
 		return false

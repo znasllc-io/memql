@@ -387,6 +387,11 @@ func (s *Service) Agent(ctx context.Context, site callrules.SiteRef, token strin
 		defer release()
 	}
 	switch req.Action {
+	case "phone":
+		if req.Phone == nil || !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, Phone: req.Phone}) {
+			return nil, callrules.ErrInvalid
+		}
+		return s.phoneAgent(ctx, site, token, sess, *req.Phone)
 	case "message":
 		if !reflect.DeepEqual(req, callrules.AgentRequest{Action: req.Action, Message: req.Message}) || req.Message == nil {
 			return nil, callrules.ErrInvalid

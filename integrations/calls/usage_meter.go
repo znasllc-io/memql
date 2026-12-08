@@ -289,6 +289,11 @@ func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, si
 			reserved += room.UsageReservedCents
 		}
 	}
+	phoneReserved, err := s.phoneReservedForKey(ctx, callrules.SiteRef{SiteID: site, OwnerUserID: owner, AccountID: siteAccount}, key)
+	if err != nil {
+		return 0, 0, err
+	}
+	reserved += phoneReserved
 	if reserved < 0 || reserved > wallet.BalanceCents {
 		return 0, 0, allowanceUnavailable()
 	}

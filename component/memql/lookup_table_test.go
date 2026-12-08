@@ -2,6 +2,7 @@ package memql
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,11 @@ func TestLatestScanKeysReadTheTableOnceTheSwitchIsOn(t *testing.T) {
 	historical := latestScanKeysWith(t, on, recipient, &asOf)
 	require.Contains(t, historical, `(created_at <= '2026-03-01 00:00:00+00:00')`, "the table's range stops at asOf")
 	require.Contains(t, historical, `AND "createdAt" <= '2026-03-01 00:00:00+00:00'`, "and so does the latest-version probe")
+
+	for _, value := range []bool{false, true} {
+		pending := latestScanKeysWith(t, on, and(irConceptEq("v1:calls:phoneRecord"), irPayloadCmp("workPending", OpEq, value)), nil)
+		require.Contains(t, pending, fmt.Sprintf("(key = 39) AND (value = '%t')", value))
+	}
 
 	room := irConceptEq("v1:calls:room")
 	both := latestScanKeysWith(t, on, and(and(room, irPayloadCmp("keyId", OpEq, "v1:calls:key:k")), irPayloadCmp("guestDigest", OpEq, "g")), nil)

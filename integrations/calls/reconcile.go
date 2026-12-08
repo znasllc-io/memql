@@ -152,6 +152,10 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	tally := &reconcileTally{}
 	failed := 0
 	var first error
+	if err := s.reconcilePhone(ctx); err != nil {
+		failed++
+		first = err
+	}
 	for _, reconcile := range []func(context.Context) error{s.ReconcileResources, s.ReconcileWorkflows, s.ReconcileGuestKeys, s.ReconcilePortraits, s.reconcileBookingCalendars} {
 		if err := reconcile(ctx); err != nil && first == nil {
 			first = err

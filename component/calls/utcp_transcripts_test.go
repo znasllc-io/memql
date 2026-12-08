@@ -13,7 +13,7 @@ import (
 // and its one tool, the agreement the grant carries, and the host's stop control.
 func TestManualDescribesTranscripts(t *testing.T) {
 	manual := UTCPManual("https://calls.example/_memql/calls/agent")
-	if manual["manual_version"] != "2.15.0" {
+	if manual["manual_version"] != "2.16.0" {
 		t.Fatalf("manual version %v", manual["manual_version"])
 	}
 	tools := map[string]map[string]any{}

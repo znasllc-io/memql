@@ -1761,6 +1761,68 @@ variables:
     optional: true
     description: "The API key of the key pair the calls media server signs its webhooks with: the webhook tokens' issuer, not secret. One of the eight MEMQL_CALLS_MEDIA_* values, set all or none."
 
+  # --- Callkey Phone (off without an explicit provider) ---
+  - name: MEMQL_CALLS_PHONE_PROVIDER
+    component: calls
+    scope: node
+    optional: true
+    description: "Phone provider selection: fake for deterministic local qualification or telnyx. Unset disables Callkey Phone. Any other phone value requires this selector."
+  - name: MEMQL_CALLS_PHONE_TELNYX_API_KEY
+    component: calls
+    scope: node
+    optional: true
+    description: "Telnyx server-side API key for Callkey Phone. Required with the Telnyx provider; never logged or returned to a browser."
+  - name: MEMQL_CALLS_PHONE_TELNYX_BASE_URL
+    component: calls
+    scope: node
+    optional: true
+    description: "Optional HTTPS Telnyx API root override, without credentials or query. Defaults to https://api.telnyx.com/v2."
+  - name: MEMQL_CALLS_PHONE_TELNYX_CONNECTION_ID
+    component: calls
+    scope: node
+    optional: true
+    description: "Telnyx SIP connection assigned to Callkey Phone numbers. Required with the Telnyx provider."
+  - name: MEMQL_CALLS_PHONE_TELNYX_MESSAGING_PROFILE_ID
+    component: calls
+    scope: node
+    optional: true
+    description: "Telnyx messaging profile assigned to Callkey Phone numbers. Required with the Telnyx provider."
+  - name: MEMQL_CALLS_PHONE_MEDIA_SERVER_ID
+    component: calls
+    scope: node
+    optional: true
+    description: "The calls media server carrying phone rooms. Defaults to bootstrap; named explicitly when more than one media server is active."
+  - name: MEMQL_CALLS_PHONE_SIP_OUTBOUND_ADDRESS
+    component: calls
+    scope: node
+    optional: true
+    description: "Telnyx outbound SIP host, without a sip scheme, path or query. Required with the Telnyx provider."
+  - name: MEMQL_CALLS_PHONE_SIP_OUTBOUND_USERNAME
+    component: calls
+    scope: node
+    optional: true
+    description: "Optional outbound SIP authentication username; a password must accompany it."
+  - name: MEMQL_CALLS_PHONE_SIP_OUTBOUND_PASSWORD
+    component: calls
+    scope: node
+    optional: true
+    description: "Optional outbound SIP authentication password; a username must accompany it. Never logged or returned to a browser."
+  - name: MEMQL_CALLS_PHONE_SIP_INBOUND_ALLOWED_ADDRESSES
+    component: calls
+    scope: node
+    optional: true
+    description: "Comma-separated Telnyx SIP source IPs or CIDRs. Inbound requires this list or inbound authentication."
+  - name: MEMQL_CALLS_PHONE_SIP_INBOUND_USERNAME
+    component: calls
+    scope: node
+    optional: true
+    description: "Optional inbound SIP authentication username; a password must accompany it."
+  - name: MEMQL_CALLS_PHONE_SIP_INBOUND_PASSWORD
+    component: calls
+    scope: node
+    optional: true
+    description: "Optional inbound SIP authentication password; a username must accompany it. Never logged or returned to a browser."
+
   # Not one of the eight: the EDGE reads this one, to build the page policy of a
   # deployable whose calls switch is on (component/edge/csp_calls.go).
   - name: MEMQL_CALLS_MEDIA_HOST_SUFFIX

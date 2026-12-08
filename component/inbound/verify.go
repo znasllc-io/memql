@@ -1,6 +1,7 @@
 package inbound
 
 import (
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -38,6 +39,9 @@ func verify(src SourceConfig, header http.Header, body []byte, now time.Time, to
 	// composite or timestamp handling below, which loadSource refuses for it.
 	if src.Scheme == SchemeJWTHS256BodySHA256 {
 		return verifyJWTSource(src, header, body, now, tolerance)
+	}
+	if src.Scheme == SchemeEd25519TimestampBody {
+		return verifyEd25519Source(src, header, body, now, tolerance)
 	}
 
 	raw := strings.TrimSpace(header.Get(src.SignatureHeader))
@@ -395,4 +399,34 @@ func checkTimestamp(where, raw string, now time.Time, tolerance time.Duration) e
 			errUnverified, where, delta.Round(time.Second), tolerance)
 	}
 	return nil
+}
+
+func verifyEd25519Source(src SourceConfig, header http.Header, body []byte, now time.Time, tolerance time.Duration) (bool, error) {
+	publicRaw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(src.Secret))
+	if err != nil {
+		publicRaw, err = base64.RawStdEncoding.DecodeString(strings.TrimSpace(src.Secret))
+	}
+	if err != nil || len(publicRaw) != ed25519.PublicKeySize {
+		return false, fmt.Errorf("%w: the Ed25519 public key is invalid", errUnverified)
+	}
+	signatureText := strings.TrimSpace(header.Get(src.SignatureHeader))
+	signature, err := base64.StdEncoding.DecodeString(signatureText)
+	if err != nil {
+		signature, err = base64.RawStdEncoding.DecodeString(signatureText)
+	}
+	if err != nil || len(signature) != ed25519.SignatureSize {
+		return false, fmt.Errorf("%w: the Ed25519 signature is invalid", errUnverified)
+	}
+	timestamp := strings.TrimSpace(header.Get(src.TimestampHeader))
+	if timestamp == "" {
+		return false, fmt.Errorf("%w: timestamp header is absent", errUnverified)
+	}
+	if err := checkTimestamp("header "+src.TimestampHeader, timestamp, now, tolerance); err != nil {
+		return false, err
+	}
+	signed := timestamp + "|" + string(body)
+	if !ed25519.Verify(ed25519.PublicKey(publicRaw), []byte(signed), signature) {
+		return false, fmt.Errorf("%w: Ed25519 signature mismatch", errUnverified)
+	}
+	return true, nil
 }

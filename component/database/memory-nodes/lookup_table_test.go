@@ -12,8 +12,8 @@ import (
 // concept whose observation-only writes never become versions (HasLiveness):
 // no trigger fires for such a write, so its entry could never be written.
 func TestLookupKeysAreOneFieldOfOneConceptEach(t *testing.T) {
-	if len(LookupKeys) != 33 {
-		t.Fatalf("LookupKeys has %d keys; 20261129040000_memory_lookup_table inserts 1-32 and 20261202000000_calls_private_room_code_lookup inserts 33", len(LookupKeys))
+	if len(LookupKeys) != 39 {
+		t.Fatalf("LookupKeys has %d keys; the migrations insert 1-33 and the calls phone migration inserts 34-39", len(LookupKeys))
 	}
 	numbers := map[int16]string{}
 	names := map[string]bool{}

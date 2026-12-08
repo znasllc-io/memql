@@ -3,9 +3,9 @@
 // The calls capability's operator acts, backed by integrations/calls (operator.go). Every
 // client-callable act on the calls rows is one of these four: the concepts are @serverWritten and
 // client-unreadable, and every query and mutation beneath them is @serverOnly. Five builtins,
-// callsReconcile, callsApplyMediaEvent, callsTranscriptsDeliver, callTranscriptPurge and
-// callsTranscriptPurged, are the cluster's own: each handler refuses every caller but its own engine
-// automation, reconcileCalls, applyMediaEvent and (the last three) deliverCallTranscripts
+// callsReconcile, callsApplyMediaEvent, callsApplyTelnyxEvent, callsTranscriptsDeliver,
+// callTranscriptPurge and callsTranscriptPurged are the cluster's own: each handler refuses every caller but its own engine
+// automation, reconcileCalls, applyMediaEvent, applyTelnyxEvent and (the last three) deliverCallTranscripts
 // (integrations/calls reconcile.go, events.go and transcript_delivery.go, component/retention
 // plugin.go), so no person reaches any of them.
 //
@@ -307,4 +307,12 @@ builtin callsReportReview {
  outcome string!
  note string! @secret
  idempotencyKey string!
+}
+
+
+/// Apply one Telnyx delivery staged and verified by the inbound receiver. The engine automation alone may call it.
+@executor("integration.calls.applyTelnyxEvent")
+@description("Apply one signed Telnyx message or porting event by staged request ID. Refused to every caller but the engine's applyTelnyxEvent automation.")
+builtin callsApplyTelnyxEvent {
+  requestId string! @description("The staged Telnyx delivery's row id.")
 }

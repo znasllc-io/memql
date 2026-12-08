@@ -105,3 +105,24 @@ func TestCallsAccountSnapshotSupportsAnonymousAndLegacySessions(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Contains(t, rec.Body.String(), `"reason":"legacy_key"`)
 }
+
+func TestCallsAccountPhoneUsesTheTypedNestedOperation(t *testing.T) {
+	rig, svc := accountHandlerRig(t)
+	svc.result.Phone = &calls.PhoneResult{Provider: "fake", Simulated: true, Limits: calls.CurrentPhoneLimits(), Numbers: []calls.PhoneNumber{}, Messages: []calls.PhoneMessage{}, Calls: []calls.PhoneCall{}, Ports: []calls.PhonePort{}, Consents: []calls.PhoneConsent{}}
+	body := `{"action":"phone","phone":{"action":"message_send","accountId":"account-a","numberId":"number-a","to":"+15550100200","text":"hello","idempotencyKey":"phone-handler-0001"}}`
+	rec := rig.send(http.MethodPost, "/calls/account", body, rig.secrets.guestSession)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "phone", svc.request.Action)
+	require.Equal(t, "message_send", svc.request.Phone.Action)
+	require.Equal(t, "account-a", svc.request.Phone.AccountID)
+	require.Equal(t, "number-a", svc.request.Phone.NumberID)
+	require.Equal(t, "+15550100200", svc.request.Phone.To)
+	require.Equal(t, "hello", svc.request.Phone.Text)
+	require.Contains(t, rec.Body.String(), `"phone"`)
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+
+	rig, svc = accountHandlerRig(t)
+	rec = rig.send(http.MethodPost, "/calls/account", `{"action":"phone","phone":{"action":"snapshot","accountId":"account-a","providerKey":"not-allowed"}}`, rig.secrets.guestSession)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Zero(t, svc.calls)
+}

@@ -703,3 +703,23 @@ shape cameraReportAddress callsCameraReportAddressFull {
  stateData
  accountId
 }
+
+
+/// The native phone record; raw rows are never exposed through the Callkey client contract.
+@row
+shape phoneRecord callsPhoneRecordFull {
+  row.id
+  row.createdAt
+  siteId
+  ownerUserId
+  keyId
+  kind
+  provider
+  externalId
+  address
+  roomId
+  operationId
+  workPending
+  stateData
+  accountId
+}

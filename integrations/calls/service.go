@@ -17,6 +17,7 @@ import (
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/core/id"
 	"github.com/znasllc-io/memql/integrations/email"
+	"github.com/znasllc-io/memql/integrations/telephony"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 )
@@ -170,6 +171,15 @@ type Service struct {
 	logger           *slog.Logger
 	invitationSender func() email.Sender
 	captureCamera    func(context.Context, roomRow, resourceLease, bool) ([]byte, error)
+	phone            PhoneSettings
+}
+
+// PhoneSettings is the configured telephony boundary. A nil Provider disables Callkey Phone.
+type PhoneSettings struct {
+	Provider      telephony.Provider
+	Name          string
+	Simulated     bool
+	MediaServerID string
 }
 
 // ---------------------------------------------------------------------------

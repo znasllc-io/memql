@@ -97,6 +97,12 @@ var payloadLookups = []payloadLookup{
 	{index: "memory_nodes_calls_key_digest_lookup_idx", field: "digest", concepts: []string{"v1:calls:key"}},
 	// Only the shared table's key 33 is built; no new MemoryNodes index is allowed.
 	{index: "memory_nodes_calls_private_room_code_digest_lookup_idx", field: "codeDigest", concepts: []string{"v1:calls:privateRoom"}},
+	{index: "memory_nodes_calls_phone_record_key_lookup_idx", field: "keyId", concepts: []string{"v1:calls:phoneRecord"}},
+	{index: "memory_nodes_calls_phone_record_external_id_lookup_idx", field: "externalId", concepts: []string{"v1:calls:phoneRecord"}},
+	{index: "memory_nodes_calls_phone_record_address_lookup_idx", field: "address", concepts: []string{"v1:calls:phoneRecord"}},
+	{index: "memory_nodes_calls_phone_record_room_lookup_idx", field: "roomId", concepts: []string{"v1:calls:phoneRecord"}},
+	{index: "memory_nodes_calls_phone_record_operation_lookup_idx", field: "operationId", concepts: []string{"v1:calls:phoneRecord"}},
+	{index: "memory_nodes_calls_phone_record_work_pending_lookup_idx", field: "workPending", concepts: []string{"v1:calls:phoneRecord"}},
 	{index: "memory_nodes_calls_session_digest_lookup_idx", field: "tokenDigest", concepts: []string{"v1:calls:session"}},
 	{index: "memory_nodes_calls_guest_digest_lookup_idx", field: "guestDigest", concepts: []string{"v1:calls:room", "v1:calls:scheduledCall"}},
 	{index: "memory_nodes_calls_host_digest_lookup_idx", field: "hostDigest", concepts: []string{"v1:calls:room", "v1:calls:scheduledCall"}},

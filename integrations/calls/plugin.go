@@ -64,12 +64,17 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
+		phone, err := PhoneProviderFromEnv(os.Getenv, cfg, present)
+		if err != nil {
+			return nil, err
+		}
 		integration := New(Deps{
 			Engine:              engineAdapter{pctx.Engine},
 			GateDB:              pctx.GateDB,
 			ResolveSystemSecret: pctx.ResolveSystemSecret,
 			Logger:              pctx.Logger,
 			MailSender:          mailSenderFor(pctx.Engine),
+			Phone:               phone,
 		})
 		if !present {
 			return integration, nil
@@ -128,6 +133,7 @@ type Deps struct {
 	Now                 func() time.Time
 	NewMediaBackend     func(server MediaServer, credential MediaCredential) (MediaBackend, error)
 	MailSender          func() email.Sender
+	Phone               PhoneSettings
 }
 
 // integrationsByName is the engine's lookup of another integration by name, nil-safe on the
@@ -228,6 +234,7 @@ func New(d Deps) *Integration {
 		store:     i.store, gateDB: i.gateDB, pepper: i.pepper, random: i.random, testerCodes: siteaccess.NewGraphStore(d.Engine),
 		now: i.now, media: media, logger: i.logger, guestRetirement: &guestRetirementScan{}, portraitMaintenance: &portraitMaintenanceState{},
 		invitationSender: d.MailSender,
+		phone:            d.Phone,
 	}
 	return i
 }
@@ -306,6 +313,12 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			ArgsSchema: map[string]string{
 				"requestId": "string (required) -- the staged v1:platform:inboundRequest row's id.",
 			},
+		},
+		{
+			Name:        "applyTelnyxEvent",
+			Description: "Apply one signed Telnyx event staged by the inbound receiver. Only the engine's own applyTelnyxEvent automation runs it.",
+			Handler:     i.handleApplyTelnyxEvent,
+			ArgsSchema:  map[string]string{"requestId": "string (required) -- the staged inbound request id."},
 		},
 		{
 			Name:        "transcriptsDeliver",

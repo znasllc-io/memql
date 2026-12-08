@@ -1361,3 +1361,29 @@ mutation cameraReportAddress saveCallsCameraReportAddress {
   stamp { id: args.rowId, ownerUserId: actor.userId, createdAt: args.versionTime }
  }
 }
+
+
+/// Save one complete native phone entity version under its absence or current-version fence.
+@actor
+/// actor.userId scoping is not the fix: every holder borrows one site owner, so native Callkey Phone session, key, grant, consent and version-fence checks decide the write.
+@serverOnly
+mutation phoneRecord saveCallsPhoneRecord {
+ args {
+  recordId string!
+  versionTime datetime!
+  siteId string!
+  keyId string!
+  kind string!
+  provider string
+  externalId string
+  address string
+  roomId string
+  operationId string
+  workPending bool
+  stateData string!
+ }
+ insert {
+  accept { siteId, keyId, kind, provider, externalId, address, roomId, operationId, workPending, stateData }
+  stamp { id: args.recordId, ownerUserId: actor.userId, createdAt: args.versionTime }
+ }
+}

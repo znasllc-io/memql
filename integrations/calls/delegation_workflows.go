@@ -8,6 +8,15 @@ import (
 )
 
 func agentRequestScope(r callrules.AgentRequest) string {
+	if r.Action == "phone" {
+		if r.Phone == nil {
+			return ""
+		}
+		return callrules.PhoneActionScope(r.Phone.Action)
+	}
+	if r.Phone != nil {
+		return ""
+	}
 	if r.Action == "view" || r.Action == "frame" {
 		if r.Viewing == nil && r.Frame == nil || r.Action == "view" && r.Frame != nil || r.Action == "frame" && r.Viewing != nil || r.Notify != nil {
 			return ""

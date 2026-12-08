@@ -55,6 +55,8 @@ const (
 	// own times, so a source using it takes no timestamp header, and the issuer it
 	// must name is part of the source's policy (SourceConfig.JWTIssuer).
 	SchemeJWTHS256BodySHA256 = "jwt-hs256-body-sha256"
+	// SchemeEd25519TimestampBody verifies "<timestamp>|<body>" with an Ed25519 public key.
+	SchemeEd25519TimestampBody = "ed25519-timestamp-body"
 	// SchemeNone accepts without verifying. It exists for a sender that is
 	// already behind another trust boundary (a mesh-internal producer, a
 	// gateway that verified upstream) and it must be spelled out per source:
@@ -73,7 +75,7 @@ var sourceNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 // staged row, never in a log line, never in an error returned to the caller.
 type SourceConfig struct {
 	Name string
-	// Secret is the shared HMAC key. Required unless Scheme is SchemeNone.
+	// Secret is the shared HMAC key or the encoded public verification key. Required unless Scheme is SchemeNone.
 	Secret string
 	// Scheme is one of the Scheme* constants.
 	Scheme string
@@ -184,7 +186,7 @@ type Config struct {
 //
 //	MEMQL_INBOUND_SOURCE_<NAME>_SECRET
 //	MEMQL_INBOUND_SOURCE_<NAME>_SIGNATURE_SCHEME   hmac-sha256-hex | hmac-sha256-base64 |
-//	                                               jwt-hs256-body-sha256 | none
+//	                                               jwt-hs256-body-sha256 | ed25519-timestamp-body | none
 //	MEMQL_INBOUND_SOURCE_<NAME>_SIGNATURE_HEADER
 //	MEMQL_INBOUND_SOURCE_<NAME>_SIGNATURE_PREFIX
 //	MEMQL_INBOUND_SOURCE_<NAME>_TIMESTAMP_HEADER
@@ -311,7 +313,7 @@ func loadSource(name string) (SourceConfig, error) {
 	switch src.Scheme {
 	case SchemeNone:
 		return src, nil
-	case SchemeHMACSHA256Hex, SchemeHMACSHA256Base64, SchemeJWTHS256BodySHA256:
+	case SchemeHMACSHA256Hex, SchemeHMACSHA256Base64, SchemeJWTHS256BodySHA256, SchemeEd25519TimestampBody:
 	case "":
 		return SourceConfig{}, fmt.Errorf("%sSIGNATURE_SCHEME is unset -- set it to %q, %q, %q or, "+
 			"to accept unverified, an explicit %q", prefix,
@@ -325,6 +327,15 @@ func loadSource(name string) (SourceConfig, error) {
 	}
 	if src.SignatureHeader == "" {
 		return SourceConfig{}, fmt.Errorf("%sSIGNATURE_HEADER is unset, so there is nothing to check", prefix)
+	}
+	if src.Scheme == SchemeEd25519TimestampBody {
+		if src.TimestampHeader == "" {
+			return SourceConfig{}, fmt.Errorf("%sTIMESTAMP_HEADER is required for %q", prefix, src.Scheme)
+		}
+		if src.ElementSeparator != "" || src.SignatureElement != "" || src.TimestampElement != "" || src.JWTIssuer != "" {
+			return SourceConfig{}, fmt.Errorf("%sEd25519 uses a raw signature and timestamp, not composite or JWT fields", prefix)
+		}
+		return src, nil
 	}
 	if src.Scheme == SchemeJWTHS256BodySHA256 {
 		if err := checkJWTSource(src, prefix); err != nil {

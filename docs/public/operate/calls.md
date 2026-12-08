@@ -26,6 +26,53 @@ rented server ([Production media server](#production-media-server)). How the edg
 a calls deployable -- its routes, their budgets, the session cookie and the page
 policy -- is in [Calls on a deployable](site-hosting.md#calls-on-a-deployable).
 
+## Callkey Phone preview
+
+Callkey Phone adds account-scoped virtual phone numbers for browser/Wi-Fi calling and
+SMS/MMS. It is not SIM/eSIM shipping, native cellular service or emergency calling. The
+UI belongs to Callkey's own dashboard, not MemQL OS. The engine exposes no new browser
+route: an eligible, secured Callkey uses `action:"phone"` on the existing
+`POST /_memql/calls/account`, with an exact per-action `phone` request.
+
+The provider is **off unless explicitly configured**:
+
+| Setting | Required behavior |
+| --- | --- |
+| `MEMQL_CALLS_PHONE_PROVIDER` | `fake` runs only the deterministic simulation; `telnyx` selects the real REST provider. Any other phone setting without this selection refuses boot. |
+| `MEMQL_CALLS_PHONE_TELNYX_API_KEY` | Telnyx API credential, delivered through the installation's secret path, never logged or returned. |
+| `MEMQL_CALLS_PHONE_TELNYX_CONNECTION_ID` and `_MESSAGING_PROFILE_ID` | The verified Telnyx voice connection and messaging profile assigned to each number. |
+| `MEMQL_CALLS_PHONE_TELNYX_BASE_URL` | Optional HTTPS API origin for protocol tests; the default is Telnyx's documented v2 API. |
+| `MEMQL_CALLS_PHONE_SIP_OUTBOUND_ADDRESS` | The Telnyx SIP connection host that LiveKit dials; a host name, not a URL. Outbound username/password settings must be supplied together when required. |
+| `MEMQL_CALLS_PHONE_SIP_INBOUND_ALLOWED_ADDRESSES` | Comma-separated source IPs/CIDRs for inbound SIP. If absent, the paired inbound username/password settings are required. |
+| `MEMQL_CALLS_PHONE_MEDIA_SERVER_ID` | Optional active media-server selection; the default is the bootstrap media server. The complete ordinary calls media configuration is required for Telnyx. |
+
+Configure Telnyx's signed callback at the bff's `/inbound/telnyx` route. Allowlist the
+`telnyx` inbound source, set `MEMQL_INBOUND_SOURCE_TELNYX_SECRET` to the base64-encoded
+Telnyx **public** verification key, use the `ed25519-timestamp-body` scheme, and name the
+`telnyx-signature-ed25519` and `telnyx-timestamp` headers. Reconciliation still runs when
+a callback is absent, duplicate or late; an unknown provider resource is ignored.
+
+Preview accounting is deliberately not a production tariff or provider qualification:
+$2 per number initially/monthly, $0.02 per started call minute, $0.01 per SMS part and
+$0.05 per MMS part. Calls have a 30-minute ceiling; messages have an 8,000-byte and five
+media-item ceiling. Reservations use available prepaid wallet funds and the existing
+payer gate. Provider-reported parts, timestamps and final evidence settle actual charges;
+unknown provider cost stays unknown, not zero. A suspended renewal is a local gate, not
+proof that upstream reachability or provider billing has stopped.
+
+Port drafts carry the exact carrier details and optional Telnyx document IDs. Carrier
+account numbers, PINs and addresses are sealed with the installation key and omitted from
+public responses. Purchase, release, consent changes and port submission require a recent
+human Passkey verification. Approved agents get separate `phone_read`, `phone_call` and
+`phone_message` scopes with exact recipient limits; they cannot perform those human-only
+actions or manufacture recipient consent. Phone media passes are short-lived,
+microphone-only and never stored by the Callkey client.
+
+The deterministic fake journey and protocol tests do not qualify live Telnyx delivery,
+porting, emergency behavior, 10DLC compliance or production pricing. Those require a
+separately authorized live-account check with a verified connection, outbound voice
+profile, messaging profile and callback delivery before launch.
+
 ## How a call works
 
 ### Keys, sessions, links and passes

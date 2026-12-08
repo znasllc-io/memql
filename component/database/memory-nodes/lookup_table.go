@@ -105,8 +105,8 @@ func (k LookupKey) partialJSON() string {
 }
 
 // LookupKeys is every key the lookup table holds. Keys 1-32 come from
-// 20261129040000_memory_lookup_table and key 33 from
-// 20261202000000_calls_private_room_code_lookup; TestLookupKeysAreTheMigratedKeys
+// 20261129040000_memory_lookup_table, key 33 from the private-room migration,
+// and keys 34-39 from the calls phone migration; TestLookupKeysAreTheMigratedKeys
 // holds the migrated rows equal to this list. Each of the original keys replaces
 // one concept's half of a lookup index of component/memql's payloadLookups; later
 // keys use the same table without adding an index. Numbers are stable and never reused.
@@ -152,6 +152,12 @@ var LookupKeys = []LookupKey{
 	{Key: 31, Name: "calls.room.mediaServerId", Concept: "v1:calls:room", Field: "mediaServerId"},
 	{Key: 32, Name: "platform.inboundRequest.status.failed", Concept: "v1:platform:inboundRequest", Field: "status", Partial: []LookupEquality{{"status", "failed"}}},
 	{Key: 33, Name: "calls.privateRoom.codeDigest", Concept: "v1:calls:privateRoom", Field: "codeDigest"},
+	{Key: 34, Name: "calls.phoneRecord.keyId", Concept: "v1:calls:phoneRecord", Field: "keyId"},
+	{Key: 35, Name: "calls.phoneRecord.externalId", Concept: "v1:calls:phoneRecord", Field: "externalId"},
+	{Key: 36, Name: "calls.phoneRecord.address", Concept: "v1:calls:phoneRecord", Field: "address"},
+	{Key: 37, Name: "calls.phoneRecord.roomId", Concept: "v1:calls:phoneRecord", Field: "roomId"},
+	{Key: 38, Name: "calls.phoneRecord.operationId", Concept: "v1:calls:phoneRecord", Field: "operationId"},
+	{Key: 39, Name: "calls.phoneRecord.workPending", Concept: "v1:calls:phoneRecord", Field: "workPending"},
 }
 
 // LookupKeyFor returns the key that holds field of concept under exactly the

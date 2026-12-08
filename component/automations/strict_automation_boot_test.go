@@ -334,7 +334,9 @@ func TestStrictAutomationBoot_EmbeddedTreeIsClean(t *testing.T) {
 // version again when one of its sites changes, so a promoted candidate counts
 // (promoted candidate as deployed version, 2026-12-06). One added, none
 // removed; measured by the strict loader.
-const shippedAutomationCount = 219
+// 219 -> 220: applyTelnyxEvent applies a verified, staged Telnyx delivery
+// through the native provider-event boundary. One added, none removed.
+const shippedAutomationCount = 220
 
 //
 // 56 -> 57 in epic memql#5168 (the per-account front door):

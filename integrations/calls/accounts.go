@@ -39,6 +39,19 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 		return s.accountSnapshot(ctx, site, token)
 	}
 	req := *request
+	if req.Action == "phone" {
+		if err := s.rejectFamilyChildAccount(ctx, site, req.Action, token); err != nil {
+			return callrules.AccountResult{}, err
+		}
+		if req.Phone == nil || !reflect.DeepEqual(req, callrules.AccountRequest{Action: req.Action, Phone: req.Phone}) {
+			return callrules.AccountResult{}, callrules.ErrInvalid
+		}
+		phone, err := s.phoneAccount(ctx, site, token, *req.Phone)
+		return callrules.AccountResult{Phone: phone}, err
+	}
+	if req.Phone != nil {
+		return callrules.AccountResult{}, callrules.ErrInvalid
+	}
 	if strings.HasPrefix(req.Action, "report_address_") {
 		return s.reportAddressAction(ctx, site, token, req)
 	}
@@ -61,20 +74,8 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 	if req.Report != nil || (req.Action != "update_settings" && req.Settings != nil) {
 		return callrules.AccountResult{}, callrules.ErrInvalid
 	}
-	if req.Action != "logout" && callrules.TokenWellFormed(token) {
-		row, _, e := s.session(ctx, site, token, s.now())
-		if e != nil && !errors.Is(e, callrules.ErrNoSession) {
-			return callrules.AccountResult{}, e
-		}
-		if row != nil {
-			child, e := s.store.familyForSession(ctx, site.OwnerUserID, site.AccountID, site.SiteID, row.ID)
-			if e != nil {
-				return callrules.AccountResult{}, e
-			}
-			if child != nil {
-				return callrules.AccountResult{}, accountRefusal("family_child_account_unavailable")
-			}
-		}
+	if err := s.rejectFamilyChildAccount(ctx, site, req.Action, token); err != nil {
+		return callrules.AccountResult{}, err
 	}
 	if strings.HasPrefix(req.Action, "platform_") {
 		return s.platformAccount(ctx, site, token, req)
@@ -148,6 +149,27 @@ func (s *Service) Account(ctx context.Context, site callrules.SiteRef, token str
 	}
 }
 
+func (s *Service) rejectFamilyChildAccount(ctx context.Context, site callrules.SiteRef, action, token string) error {
+	if action == "logout" || !callrules.TokenWellFormed(token) {
+		return nil
+	}
+	row, _, err := s.session(ctx, site, token, s.now())
+	if err != nil && !errors.Is(err, callrules.ErrNoSession) {
+		return err
+	}
+	if row == nil {
+		return nil
+	}
+	child, err := s.store.familyForSession(ctx, site.OwnerUserID, site.AccountID, site.SiteID, row.ID)
+	if err != nil {
+		return err
+	}
+	if child != nil {
+		return accountRefusal("family_child_account_unavailable")
+	}
+	return nil
+}
+
 func validAccountRequest(r callrules.AccountRequest) bool {
 	// Only quote_call names a private room, and Account answers that before it gets here.
 	if r.OperationID != "" || r.Outcome != "" || r.TesterCode != "" || r.AdultDeclared || r.TermsAccepted || r.SaveMethod || r.PrivateRoomID != "" {
@@ -193,7 +215,7 @@ func (s *Service) accountBase(ctx context.Context, site callrules.SiteRef) (call
 	insights := policy.SimulatedFunding && policy.CallConfiguration && s.commerceConfig(site.SiteID).admission(s.now()) == nil
 	// Design 2026-11-29-transcripts section 1: transcription is offered exactly
 	// where Insights is and the site's processing switch is on.
-	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(site.SiteID), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
+	return callrules.AccountResult{Capabilities: callrules.AccountCapabilities{Phone: s.phone.Provider != nil, Reports: reportCapabilities(policy), FamilyMode: s.familyCapability(site.SiteID), Insights: insights, Transcription: insights && policy.ProcessingEnabled,
 		// A visit is a configured call, so private rooms are offered only where those are.
 		PrivateRooms: policy.PrivateRooms && policy.SimulatedFunding && policy.CallConfiguration,
 		CameraWatch:  policy.CameraWatch,

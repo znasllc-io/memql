@@ -95,3 +95,15 @@ automation applyMediaEvent {
   }
   apply := builtin callsApplyMediaEvent(requestId: args.id)
 }
+
+/// Apply each verified Telnyx message or porting event. The receiver stages the raw signed body;
+/// the builtin re-resolves native account state and reconciliation remains the repair path.
+@trigger(event="node.created", concept="v1:platform:inboundRequest")
+@filter(row => row.source == "telnyx" && row.status == "received")
+@journalOnWrite
+automation applyTelnyxEvent {
+  args {
+    id any
+  }
+  builtin callsApplyTelnyxEvent(requestId: args.id)
+}

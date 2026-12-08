@@ -8,6 +8,7 @@ import (
 // AccountRequest is one bounded account ceremony or credential-management act.
 // Credential is the browser's WebAuthn response, verified by the service.
 type AccountRequest struct {
+	Phone             *PhoneRequest  `json:"phone,omitempty"`
 	Grant             string         `json:"grant,omitempty"`
 	ExchangeVerifier  string         `json:"exchangeVerifier,omitempty"`
 	SelectionID       string         `json:"selectionId,omitempty"`
@@ -53,6 +54,7 @@ type AccountSettingsPatch struct {
 }
 
 type AccountCapabilities struct {
+	Phone      bool               `json:"phone"`
 	Reports    ReportCapabilities `json:"reports"`
 	FamilyMode string             `json:"familyMode,omitempty"`
 	Resources  bool               `json:"resources"`
@@ -136,6 +138,7 @@ type LinkedAccount struct {
 }
 
 type AccountResult struct {
+	Phone            *PhoneResult         `json:"phone,omitempty"`
 	RequestID        string               `json:"requestId,omitempty"`
 	ExchangeVerifier string               `json:"exchangeVerifier,omitempty"`
 	OSURL            string               `json:"osUrl,omitempty"`

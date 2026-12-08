@@ -173,6 +173,19 @@ func TestServerOnlyParsedSetMatchesTheTree(t *testing.T) {
 			"attribute name changed, which would silently exempt nothing and gate nothing.")
 	}
 	want := map[serverOnlyKey]bool{
+		// Callkey Phone records use one borrowed site owner for every holder. Native
+		// account/session/grant checks authorize a holder; cluster-only correlation
+		// resolves provider IDs, phone addresses, media rooms and reconciliation work
+		// without making private phone or message content client-readable.
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordById"}:         true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordsForKey"}:      true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordsByAddress"}:   true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordByExternalId"}: true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordByRoom"}:       true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordByOperation"}:  true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordByOperationGlobal"}: true,
+		{Path: "calls/queries.memql", Name: "callsPhoneRecordsPending"}:     true,
+		{Path: "calls/mutations.memql", Name: "saveCallsPhoneRecord"}:       true,
 		// Recurrence candidates precede the window and are internal input to
 		// a complete busy result. OS callers render their window via eventsInWindow.
 		{Path: "calendar/queries.memql", Name: "calendarBusyCandidates"}: true,

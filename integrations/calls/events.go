@@ -174,6 +174,8 @@ const (
 type mediaEvent struct {
 	ID, Kind, Room, Identity, TrackSID, TrackSource string
 	ParticipantSID                                  string
+	SIP                                             bool
+	Attributes                                      map[string]string
 	At                                              time.Time
 }
 
@@ -188,6 +190,7 @@ func parseMediaEvent(body []byte) (mediaEvent, error) {
 	}
 	out := mediaEvent{
 		ParticipantSID: ev.GetParticipant().GetSid(), ID: ev.GetId(), Kind: ev.GetEvent(), Room: ev.GetRoom().GetName(), Identity: ev.GetParticipant().GetIdentity(),
+		SIP: ev.GetParticipant().GetKind() == livekit.ParticipantInfo_SIP, Attributes: ev.GetParticipant().GetAttributes(),
 	}
 	if track := ev.GetTrack(); track != nil {
 		out.TrackSID = track.GetSid()
@@ -245,6 +248,12 @@ func (s *Service) applyMediaEvent(ctx context.Context, ev mediaEvent) (string, e
 	}
 	if ev.Kind == eventTrackPublished && !slices.Contains(shareSources(), ev.TrackSource) {
 		return outcomeIgnored, nil
+	}
+	if ev.SIP || strings.HasPrefix(ev.Room, "phone-") {
+		outcome, handled, err := s.applyPhoneMediaEvent(ctx, ev)
+		if handled {
+			return outcome, err
+		}
 	}
 	room, err := s.store.roomForMediaRoom(ctx, ev.Room)
 	if err != nil {
