@@ -88,6 +88,16 @@ func (r CapabilityRequirement) String() string {
 // below is what makes the second case unreachable in a booted engine -- this is
 // its runtime backstop, not a duplicate of it.
 func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Function, name string, arguments ...map[string]any) error {
+	// A speech worker's credential is judged by its own pin BEFORE anything a person's role
+	// could answer (calls_worker_pin.go): off its three constructs it is refused even where
+	// the construct declares no requirement at all, and on them it is admitted here and
+	// judged by the handler. Ahead of the internal-origin pass below, because a worker is
+	// no trusted server code and the handlers' own internal-origin reads must not widen it.
+	if admitted, err := refuseCallsWorkerOffSurface(ctx, fn, name); err != nil {
+		return err
+	} else if admitted {
+		return nil
+	}
 	if fn == nil {
 		return nil
 	}

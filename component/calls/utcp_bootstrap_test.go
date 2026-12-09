@@ -8,7 +8,7 @@ import (
 
 func TestBootstrapManualSeparatesCreationFromPendingCredential(t *testing.T) {
 	manual := UTCPManual("https://calls.example/_memql/calls/agent")
-	require.Equal(t, "2.15.0", manual["manual_version"])
+	require.Equal(t, "2.16.0", manual["manual_version"])
 	tools := manual["tools"].([]any)
 	require.Len(t, tools, 91)
 	byName := map[string]map[string]any{}

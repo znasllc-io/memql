@@ -257,7 +257,11 @@ func fundingRoomAllowed(room roomRow, now time.Time) error {
 	if room.FundingDeadline.IsZero() || room.FundingMaxPeople <= 0 {
 		return allowanceUnavailable()
 	}
-	if room.FundingMode == usagePreviewMode && (room.OpenedAt.IsZero() || !room.FundingDeadline.After(room.OpenedAt) || room.FundingDeadline.After(room.OpenedAt.Add(usagePreviewDuration)) || room.FundingMaxPeople > usagePreviewMaxPeople) {
+	// The ceiling counts from the call's start (roomRow.callStart): its capacity admission
+	// for a call that waited for the ledger, which re-set the deadline then
+	// (capacity_open.go capacityTurn), and its opening for every other call.
+	start := room.callStart()
+	if room.FundingMode == usagePreviewMode && (start.IsZero() || !room.FundingDeadline.After(start) || room.FundingDeadline.After(start.Add(usagePreviewDuration)) || room.FundingMaxPeople > usagePreviewMaxPeople) {
 		return allowanceUnavailable()
 	}
 	if room.FundingMode == usageMeteredMode {
@@ -269,11 +273,13 @@ func fundingRoomAllowed(room roomRow, now time.Time) error {
 			return callrules.Refuse(callrules.ErrEnded, "meter_capacity", "the local simulation connection limit has been reached")
 		}
 		c, err := decodeUsageConfig(room.UsageConfig)
-		if err != nil || room.FundingMaxPeople != c.ParticipantLimit || room.UsageReservedCents != callrules.PreviewReservation(c) || !room.FundingDeadline.Equal(room.OpenedAt.Add(time.Duration(c.DurationMinutes)*time.Minute)) {
+		if err != nil || room.FundingMaxPeople != c.ParticipantLimit || room.UsageReservedCents != callrules.PreviewReservation(c) || !room.FundingDeadline.Equal(start.Add(time.Duration(c.DurationMinutes)*time.Minute)) {
 			return allowanceUnavailable()
 		}
 	}
-	if !now.Before(room.FundingDeadline) {
+	// A CALL WAITING FOR CAPACITY HAS NOT STARTED, so its deadline is not running
+	// (roomRow.deadlineWaits): it is set again from the admission.
+	if !now.Before(room.FundingDeadline) && !room.deadlineWaits() {
 		return callrules.Refuse(callrules.ErrEnded, endReasonAllowance, "the room's admitted allowance has ended")
 	}
 	return nil
@@ -356,6 +362,11 @@ func (s *Service) reconcileFunding(ctx context.Context, hint roomRow, backend Me
 	if !hint.FundingStartedAt.IsZero() && s.now().Before(hint.FundingDeadline) {
 		return false, nil
 	}
+	// A call waiting for capacity has no deadline running (roomRow.deadlineWaits); a room
+	// read waiting and admitted since is reconciled on the next pass.
+	if hint.deadlineWaits() {
+		return false, nil
+	}
 	due, room, err := s.fundingEndState(ctx, hint)
 	if err != nil || !due {
 		return false, err
@@ -377,7 +388,7 @@ func (s *Service) reconcileFunding(ctx context.Context, hint roomRow, backend Me
 	if err != nil || current == nil || !current.open() {
 		return true, err
 	}
-	if !current.bounded() || s.now().Before(current.FundingDeadline) {
+	if !current.bounded() || s.now().Before(current.FundingDeadline) || current.deadlineWaits() {
 		return true, nil
 	}
 	v, err := s.viewRoom(fresh, *current)
@@ -416,7 +427,7 @@ func (s *Service) fundingEndState(ctx context.Context, hint roomRow) (bool, room
 		}
 		*room = repaired
 	}
-	return !now.Before(room.FundingDeadline), *room, nil
+	return !now.Before(room.FundingDeadline) && !room.deadlineWaits(), *room, nil
 }
 
 // Clamp newly minted tokens to the room's immutable ceiling. JWT expiry alone

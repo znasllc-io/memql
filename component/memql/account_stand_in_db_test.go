@@ -325,3 +325,31 @@ func TestTheAccountKeyTermIsTheArmsOwnAnswer(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, first, key("adm", auth.RoleAdmin), "a changed role must change the key")
 }
+
+// NamedPrimaryOwner is the public door the calls capacity notices use to find the one person
+// to mail: it answers the owner `self` names when that person is an active owner-role user,
+// and nobody (empty id, nil error) in every other case.
+func TestNamedPrimaryOwnerAnswersOnlyTheNamedActiveOwner(t *testing.T) {
+	ctx := context.Background()
+
+	named := standInFixture(t, true)
+	got, err := named.NamedPrimaryOwner(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "primary-owner", got)
+
+	unnamed := standInFixture(t, false)
+	got, err = unnamed.NamedPrimaryOwner(ctx)
+	require.NoError(t, err)
+	require.Empty(t, got, "no owner named on self must answer nobody")
+
+	// A named account owner who is not an owner-role person is not mailed either.
+	notOwner := standInFixture(t, false)
+	seedAccountOwnedBy(t, notOwner, "dev", auth.RoleDeveloper, "self", "Primary")
+	got, err = notOwner.NamedPrimaryOwner(ctx)
+	require.NoError(t, err)
+	require.Empty(t, got, "a named developer is not the primary owner")
+
+	var none *MemQLEngine
+	_, err = none.NamedPrimaryOwner(ctx)
+	require.ErrorIs(t, err, ErrEngineNotInitialized)
+}

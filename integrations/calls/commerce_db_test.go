@@ -16,7 +16,20 @@ import (
 
 func commerceFixture(t *testing.T, name string) (*callWorld, accountTestKey, *CommerceConfig) {
 	t.Helper()
-	cw := newCallWorld(t, name, 120)
+	return commerceOver(t, newCallWorld(t, name, 120))
+}
+
+// ledgerCommerceFixture is commerceFixture over a ledger world (newLedgerWorld): its
+// capacity is exactly the given seats, for a test about the capacity ledger.
+func ledgerCommerceFixture(t *testing.T, name string, seats int) (*callWorld, accountTestKey, *CommerceConfig) {
+	t.Helper()
+	return commerceOver(t, newLedgerWorld(t, name, seats))
+}
+
+// commerceOver turns commerce on for a call world: the configured-call policy, a
+// registered account and a fresh mock envelope.
+func commerceOver(t *testing.T, cw *callWorld) (*callWorld, accountTestKey, *CommerceConfig) {
+	t.Helper()
 	if cw == nil {
 		return nil, accountTestKey{}, nil
 	}

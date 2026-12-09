@@ -895,6 +895,141 @@ func CalendarOccurrencesInWindowBuild(args CalendarOccurrencesInWindowArgs) stri
 	return b.String()
 }
 
+// CallsCapacity -- Each day's peak load against capacity, for the runbook and for checking a rollout.
+// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, talkLoad, callsLimited, calls?}}]}. A calls limit of 0 means NO limit on calls: then callsLimited is false and calls is left out, so a 0 is never read as a pool already full. days is 1 to 90, from today in UTC, 14 when absent.
+type CallsCapacityArgs struct {
+	Days    int
+	DaysSet bool // set true to send an explicit zero; nonzero values are always sent
+}
+
+// CallsCapacity calls the engine builtin callsCapacity.
+func (qc *QueryClient) CallsCapacity(ctx context.Context, args CallsCapacityArgs) (*Result, error) {
+	call := CallsCapacityBuild(args)
+	return qc.executeNamed(ctx, "callsCapacity", call)
+}
+
+func CallsCapacityBuild(args CallsCapacityArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsCapacity(")
+	if args.DaysSet || args.Days != 0 {
+		b.WriteString("days: ")
+		b.WriteString(fmt.Sprintf("%v", args.Days))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsCapacityAudit -- Give every upcoming booking and every open, admitted call that has no capacity hold its hold: the auditCallsCapacity automation's daily act and a cluster owner's once-after-a-release act.
+// WHY. A hold is written before the row it covers, so a crash leaves a hold the repair removes and never a row that holds nothing, but the ledger is also FILLED by this pass: a booking made and a call opened before the ledger existed hold nothing until it restores their holds. It writes each hold WITHOUT asking whether it fits (the booking was accepted and the call is running; leaving them out would let the next decision overbook the pool) and counts each as a hold_restored capacity event. A call whose opener waits for capacity, a private visit included, holds nothing by design and is given none. Returns {added}.
+// TWO CALLERS ONLY. The engine's own auditCallsCapacity automation at internal origin, or a cluster owner outside a run (the handler's check; the calls part is the surface, not the gate). An operator runs it once right after a release rather than waiting for the 04:50 run.
+type CallsCapacityAuditArgs struct {
+}
+
+// CallsCapacityAudit calls the engine builtin callsCapacityAudit.
+func (qc *QueryClient) CallsCapacityAudit(ctx context.Context, args CallsCapacityAuditArgs) (*Result, error) {
+	call := CallsCapacityAuditBuild(args)
+	return qc.executeNamed(ctx, "callsCapacityAudit", call)
+}
+
+func CallsCapacityAuditBuild(args CallsCapacityAuditArgs) string {
+	_ = args
+	return "builtin callsCapacityAudit()"
+}
+
+// CallsCapacityHolds -- The holds in a window, for diagnosis.
+// CLUSTER OWNER, OUTSIDE A RUN. At most 500, soonest first, with the count of all of them: {holds: [{holdId, kind, sourceId, siteId, generation, startsAt, endsAt, seats, calls, talkLoad, overrun}], total}.
+type CallsCapacityHoldsArgs struct {
+	From string
+	To   string
+}
+
+// CallsCapacityHolds calls the engine builtin callsCapacityHolds.
+func (qc *QueryClient) CallsCapacityHolds(ctx context.Context, args CallsCapacityHoldsArgs) (*Result, error) {
+	call := CallsCapacityHoldsBuild(args)
+	return qc.executeNamed(ctx, "callsCapacityHolds", call)
+}
+
+func CallsCapacityHoldsBuild(args CallsCapacityHoldsArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsCapacityHolds(")
+	b.WriteString("from: ")
+	b.WriteString(quoteMemQL(args.From))
+	if b.Len() > 27 {
+		b.WriteString(", ")
+	}
+	b.WriteString("to: ")
+	b.WriteString(quoteMemQL(args.To))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsCapacityNotify -- Send one capacity notice: the notice automations' act, and nobody else's.
+// CLAIMS the kind under the gate calls.capacity.notice.<kind>, RELEASES it, sends and records: a second replica, or a retry within 30 minutes of a failed send, finds the claim and sends nothing; a send of the kind in the last 4 minutes is refused as recent. Mails the NAMED PRIMARY OWNER (at most 4 emails in 24 hours besides the monthly report; with no such person the notice is settled with nothing sent) and stages the Discord post with stageOutboundRequestToSecret naming the globalSecret CALLS_NOTIFY_DISCORD, never the URL; mention puts the globalVariable CALLS_NOTIFY_DISCORD_MENTION first. Returns {sent, emailed?, discord?, emailCapped?, reason?}; sent false names why (recent, claimed, send_failed, no_notifier).
+type CallsCapacityNotifyArgs struct {
+	Kind       string
+	Subject    string
+	Body       string
+	Mention    bool
+	MentionSet bool // set true to send mention; required because zero-value bool is ambiguous
+	Level      int
+	LevelSet   bool // set true to send an explicit zero; nonzero values are always sent
+}
+
+// CallsCapacityNotify calls the engine builtin callsCapacityNotify.
+func (qc *QueryClient) CallsCapacityNotify(ctx context.Context, args CallsCapacityNotifyArgs) (*Result, error) {
+	call := CallsCapacityNotifyBuild(args)
+	return qc.executeNamed(ctx, "callsCapacityNotify", call)
+}
+
+func CallsCapacityNotifyBuild(args CallsCapacityNotifyArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsCapacityNotify(")
+	b.WriteString("kind: ")
+	b.WriteString(quoteMemQL(args.Kind))
+	if b.Len() > 28 {
+		b.WriteString(", ")
+	}
+	b.WriteString("subject: ")
+	b.WriteString(quoteMemQL(args.Subject))
+	if b.Len() > 28 {
+		b.WriteString(", ")
+	}
+	b.WriteString("body: ")
+	b.WriteString(quoteMemQL(args.Body))
+	if args.MentionSet {
+		if b.Len() > 28 {
+			b.WriteString(", ")
+		}
+		b.WriteString("mention: ")
+		b.WriteString(fmt.Sprintf("%v", args.Mention))
+	}
+	if args.LevelSet || args.Level != 0 {
+		if b.Len() > 28 {
+			b.WriteString(", ")
+		}
+		b.WriteString("level: ")
+		b.WriteString(fmt.Sprintf("%v", args.Level))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsCapacityReport -- What the capacity notices decide from: the numbers, never the decision.
+// ONLY THE TWO NOTICE AUTOMATIONS (notifyCallsCapacity, reportCallsCapacityMonthly) at internal origin, or a cluster owner outside a run (a diagnosis). Reports the installation-wide pool under the envelope of the default commerce destination (the answer names it, as callsCapacity does): per dimension (seats, calls, talk_load) the load now, the peak within the near term and beyond it with its day, the capacity, the refusals counted since the last at-capacity notice, and how long ago each kind of notice last went; the speech worker's reports and the transcribed calls with no lease; the worker credentials ending within 7 days; the busiest day of each of the next 8 weeks; a stale or invalid commerce envelope as `envelope.refused` (data, not a failure: the capacity sections are then empty). The thresholds and the words live in dsl/calls/logic.memql.
+type CallsCapacityReportArgs struct {
+}
+
+// CallsCapacityReport calls the engine builtin callsCapacityReport.
+func (qc *QueryClient) CallsCapacityReport(ctx context.Context, args CallsCapacityReportArgs) (*Result, error) {
+	call := CallsCapacityReportBuild(args)
+	return qc.executeNamed(ctx, "callsCapacityReport", call)
+}
+
+func CallsCapacityReportBuild(args CallsCapacityReportArgs) string {
+	_ = args
+	return "builtin callsCapacityReport()"
+}
+
 // CallsMediaServers -- The media servers rooms are placed on.
 // THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it.
 type CallsMediaServersArgs struct {
@@ -970,6 +1105,9 @@ type CallsPolicySetArgs struct {
 	// How far ahead a call may be booked, in seconds, 0 to 31622400.
 	ScheduleHorizon    int
 	ScheduleHorizonSet bool // set true to send an explicit zero; nonzero values are always sent
+	// How far ahead a booking must fit the installation's capacity, in days, 0 to 60; default 14.
+	CapacityNearTermDays    int
+	CapacityNearTermDaysSet bool // set true to send an explicit zero; nonzero values are always sent
 	// How long a queue entry may go unpolled, in seconds, 10 to 86400, and longer than queuePoll.
 	QueueEntryTtl    int
 	QueueEntryTtlSet bool // set true to send an explicit zero; nonzero values are always sent
@@ -1115,6 +1253,13 @@ func CallsPolicySetBuild(args CallsPolicySetArgs) string {
 		b.WriteString("scheduleHorizon: ")
 		b.WriteString(fmt.Sprintf("%v", args.ScheduleHorizon))
 	}
+	if args.CapacityNearTermDaysSet || args.CapacityNearTermDays != 0 {
+		if b.Len() > 23 {
+			b.WriteString(", ")
+		}
+		b.WriteString("capacityNearTermDays: ")
+		b.WriteString(fmt.Sprintf("%v", args.CapacityNearTermDays))
+	}
 	if args.QueueEntryTtlSet || args.QueueEntryTtl != 0 {
 		if b.Len() > 23 {
 			b.WriteString(", ")
@@ -1141,6 +1286,14 @@ type CallsProcessingLeaseArgs struct {
 	Reset     bool
 	ResetSet  bool // set true to send reset; required because zero-value bool is ambiguous
 	MaxTracks int
+	// The speech manager asking and what it reports, all four or none. The lease is granted only while the manager's leased talk load plus this room's stays within capacityTalkers (whole talkers) and oldestLagMs is under three minutes; a renewal is never refused for it.
+	ManagerId          string
+	CapacityTalkers    int
+	CapacityTalkersSet bool // set true to send an explicit zero; nonzero values are always sent
+	BacklogSeconds     float64
+	BacklogSecondsSet  bool // set true to send an explicit zero; nonzero values are always sent
+	OldestLagMs        int
+	OldestLagMsSet     bool // set true to send an explicit zero; nonzero values are always sent
 }
 
 // CallsProcessingLease calls the engine builtin callsProcessingLease.
@@ -1178,6 +1331,34 @@ func CallsProcessingLeaseBuild(args CallsProcessingLeaseArgs) string {
 	}
 	b.WriteString("maxTracks: ")
 	b.WriteString(fmt.Sprintf("%v", args.MaxTracks))
+	if args.ManagerId != "" {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("managerId: ")
+		b.WriteString(quoteMemQL(args.ManagerId))
+	}
+	if args.CapacityTalkersSet || args.CapacityTalkers != 0 {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("capacityTalkers: ")
+		b.WriteString(fmt.Sprintf("%v", args.CapacityTalkers))
+	}
+	if args.BacklogSecondsSet || args.BacklogSeconds != 0 {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("backlogSeconds: ")
+		b.WriteString(fmt.Sprintf("%v", args.BacklogSeconds))
+	}
+	if args.OldestLagMsSet || args.OldestLagMs != 0 {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("oldestLagMs: ")
+		b.WriteString(fmt.Sprintf("%v", args.OldestLagMs))
+	}
 	b.WriteString(")")
 	return b.String()
 }
@@ -1229,6 +1410,8 @@ func CallsProcessingPublishBuild(args CallsProcessingPublishArgs) string {
 // CallsProcessingRooms -- Operator-only bounded discovery for explicitly configured worker sites.
 type CallsProcessingRoomsArgs struct {
 	SiteId string
+	// The cursor of the previous page, from this answer's own cursor field.
+	Cursor string
 }
 
 // CallsProcessingRooms calls the engine builtin callsProcessingRooms.
@@ -1242,6 +1425,13 @@ func CallsProcessingRoomsBuild(args CallsProcessingRoomsArgs) string {
 	b.WriteString("builtin callsProcessingRooms(")
 	b.WriteString("siteId: ")
 	b.WriteString(quoteMemQL(args.SiteId))
+	if args.Cursor != "" {
+		if b.Len() > 29 {
+			b.WriteString(", ")
+		}
+		b.WriteString("cursor: ")
+		b.WriteString(quoteMemQL(args.Cursor))
+	}
 	b.WriteString(")")
 	return b.String()
 }
@@ -1350,6 +1540,22 @@ func CallsReportReviewBuild(args CallsReportReviewArgs) string {
 	return b.String()
 }
 
+// CallsReservationBackfill -- Give every upcoming configured booking a reserve where its payer's available balance covers it (rollout of paid reservations, design 2026-11-30-calls-capacity.md "Paid reservations").
+// THE CLUSTER OWNER'S, ONE-TIME ACT. Refused for anyone but a cluster owner and for any call inside a run. A booking made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE, so the answer is its only record: {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]} (left names the first 100). Running it again reserves what has since become affordable and changes nothing else.
+type CallsReservationBackfillArgs struct {
+}
+
+// CallsReservationBackfill calls the engine builtin callsReservationBackfill.
+func (qc *QueryClient) CallsReservationBackfill(ctx context.Context, args CallsReservationBackfillArgs) (*Result, error) {
+	call := CallsReservationBackfillBuild(args)
+	return qc.executeNamed(ctx, "callsReservationBackfill", call)
+}
+
+func CallsReservationBackfillBuild(args CallsReservationBackfillArgs) string {
+	_ = args
+	return "builtin callsReservationBackfill()"
+}
+
 // CallsSiteEnable -- Turn the calls capability on or off for a deployable.
 // A WRITE OF THE SITE'S `calls` FIELD AS THE PERSON ASKING, through updateSiteCalls, so the engine judges it as any write of theirs: the part, the deployable's organization (whose calls part the change asks, validateOrganizationSensitiveChanges) and the site's own row tier. Turning calls on needs a deployable with an owner, because every call's rows belong to the owner; turning them off does not. Returns {siteId, calls}.
 type CallsSiteEnableArgs struct {
@@ -1409,6 +1615,72 @@ func CallsTestKeyCreateBuild(args CallsTestKeyCreateArgs) string {
 	}
 	b.WriteString(")")
 	return b.String()
+}
+
+// CallsWorkerCredentialCreate -- A person's own signed-in session only: the credential's token is shown ONCE in the reply and exists nowhere else, so a run (whose journal would keep it), the operator credential, a connector and any machine are refused. The caller's STORED role must be owner, read fresh (a session's claim of it does not count), and they must hold `execute app:deployables/calls`.
+type CallsWorkerCredentialCreateArgs struct {
+	// The owner's name for the worker, 1 to 64 characters.
+	Label string
+	// Days until it expires, 1 to 90. Absent means 90.
+	ExpiresInDays    int
+	ExpiresInDaysSet bool // set true to send an explicit zero; nonzero values are always sent
+}
+
+// CallsWorkerCredentialCreate calls the engine builtin callsWorkerCredentialCreate.
+func (qc *QueryClient) CallsWorkerCredentialCreate(ctx context.Context, args CallsWorkerCredentialCreateArgs) (*Result, error) {
+	call := CallsWorkerCredentialCreateBuild(args)
+	return qc.executeNamed(ctx, "callsWorkerCredentialCreate", call)
+}
+
+func CallsWorkerCredentialCreateBuild(args CallsWorkerCredentialCreateArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsWorkerCredentialCreate(")
+	b.WriteString("label: ")
+	b.WriteString(quoteMemQL(args.Label))
+	if args.ExpiresInDaysSet || args.ExpiresInDays != 0 {
+		if b.Len() > 36 {
+			b.WriteString(", ")
+		}
+		b.WriteString("expiresInDays: ")
+		b.WriteString(fmt.Sprintf("%v", args.ExpiresInDays))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsWorkerCredentialRevoke -- Revoke one speech worker credential: a worker holding it stops at its next call. Idempotent.
+type CallsWorkerCredentialRevokeArgs struct {
+	CredentialId string
+}
+
+// CallsWorkerCredentialRevoke calls the engine builtin callsWorkerCredentialRevoke.
+func (qc *QueryClient) CallsWorkerCredentialRevoke(ctx context.Context, args CallsWorkerCredentialRevokeArgs) (*Result, error) {
+	call := CallsWorkerCredentialRevokeBuild(args)
+	return qc.executeNamed(ctx, "callsWorkerCredentialRevoke", call)
+}
+
+func CallsWorkerCredentialRevokeBuild(args CallsWorkerCredentialRevokeArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin callsWorkerCredentialRevoke(")
+	b.WriteString("credentialId: ")
+	b.WriteString(quoteMemQL(args.CredentialId))
+	b.WriteString(")")
+	return b.String()
+}
+
+// CallsWorkerCredentials -- The owner's list of speech worker credentials: label, minter, expiry, revocation and first use, never a token or digest.
+type CallsWorkerCredentialsArgs struct {
+}
+
+// CallsWorkerCredentials calls the engine builtin callsWorkerCredentials.
+func (qc *QueryClient) CallsWorkerCredentials(ctx context.Context, args CallsWorkerCredentialsArgs) (*Result, error) {
+	call := CallsWorkerCredentialsBuild(args)
+	return qc.executeNamed(ctx, "callsWorkerCredentials", call)
+}
+
+func CallsWorkerCredentialsBuild(args CallsWorkerCredentialsArgs) string {
+	_ = args
+	return "builtin callsWorkerCredentials()"
 }
 
 // CampaignActivateEmailRule -- Generate an event-email rule's automation construct and arm it (memql#4829). The generator is a DETERMINISTIC template over the rule's form -- the LLM authoring path stays off, because a rule that mails strangers is not a place for a model to improvise and a deterministic generator is one a person can read the output of. The generated .memql goes through the ordinary authoring pipeline: bundle, validate, activate. Activation takes effect IMMEDIATELY rather than at next boot. The rule row records the bundle and construct it produced; on refusal it records the engine's own sentence on lastError and the rule goes to 'failed' rather than silently staying draft.

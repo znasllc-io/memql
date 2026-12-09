@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -162,21 +163,89 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	invoke, closeConnection, err := connect(ctx, cfg)
+	invoke, closeConnection, final, err := connect(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Worker bridge connection failed; verify the configured service and credential.")
 		return 1
 	}
+	// The SDK redials a dropped stream; when its budget is spent (a revoked or expired
+	// credential never gets back in) the connection is FINISHED and this process ends at
+	// once with a non-zero status so its supervisor restarts it, instead of answering
+	// request_failed for ever. It ends the process directly because closing os.Stdin does not
+	// wake a read blocked on a pipe: with stdin idle the loss would otherwise go unnoticed
+	// until the next request, answered with a stray line. Nothing is written to stdout.
+	// Tested through a real idle pipe: TestBridgeProcessExitsOnLossWithIdleStdin.
+	stopWatching := watchLoss(ctx, final)
 	defer closeConnection()
-	// Cancellation also interrupts an idle pipe; the SDK owns cancellation of an
-	// in-flight RPC. The caller restarts after failure, without replaying results.
-	interruptRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
+	defer stopWatching()
+	// Cancellation (SIGINT/SIGTERM) closes stdin, which ends a read on a file or a tty but does
+	// NOT wake a read blocked on an idle pipe; so after a short grace the process ends itself
+	// (interruptOnCancel), whatever stdin is doing. A lost connection does not rely on this:
+	// watchLoss above ends the process on its own. The SDK owns cancellation of an in-flight
+	// RPC. The caller restarts after failure, without replaying results.
+	interruptRead := interruptOnCancel(ctx)
 	defer interruptRead()
-	if err = serve(ctx, os.Stdin, os.Stdout, invoke); err != nil && ctx.Err() == nil {
+	err = serve(ctx, os.Stdin, os.Stdout, invoke)
+	if err != nil && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "Worker bridge input or output closed unexpectedly.")
 		return 1
 	}
 	return 0
+}
+
+// stdinGrace is how long a cancelled bridge gives the serve loop to finish by itself (a read on
+// a file or a tty returns once stdin is closed) before the process ends. A variable so a test
+// can shorten it.
+var stdinGrace = 2 * time.Second
+
+// interruptOnCancel closes stdin when ctx is cancelled and, if the process is still running
+// stdinGrace later, ends it with status 0 through exitProcess: closing stdin does not wake a
+// read blocked on an idle pipe, so SIGTERM with nothing to read used to leave the bridge
+// running until the next line arrived (final review M10). Status 0 is the clean end the
+// loop's own return gives, since a signal is the supervisor's request and no failure. The
+// returned stop disarms it. Tested through a real idle pipe and a real SIGTERM:
+// TestBridgeProcessEndsOnSIGTERMWithIdleStdin.
+func interruptOnCancel(ctx context.Context) (stop func() bool) {
+	return context.AfterFunc(ctx, func() {
+		_ = os.Stdin.Close()
+		time.Sleep(stdinGrace)
+		exitProcess(0)
+	})
+}
+
+// exitProcess ends the process on a lost connection. It is a variable only as a seam; no
+// test replaces it: TestBridgeProcessExitsOnLossWithIdleStdin runs a child process through the
+// real os.Exit and checks the exit status.
+var exitProcess = os.Exit
+
+// watchLoss ends the process (status 1, one line on stderr) when final closes before the
+// returned stop is called.
+func watchLoss(ctx context.Context, final <-chan struct{}) (stop func()) {
+	return superviseConnection(ctx, final, func() {
+		fmt.Fprintln(os.Stderr, "Worker bridge connection ended after its reconnect budget; check the credential and the service.")
+		exitProcess(1)
+	})
+}
+
+// superviseConnection calls onLost once if final closes before the returned stop is called
+// (stop is called before the bridge closes the connection itself, whose own close also closes
+// final and is not a loss).
+func superviseConnection(ctx context.Context, final <-chan struct{}, onLost func()) (stop func()) {
+	stopped := make(chan struct{})
+	var once sync.Once
+	go func() {
+		select {
+		case <-final:
+			select {
+			case <-stopped:
+			default:
+				onLost()
+			}
+		case <-stopped:
+		case <-ctx.Done():
+		}
+	}()
+	return func() { once.Do(func() { close(stopped) }) }
 }
 
 func main() { os.Exit(run()) }

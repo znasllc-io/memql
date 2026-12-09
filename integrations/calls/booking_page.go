@@ -189,6 +189,30 @@ func (s *Service) hostBookingPage(ctx context.Context, site callrules.SiteRef, t
 	return out, nil
 }
 
+// pageCallConfiguration is the call a booking-page meeting type books for a duration: an
+// adults-only call of the type's seats, an Insights call when it names a Skill or
+// transcribes (design 2026-11-29-transcripts section 1; the page's terms were fixed at
+// publish). Slots, bookings and moves all price the same configuration.
+func pageCallConfiguration(offer callrules.BookingType, minutes int) callrules.CallConfiguration {
+	cfg := callrules.CallConfiguration{ParticipantLimit: offer.Seats(), DurationMinutes: minutes, ParticipationMode: "adults_only", RateVersion: callrules.PreviewRateVersion}
+	if offer.SkillID != "" || offer.Transcription {
+		cfg.Insights = true
+		cfg.RateVersion = callrules.GuidanceRateVersion
+	}
+	cfg.Transcription = offer.Transcription
+	return cfg
+}
+
+// hostNotTakingBookings is what a visitor to a booking page is told when the host's
+// funding cannot carry a booking (the host pays, booking_reserve.go): never "insufficient
+// balance", which would tell a stranger about the host's money. Every other error passes.
+func hostNotTakingBookings(err error) error {
+	if err != nil && callrules.ReasonOf(err) == "insufficient_balance" {
+		return fundingConflict("host_not_taking_bookings")
+	}
+	return err
+}
+
 func pageTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func pageManageToken(pepper []byte, site, id string) string {
 	return id + "." + callrules.HistoryDigest(pepper, "booking-page-manage", site, id)
@@ -243,6 +267,11 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	locks := []string{accountGate(key), keyGate(key)}
 	if id != "" {
 		locks = append(locks, bookingGate(id))
+	}
+	if req.Action == "book" || req.Action == "move" || req.Action == "cancel" {
+		// A booking, a move and a cancel read or change the capacity ledger, whose
+		// decisions all run under the cluster-wide admission gate (capacity.go).
+		locks = append(locks, commerceGlobalGate)
 	}
 	var release func()
 	if req.Action == "book" || req.Action == "move" {
@@ -354,7 +383,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}
 	policy, err := s.publicBookingPayer(ctx, site, key)
 	if err != nil {
-		return out, err
+		return out, hostNotTakingBookings(err)
 	}
 	settings := page.Settings
 	if req.Action == "page" {
@@ -392,6 +421,29 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		return out, err
 	}
 	if req.Action == "slots" {
+		// The host pays for what is booked on their page (booking_reserve.go), so a type
+		// whose maximum cost the host's available balance does not cover lists no slots.
+		// The visitor is told only that the host is not taking bookings now, never why
+		// and never a balance. Near-term slots that would land in a full time are then
+		// left out (slotsThatFit). A booking and a move are decided again, at the write,
+		// under the same gates, so a list is a courtesy and never a promise.
+		for _, offer := range settings.Types {
+			if offer.ID != req.TypeID {
+				continue
+			}
+			available, err := s.availableExcept(ctx, site, key, id)
+			if err != nil {
+				return out, err
+			}
+			cfg := pageCallConfiguration(offer, req.DurationMinutes)
+			if available < bookingReserve(cfg) {
+				return out, fundingConflict("host_not_taking_bookings")
+			}
+			slots, err = s.slotsThatFit(ctx, site.SiteID, id, now, slots, req.DurationMinutes, callrules.ConfiguredLoad(cfg), policy)
+			if err != nil {
+				return out, err
+			}
+		}
 		out.Slots = make([]string, 0, len(slots))
 		for _, instant := range slots {
 			out.Slots = append(out.Slots, pageTime(instant))
@@ -424,14 +476,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 	}
 	meta.TimeZone = req.TimeZone
 	meta.ReceiptStamp = s.now().UTC()
-	cfg := callrules.CallConfiguration{ParticipantLimit: meta.Offer.Seats(), DurationMinutes: req.DurationMinutes, ParticipationMode: "adults_only", RateVersion: callrules.PreviewRateVersion}
-	if meta.Offer.SkillID != "" || meta.Offer.Transcription {
-		cfg.Insights = true
-		cfg.RateVersion = callrules.GuidanceRateVersion
-	}
-	// A transcribed meeting type (design 2026-11-29-transcripts section 1) books
-	// an Insights call with transcription; the page's terms were fixed at publish.
-	cfg.Transcription = meta.Offer.Transcription
+	cfg := pageCallConfiguration(meta.Offer, req.DurationMinutes)
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return out, err
@@ -442,7 +487,7 @@ func (s *Service) guestBookingPage(ctx context.Context, site callrules.SiteRef, 
 		return out, fundingConflict("slot_unavailable")
 	}
 	if err != nil {
-		return out, err
+		return out, hostNotTakingBookings(err)
 	}
 	changed = true
 	return s.pageConfirmation(ctx, site, pepper, *b, meta)

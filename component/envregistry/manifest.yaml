@@ -1750,6 +1750,11 @@ variables:
     scope: node
     optional: true
     description: "How many seats the calls media server carries, a positive whole number, for room placement. One of the eight MEMQL_CALLS_MEDIA_* values, set all or none."
+  - name: MEMQL_CALLS_TRANSCRIPTION_TALKERS
+    component: calls
+    scope: node
+    optional: true
+    description: "How many talkers the speech worker can transcribe at once, a non-negative decimal with at most two decimals (16.5; unset is 0). The transcription capacity the calls capacity ledger holds a booking to. A bad value refuses the boot of any node running the calls plug-in."
   - name: MEMQL_CALLS_MEDIA_API_KEY
     component: calls
     scope: node

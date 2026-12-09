@@ -76,7 +76,14 @@ func (s *Service) commerceHostAllowed(ctx context.Context, site callrules.SiteRe
 // Historical calls conservatively consume their full quote until accounting
 // reconciliation can prove a smaller business cost. We prefer closing admission
 // to estimating missing costs from optimistic revenue.
-func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verificationCost, callCost, incomingCents int64, participants int) error {
+//
+// IT DECIDES MONEY ONLY: the call budget, the verification budget and the business
+// reserve. How many calls may be open and how many people may be in them is the capacity
+// ledger's (capacity.go capacityOn reads MaxOpenCalls and MaxParticipants into the pool's
+// calls and seats), decided over the time a call holds rather than over the rooms open
+// now, so a start beyond them waits in line or is offered other times instead of being
+// refused call_capacity (capacity_open.go).
+func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verificationCost, callCost, incomingCents int64) error {
 	if err := c.admission(s.now()); err != nil {
 		return err
 	}
@@ -120,7 +127,6 @@ func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verifi
 		return err
 	}
 	var callTotal int64
-	open, people := 0, 0
 	for _, r := range rooms {
 		if r.open() && (r.FundingMode != usageMeteredMode || r.FundingMaxPeople < 1 || r.UsageConfig == "" || r.UsageReservedCents <= 0) {
 			return accountRefusal("unmetered_commitment")
@@ -128,12 +134,8 @@ func (s *Service) commerceCapacity(ctx context.Context, c CommerceConfig, verifi
 		if r.FundingMode == usageMeteredMode && r.UsageReservedCents > 0 {
 			callTotal += (r.UsageReservedCents*c.FulfillmentReserveBPS + 9999) / 10000
 		}
-		if r.open() {
-			open++
-			people += r.FundingMaxPeople
-		}
 	}
-	if callCost > 0 && (open >= c.MaxOpenCalls || participants > c.MaxParticipants-people || callTotal > c.CallBudgetCents-callCost) {
+	if callCost > 0 && callTotal > c.CallBudgetCents-callCost {
 		return accountRefusal("call_capacity")
 	}
 	if c.AvailableCashCents-c.ProtectedCents-c.FixedCents-liability-verificationTotal-callTotal < verificationCost+callCost {
@@ -169,7 +171,7 @@ func (s *Service) commerceOpeningAllowed(ctx context.Context, site callrules.Sit
 		}
 	}
 	cost := (callrules.PreviewReservation(*cfg)*c.FulfillmentReserveBPS + 9999) / 10000
-	return s.commerceCapacity(ctx, c, 0, cost, 0, cfg.ParticipantLimit)
+	return s.commerceCapacity(ctx, c, 0, cost, 0)
 }
 func (s *Service) commerceRegistrationAllowed(ctx context.Context, siteID string) error {
 	c := s.commerceConfig(siteID)
@@ -190,7 +192,7 @@ func (s *Service) commerceRegistrationAllowed(ctx context.Context, siteID string
 	// none. A closed admission window (asked above and again in
 	// commerceCapacity), the account cap, an open unmetered commitment and the
 	// business reserve still refuse it.
-	return s.commerceCapacity(ctx, c, 0, 0, 0, 0)
+	return s.commerceCapacity(ctx, c, 0, 0, 0)
 }
 func commerceSnapshot(v *commerceState, c CommerceConfig, canHost bool) *callrules.AccountLifecycle {
 	out := &callrules.AccountLifecycle{Mode: string(c.Mode), Adult: v.Adult, MinimumTopUpCents: 1000, SavedPaymentMethod: v.CustomerID != "" && v.PaymentMethodID != ""}

@@ -186,6 +186,11 @@ func (v *Verifier) VerifyBearer(ctx context.Context, token string) (*VerifiedCla
 	if token == "" {
 		return nil, errors.New("verifier: empty bearer token")
 	}
+	// A speech worker's credential (calls capacity Task E10) is admitted only by its own
+	// stream scheme; as a Bearer it is refused here, on every node and every surface.
+	if strings.HasPrefix(token, auth.CallsWorkerTokenPrefix) {
+		return nil, errors.New("verifier: a calls worker credential is not a bearer token")
+	}
 	if strings.HasPrefix(token, "mql_test_") {
 		if v.roleTests == nil {
 			return nil, errors.New("verifier: role testing is not configured")

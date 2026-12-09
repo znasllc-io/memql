@@ -9,8 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/uptrace/bun"
 	"github.com/znasllc-io/memql/component/memql"
 	"github.com/znasllc-io/memql/component/secret"
 	"github.com/znasllc-io/memql/integrations/email"
@@ -64,12 +66,19 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
+		talkers, err := TranscriptionTalkersFromEnv(os.Getenv)
+		if err != nil {
+			return nil, err
+		}
 		integration := New(Deps{
-			Engine:              engineAdapter{pctx.Engine},
-			GateDB:              pctx.GateDB,
-			ResolveSystemSecret: pctx.ResolveSystemSecret,
-			Logger:              pctx.Logger,
-			MailSender:          mailSenderFor(pctx.Engine),
+			TranscriptionTalkers:  talkers,
+			Engine:                engineAdapter{pctx.Engine},
+			GateDB:                pctx.GateDB,
+			BunDB:                 pctx.BunDB,
+			ResolveSystemSecret:   pctx.ResolveSystemSecret,
+			ResolveSystemVariable: pctx.ResolveSystemVariable,
+			Logger:                pctx.Logger,
+			MailSender:            mailSenderFor(pctx.Engine),
 		})
 		if !present {
 			return integration, nil
@@ -89,6 +98,16 @@ type engineAdapter struct{ engine memql.IntegrationEngineAccess }
 
 func (a engineAdapter) Execute(ctx context.Context, query string) (any, error) {
 	return a.engine.Execute(ctx, query)
+}
+
+// StoredRoleIsOwner is the engine's read of a person's STORED role, which the speech worker
+// credential's mint gate asks (worker_credential.go). An engine that cannot answer is no owner:
+// the gate fails closed.
+func (a engineAdapter) StoredRoleIsOwner(ctx context.Context, userID string) (bool, error) {
+	if reader, ok := a.engine.(storedOwnerReader); ok {
+		return reader.StoredRoleIsOwner(ctx, userID)
+	}
+	return false, nil
 }
 
 // RecordedAccountOfRow is the engine's own read of the account a row records, which the
@@ -120,14 +139,21 @@ func engineReady(engine memql.IntegrationEngineAccess) <-chan struct{} {
 // the installation's email sender for the integration's own service (mailSenderFor); nil
 // means that service sends no mail, which is a test's choice, never production's.
 type Deps struct {
-	Engine              Engine
-	GateDB              func() *sql.DB
+	Engine Engine
+	GateDB func() *sql.DB
+	// BunDB is the capacity ledger's database (PluginContext.BunDB); nil means none.
+	BunDB               func() *bun.DB
 	ResolveSystemSecret func(ctx context.Context, name string) (string, error)
-	Logger              *slog.Logger
-	Random              io.Reader
-	Now                 func() time.Time
-	NewMediaBackend     func(server MediaServer, credential MediaCredential) (MediaBackend, error)
-	MailSender          func() email.Sender
+	// ResolveSystemVariable reads a global variable: the capacity notices' Discord mention.
+	ResolveSystemVariable func(ctx context.Context, name string) (string, error)
+	Logger                *slog.Logger
+	Random                io.Reader
+	Now                   func() time.Time
+	NewMediaBackend       func(server MediaServer, credential MediaCredential) (MediaBackend, error)
+	MailSender            func() email.Sender
+	// TranscriptionTalkers is the speech worker's capacity in hundredths of a talker
+	// (TranscriptionTalkersFromEnv); 0 is none.
+	TranscriptionTalkers int
 }
 
 // integrationsByName is the engine's lookup of another integration by name, nil-safe on the
@@ -196,6 +222,20 @@ type Integration struct {
 	random  io.Reader
 	clock   func() time.Time
 	service *Service
+
+	// workerPepperCache is the decoded key pepper, held once read (workerPepper).
+	workerPepperMu    sync.Mutex
+	workerPepperCache []byte
+
+	// afterWorkerRead is a test seam only (nil in production): called by ResolveWorkerCredential
+	// between reading a credential's row and stamping its first use, so a test can make a
+	// revocation land in exactly that window (TestRevocationRacingTheFirstOpenIsNotAdmitted).
+	afterWorkerRead func()
+
+	// noticeSend is what mails a capacity notice (SetCapacityNotifier); resolveVariable reads
+	// the Discord mention variable (Deps.ResolveSystemVariable). Both may be absent.
+	noticeSend      notifierHolder
+	resolveVariable func(ctx context.Context, name string) (string, error)
 }
 
 // New builds the integration, and the calls service over the same store, gate pool,
@@ -207,8 +247,12 @@ func New(d Deps) *Integration {
 		logger: d.Logger,
 		random: d.Random,
 		clock:  d.Now,
+
+		resolveVariable: d.ResolveSystemVariable,
 	}
 	i.store.platformDB = d.GateDB
+	i.store.ledgerDB = d.BunDB
+	i.store.now = i.now
 	if i.logger == nil {
 		i.logger = slog.Default()
 	}
@@ -225,9 +269,10 @@ func New(d Deps) *Integration {
 	}
 	i.service = &Service{
 		lifecycle: &lifecycleScans{},
+		repair:    &repairState{},
 		store:     i.store, gateDB: i.gateDB, pepper: i.pepper, random: i.random, testerCodes: siteaccess.NewGraphStore(d.Engine),
 		now: i.now, media: media, logger: i.logger, guestRetirement: &guestRetirementScan{}, portraitMaintenance: &portraitMaintenanceState{},
-		invitationSender: d.MailSender,
+		invitationSender: d.MailSender, talkLoad: d.TranscriptionTalkers,
 	}
 	return i
 }
@@ -290,9 +335,68 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			ArgsSchema:  policySetArgsSchema(),
 		},
 		{
+			Name:        "workerCredentialCreate",
+			Description: "Mint a speech worker credential (mql_cwk_...). A person's own session holding the stored owner role, outside runs. The token is returned once and never stored.",
+			Handler:     i.handleWorkerCredentialCreate,
+			ArgsSchema: map[string]string{
+				"label":         "string (required) -- the owner's name for the worker, 1 to 64 characters.",
+				"expiresInDays": "integer (optional) -- 1 to 90; absent means 90.",
+			},
+		},
+		{
+			Name:        "workerCredentials",
+			Description: "List speech worker credentials, never a token or digest. Owner only, in a person's own session.",
+			Handler:     i.handleWorkerCredentials,
+		},
+		{
+			Name:        "workerCredentialRevoke",
+			Description: "Revoke a speech worker credential; the worker stops at its next call. Owner only, in a person's own session.",
+			Handler:     i.handleWorkerCredentialRevoke,
+			ArgsSchema:  map[string]string{"credentialId": "string (required) -- the credential to revoke."},
+		},
+		{
 			Name:        "mediaServers",
 			Description: "The active media servers rooms are placed on, one row each, never a credential or the name of the secret holding one.",
 			Handler:     i.handleMediaServers,
+		},
+		{
+			Name:        "reservationBackfill",
+			Description: "Reserve the maximum cost of every upcoming configured booking that has none, where the payer's available balance covers it, soonest first. A cluster owner's act, refused inside a run. Returns {reserved, left}: the bookings the balance did not cover, left as they were.",
+			Handler:     i.handleReservationBackfill,
+		},
+		{
+			Name:        "capacityAudit",
+			Description: "The daily capacity audit: give every upcoming booking and every open, admitted call that has no hold its hold, even past capacity, and report each. A cluster owner's act outside a run, and the engine's own auditCallsCapacity automation's. Returns {added}.",
+			Handler:     i.handleCapacityAudit,
+		},
+		{
+			Name:        "capacity",
+			Description: "Each of the next days' peak load per dimension against the installation's capacity, under the default destination's commerce envelope. A cluster owner's read outside a run.",
+			Handler:     i.handleCapacity,
+			ArgsSchema:  map[string]string{"days": "integer optional -- how many UTC days from today, 1 to 90; 14 when absent."},
+		},
+		{
+			Name:        "capacityHolds",
+			Description: "The capacity holds in a window, for diagnosis: at most 500, soonest first. A cluster owner's read outside a run.",
+			Handler:     i.handleCapacityHolds,
+			ArgsSchema: map[string]string{
+				"from": "string (required) -- RFC 3339, the start of the window.",
+				"to":   "string (required) -- RFC 3339, the end of the window, at most 62 days after from.",
+			},
+		},
+		{
+			Name:        "capacityReport",
+			Description: "What the capacity notices decide from: the installation's pool under the default destination's envelope, peaks now, in the near term and beyond, event counts, the speech worker's reports, credentials about to expire, the look-ahead, and how long ago each kind of notice last went. Only the notice automations, or a cluster owner outside a run.",
+			Handler:     i.handleCapacityReport,
+		},
+		{
+			Name:        "capacityNotify",
+			Description: "Send one capacity notice: claim its kind under a gate, mail the named primary owner (at most 4 a day besides the monthly report) and stage the Discord post, then record it. Only the notice automations run it.",
+			Handler:     i.handleCapacityNotify,
+			ArgsSchema: map[string]string{
+				"kind": "string (required)", "subject": "string (required)", "body": "string (required)",
+				"mention": "boolean optional", "level": "integer optional -- the level a hot notice reached.",
+			},
 		},
 		{
 			Name:        "reconcile",

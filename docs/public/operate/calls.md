@@ -189,7 +189,9 @@ its media server, in this order:
    or unlocks the call.
 6. A media server carries the seats `MEMQL_CALLS_MEDIA_SEATS` gives it, across every call
    on it. With none free, a join takes a place in the server's line (`queue`, reason
-   `capacity`). The line drains by class -- people joining a call already running, then
+   `capacity`). A call whose opener still waits for the capacity ledger lets nobody in
+   ([Opening a call holds capacity](#opening-a-call-holds-capacity)): every join waits
+   with the opener, in the same line. The line drains by class -- people joining a call already running, then
    booked calls that are due, then new calls -- and by arrival within a class. A waiter
    polls (`GET /queue`) every `queuePoll` (3 seconds), keeps its place for
    `queueEntryTtl` (10 minutes) after its last poll, and is let in on its own poll, the
@@ -221,12 +223,375 @@ MemQL opens the call's media room again, with the call's limits (`maxPeople` +
 after a restart gets a room that exists. A media server that cannot open the room hands
 out no pass, and the seat keeps its place for the next ask.
 
+### Opening a call holds capacity
+
+Opening a call takes its share of the capacity ledger (`calls_capacity_holds`, the ledger
+[bookings hold](#booking-holds-capacity)) before its room is written, under the cluster-wide
+admission gate every booking decision holds, so two replicas never both take the last of
+it. **The ledger is the one limit on how many calls are open and how many seats they
+take**: the seats of every media server not removed, the speech worker's talk load
+(`MEMQL_CALLS_TRANSCRIPTION_TALKERS`) and, on a deployable whose commerce is on, the
+admission envelope's `MAX_OPEN_CALLS` and `MAX_PARTICIPANTS`
+([Admission configuration](#admission-configuration)). Commerce admission decides money
+only: the call budget and the business reserve. A deployable's limits are read for each
+decision; an envelope that is invalid or stale refuses the decision with its own reason
+and is never read as "no limit".
+
+**What a call holds**, from its opening for its length:
+
+- a configured call: its configuration's seats, one call and, when transcribed, its talk
+  load, for its configured minutes;
+- a call with no configuration: the deployable's room (`maxPeople` plus `maxAgents`
+  seats) and one call, for its booking's length when it is a booked call, 180 minutes for a
+  usage preview, and otherwise a day. Such a call has no end of its own, so the hold repair
+  keeps its hold ahead of it while the room is open (see "Keeping the ledger true" below);
+- a private room's visit: its configuration's seats (its `ParticipantLimit`) and one call.
+
+The hold goes after the room row says the call ended; a removal that fails is logged.
+Stopping a call's transcript sets its talk load to 0 for the rest of the call. Both are
+best effort for the same reason: a hold left behind over-counts until the repair pass
+removes it ([Keeping the ledger true](#keeping-the-ledger-true)), and never lets more in
+than the ledger carries.
+
+**A booked call always opens.** Its booking has held its time since it was made, so what
+filled the pool since (a server's seats lowered, another booked call opened late) is no
+reason to refuse the call its booking promised. Its room's hold replaces the booking's:
+written before the room, the booking's removed after. A call opened late still runs its
+whole length from its opening, so its hold can reach past the booked end; when that part
+does not fit beside the other holds, the hold is written anyway and marked `overrun`, and
+an `overrun` capacity event is counted for the dimension that was short. A booked call is
+still refused for money or admission, by the checks before this one.
+
+**An instant start gets one of four answers:**
+
+1. **Larger than the whole installation** (it would not fit with nothing else running):
+   `409` `capacity_full` with `resource`. No wait would let it in, so it is not queued.
+   When talk load alone is short and the call is transcribed, the one alternative is the
+   same call now without transcription.
+2. **It fits** for its whole length beside the holds and the claims of the openers
+   waiting ahead of it: its hold is written before its room, and it starts as before.
+3. **It fits now, but only for a shorter call** (10 minutes or a multiple of 15):
+   `409` `capacity_reserved` with `resource`, `fitsNowMinutes`, up to three
+   `alternatives` (the next 15-minute steps at which the whole call can be booked, its
+   hold opening ten minutes early) and `retryAfterMs`. Nothing is opened or held. A
+   private visit and an agent's camera watch cannot be booked and take their length from
+   the saved room, so they are offered the next times the whole visit fits if it is started
+   then, and never a shorter configuration. A call with no configured length is offered no
+   `alternatives`, `retryAfterMs` alone (below).
+4. **Nothing is free for even 10 minutes**: the room opens with no hold, marked
+   `capacityWaiting`, and its opener waits in the capacity line (`queue`, reason
+   `capacity`, `resource` naming what is short, `position`, `retryAfterMs` and up to three
+   `alternatives`, the next times the whole call fits: below). A `start_waited` capacity
+   event is counted once, at the opening, never on a poll. An agent's camera watch is the
+   exception: nobody would wait for it, so it is refused `409` `capacity_full` with
+   `retryAfterMs`, and it opens nothing and sets nothing aside (the agent's delegated
+   operation stays reserved for a retry of the same operation).
+
+A plain start answers the wait in its own reply. A configured start and a private visit
+answer through the opener's poll that follows, with the same fields. An owner entering a
+visit waits like any opener.
+
+**What a waiting opener is offered.** The opener's own answer, at the opening and on every
+poll of its own, carries up to three `alternatives`, each `{startsAt, minutes,
+transcription}` as on a capacity refusal: the next times its whole call fits, searched as a
+refusal's are, in 15-minute steps over the next 14 days and never past the deployable's
+`scheduleHorizon`, beside every hold the search can meet and what the openers ahead of it
+in the line would take. A call that can be booked is offered the times it can be booked,
+its hold opening ten minutes early as a booking's does; a private visit, which cannot be
+booked, is offered the times its whole visit fits if it is started then. The holds are read
+once the decision is made and its gates released, so an offer can be a moment out of date,
+and a booking made from one is judged again. When they cannot be read, the answer carries
+no `alternatives` and is otherwise the same. Nobody else's answer carries any, and neither
+does an opener the ledger has room for that waits only for a media seat (below).
+
+**A call with no configured length is offered no times**, on its `capacity_reserved`
+refusal and on its waiting answer, which carry `retryAfterMs` alone. Such a call (a plain
+start, with no configuration) holds a day, or a usage preview's 180 minutes: a length
+nobody chose, and a day is longer than any call a deployable lets anybody book
+(`maxScheduledMinutes`, 480 minutes by default), so times to book it at would name a call
+the booking refuses.
+
+**Starting without transcription instead.** `resource` names the first dimension that is
+short over the call's whole length, asking seats first, then calls, then talk load, so a
+`talk_load` wait means the seats and the calls fit. The first alternative offered to such
+an opener of a transcribed call is the same call now without transcription (`startsAt`
+now, `transcription` false). A page that offers it takes it in place, in the same call,
+with the host control that stops transcription, sent while the opener waits:
+
+1. `POST /host` with `{"action":"stop_transcription"}` on the opener's session. It answers
+   `204` as it does in a running call: the call's transcript is stopped for good, and since
+   a waiting call holds nothing, what the stop changes for capacity is that the call's talk
+   load is no longer counted.
+2. The opener's next `GET /queue` is judged without transcription: when its seats and its
+   call fit, as a `talk_load` wait says they did, and its media server has a seat, it
+   answers `admit` with a pass, and the call's hold is written from then, for its length,
+   with no talk load. Otherwise it answers the capacity wait as before, for the resource
+   still short, and any `alternatives` it carries are times to book the call without
+   transcription.
+
+Everything else about the call stays as it was: its links, its configuration, its guests
+already waiting in it (they come in by their own polls once the opener is in, as always),
+and the money set aside for it, so nothing is set aside again and nothing is refused
+`key_in_call`. Its transcription stops as a running call's does when its host stops it
+([Transcribed calls](#transcribed-calls)): nothing is transcribed, a later join asks for no
+transcript agreement, and every seat's session shows `transcript.status: "stopped"` once it
+is in. Only the opener can send it while the call waits: anybody else, a host who came by
+the host link and waits with it included, is refused `403` `not_host` until the call is
+admitted, as before. A page that offers the change should say before it sends the control
+that transcription cannot be turned back on for this call.
+
+**The capacity line.** The openers waiting for capacity on a media server stand in that
+server's queue order. A waiting opener is let in on its own poll (`GET /queue`, or a join
+again on its own seat) when it is first among the waiters whose whole window fits and its
+media server has a seat for it: every opener ahead whose whole window fits now claims it,
+the poller's must fit beside the holds and those claims, and the server's own line must
+seat the opener were the call admitted then. An opener too big for what is free therefore
+does not block a smaller one behind it, nobody behind takes what an opener ahead gets on
+its next poll, and a new start stands behind the whole line. Only the opener's own seat
+takes the turn. Everyone else who comes to a waiting call (a guest by link, a guest by a
+private room's code, an approved agent) waits with it, answered `queue`, reason
+`capacity`, no `resource` and no `alternatives`, and comes in by their own poll once the
+opener is admitted. A host who comes back to the call on another session waits with them.
+A guest by a private room's code waits in this line, not at the visit's lock: its own poll
+passes the lock as its join did (see [Who may take a seat](#who-may-take-a-seat)).
+
+**An opener whose media server is full.** When the ledger has room for the whole call but
+the call's media server has no seat for its opener, the opener is not admitted, and
+nothing is written: no hold, no admission and no deadline. It is answered `queue`, reason
+`capacity`, `resource` `seats` (the media server's), no `alternatives` (the ledger would
+offer now) and `retryAfterMs` 30 seconds, since a media seat frees when somebody leaves,
+which no hold predicts. Its call's time starts once it is in, as the waiting screen says,
+never while it waits for the server. It keeps its place in the capacity line but not in the
+media server's own line, so somebody who comes to the server later can take the first seat
+that frees.
+
+The admission writes the hold, from now for the call's length, and then the room
+(`capacityWaiting` false, `capacityAdmittedAt` set), so a crash between the two leaves a
+hold that the opener's next poll writes again, and that the repair removes once it is two
+minutes old if no poll comes (the ledger's repair, below), never an admitted call with no
+hold. **A call's time starts at its
+admission**: a waiting call's funding deadline does not run, and is set to the admission
+plus the call's length when it is admitted; every other limit counted from a call's start
+(messages, questions, reports, processing, the transcript's span) counts from the
+admission. A waiting call is never processed.
+
+**When to ask again.** Every capacity answer to a start carries `retryAfterMs`, except
+the refusal of a call larger than the whole installation, which no wait changes. For an
+opener waiting on the ledger, it is the time until its whole window first fits beside what
+is held, an exact time because the load falls only when a hold ends, at least 30 seconds
+and otherwise at most half the deployable's `queueEntryTtl`, so an opener who asks when
+told keeps its place. Every queue entry of a waiting call lives at least 60 seconds
+whatever `queueEntryTtl` says, so the shortest answer still keeps it. An opener waiting
+only for a media seat is told 30 seconds. Everyone else waiting in the call is told 30
+seconds, or half `queueEntryTtl` when that is shorter: once the opener is admitted, their
+places live `queueEntryTtl` again, and a waiter told 30 seconds would find its place lapsed
+on its first poll after the admission. For a refusal, it is the time until the whole call
+first fits over the 14 days alternatives are searched in (14 days when nothing fits
+there), at least 30 seconds.
+
+The room row records the wait in `capacityWaiting` and `capacityAdmittedAt`; a room that
+never waited carries neither.
+
+**Rolling updates and rolling back.** An engine that predates these two fields refuses
+every write to a room that carries them (a room's schema admits no field it does not
+declare, and a write validates the merged row), and the room carries them for good. During
+a rolling update an older replica therefore cannot admit, end or settle a call that waited,
+and after a rollback no replica can: roll back only once every call that waited has ended
+and settled. An engine that predates the ledger also writes no holds, so the ledger does not
+count the calls an older replica opens during the roll. **Not verified against an older
+replica:** read from the code, and no test runs two versions side by side.
+
+Regression tests are in `integrations/calls/capacity_open_db_test.go`, listed in the note of
+`capacity_open.go`; among them `TestOpenCallLimitIsTheLedgers`,
+`TestAWaitingOpenerIsAdmittedOnlyWhenItsMediaServerSeatsIt`,
+`TestAWaitingOpenerIsOfferedTheNextTimesItsWholeCallFits`,
+`TestAGuestOfAWaitingCallAsksAgainWithinHalfItsPlacesLifetime`,
+`TestStartingAWaitingCallWithoutTranscription`,
+`TestOnlyTheOpenerStopsAWaitingCallsTranscription` and
+`TestACallWithNoConfiguredLengthIsOfferedNoTimes`. A private room's code guest:
+`TestACodeGuestBehindAFullMediaServerWaitsInLineNotAtTheLock`
+(`private_code_db_test.go`). A booking's alternatives:
+`TestAlternativesSkipATimeAHoldOutsideTheAskedWindowFills` (`capacity_booking_db_test.go`).
+
+### Keeping the ledger true
+
+A hold is written before the row it covers and removed after it, so a crash leaves a hold
+that over-counts and never a row that holds nothing. Two passes bring the ledger back to the
+rows (`integrations/calls/capacity_reconcile.go`):
+
+- **The repair**, inside the reconcile pass every 30 seconds, over the media servers and open
+  rooms that pass has already read. It **removes** a hold whose
+  source is gone, cancelled, ended, started (a booking), of another generation (a booking
+  that was moved) or still waiting for capacity (a room), once the hold is two minutes
+  old: a younger hold may only be a row not yet written. It **extends** the hold of a call
+  with no end of its own (no configuration, not booked, not a usage preview, not a
+  private room's visit) while its room is open: when under 12 hours of it is left it
+  is moved to a day from now, so a call open for three days still counts and no hold is ever
+  longer than 1,450 minutes. A call that is configured, booked or a preview is never
+  extended: its hold is as long as the call may run. It **trims** holds that ended more than
+  seven days ago. Each removal and extension is made under the cluster-wide admission gate
+  and the source's own gate, after reading both again.
+- **The audit**, daily at 04:50 (`auditCallsCapacity`) and on demand (`callsCapacityAudit`).
+  It gives a hold to every upcoming booking and every open, admitted call that has none,
+  **even where the pool is already past capacity**: the booking was accepted and the call is
+  running, and leaving them out would let the next decision overbook the pool. Each
+  restoration is counted as a `hold_restored_booking` or `hold_restored_room` capacity event.
+  A call whose opener waits for capacity is given none, a private visit included. A call
+  restored this way holds the window its opening held, from now on: a booked call with no
+  configuration its booking's length from its opening (so one that opened late and still runs
+  keeps counting to the end of that length, not to the booked end), a configured call or
+  a preview its own length, a call with no end of its own a day, and the part before now is
+  dropped. A call whose window has already ended gets none. The audit reads the bookings
+  through `callsLiveBookings`, one paginated server-only read of every booking still to come,
+  once a day, instead of a read per key: a key's reads cover every booking the key ever had.
+  The audit is also how the ledger is first filled: **rooms and
+  bookings already open when this engine version first starts hold nothing until the audit
+  restores their holds**, so right after a release an operator can run `callsCapacityAudit`
+  once instead of waiting for 04:50 (and check the result with `callsCapacity`).
+
+### Retention of the capacity tables
+
+The speech worker's leases and the notices write three side tables beside the ledger's holds,
+and the hold repair pass (every few minutes, `repairHolds`) trims each in batches, like the holds:
+
+| Table | Kept | Why |
+|---|---|---|
+| `calls_processing_room_leases` | until a day after the lease expired | an expired row counts for nothing already; the day lets a diagnosis see who held a room. The notice pass reads this table by `expires_at` with no index on it (none was added: the trim keeps the table near a day of transcribed rooms) |
+| `calls_capacity_events` | 35 days | nothing reads past 24 hours today; 35 days leaves a month's events for a report and a week of slack |
+| `calls_processing_workers` | until a week after the manager last reported | a running worker reports every few seconds; this drops only managers that are gone |
+
+A saturated or lagging worker asks again every second, so a refused lease (`transcription_refused`)
+is recorded at most once a minute per room and manager on a replica. Tests:
+`TestDeleteCapacityEventsBeforeTrimsInBatches`, `TestDeleteRoomLeasesExpiredBeforeTrimsInBatches`,
+`TestDeleteWorkersNotReportedSinceTrimsInBatches`, `TestTheRepairPassTrimsTheSideTablesByTheirRetention`.
+Not measured: the notice pass's database cost at production size (do it before switch-on).
+
+### Capacity notices
+
+The owner hears about capacity by email and Discord instead of finding out from a refusal
+(plan task E11). Two engine automations, placed on one bff replica each behind a cluster
+lease, do it: `notifyCallsCapacity` every five minutes (lease `calls-capacity-notices`) and
+`reportCallsCapacityMonthly` every 30 minutes (lease `calls-capacity-monthly`), which sends the
+monthly report once a month, from 15:00 UTC on the 20th (below).
+
+**One capacity, named.** The report is the installation-wide pool under the envelope of the
+installation's default commerce destination, as `callsCapacity` is (Ruling 32); every notice
+says "default destination" so its limits are not taken for the production destination's.
+
+**Go reads and sends, the DSL decides.** `callsCapacityReport` answers numbers: per dimension
+(seats, calls, talk load) the load now, the peak within the near term (14 days) and beyond it
+with its day, the capacity, the refusals counted since the last at-capacity notice, and how
+many seconds ago each kind of notice last went; the speech worker's reports; transcribed calls
+with no lease; worker credentials ending within 7 days; the busiest day of each of the next 8
+weeks. "Busiest time ahead" and "over capacity ahead" look 90 days ahead (bookings go a year
+ahead, but a longer look would read more of the ledger on every five-minute pass). The
+near-term window the notices name, in days, is the default destination's policy (14 days),
+the one the report is under; a site's own window needs a site and the report has none.
+The thresholds, cadences and wording are in `dsl/calls/logic.memql` and use no prompt
+and no model:
+
+| Notice | When | Repeats |
+|---|---|---|
+| running hot ahead (`hot:<dim>`) | busiest time ahead at 80%, 90% or 100% | when the level rises, when another day becomes the busiest at that level, or after a week |
+| over capacity ahead (`over:<dim>`) | more than 100% reserved ahead | daily |
+| at capacity now (`atcap:<dim>`) | calls were turned away (a booking refused, an instant start refused, a start made to wait, a booked call kept past its time) at ANY fill, or the pool is full right now; counts each since the last one | hourly per dimension |
+| envelope refused (`envelope_refused`) | the default destination's commerce envelope is stale or invalid, so new calls are refused until it is renewed | daily |
+| transcription behind / unavailable | a worker dropped speech or its oldest speech is a minute old; a transcribed call open two minutes with no live lease | hourly each |
+| credential ending (`credential:<id>`) | a worker credential ends within 7 days | daily |
+| monthly report (`monthly_report`) | due from 15:00 UTC on the 20th until it has been sent once that month, with the look-ahead | monthly |
+
+A level that falls and rises again waits for the weekly repeat unless it passes the last level
+told or another day becomes the busiest (the design's "when another day crosses"; the hot
+notice records the day beside its level), so a pool hovering at 80% on one day is not told on
+every crossing.
+
+**A turn-away is counted where it happens, once per opening attempt.** A booking refused
+(`booking_refused`), a start made to wait (`start_waited`) and a booked call kept past its time
+(`overrun`) were already counted. An instant start turned away at once (`start_refused`:
+`capacity_full`, or `capacity_reserved` when it fits now only for a shorter time, and an agent's
+watch with nothing free) is now counted too, under the dimension the refusal names; a waiting
+opener's repeated poll is not a new refusal. The subject says which case it is ("are at
+capacity now", or "calls were turned away for lack of seats" when the pool is not full).
+
+**A refused envelope is data, not a failure.** When the default destination's commerce
+envelope is stale or invalid every new call is refused, and that is when the owner most needs
+telling. The report then carries `envelope.refused` (the reason), leaves the capacity sections
+(dimensions, look-ahead) empty because limits cannot be worded under an envelope that is not in
+force, and still builds the transcription and credential sections, so an expiring worker
+credential or a worker that is down is told as before. A ledger that cannot be read is still an
+error. **The monthly report.** The automation fires every 30 minutes and the DSL decides it is
+due: from 15:00 UTC on the 20th until it has been sent once for that month, from the report's
+`monthly.ageSeconds` and `monthly.periodSeconds`. A fire lost to a rollout or a failed send is
+made up by a later one, and the claim and dedupe keep it to one send. With the envelope refused
+it waits (there are no limits to report) and the envelope notice says why. A fresh installation
+that has never sent one gets its first report on its first fire. Tested:
+`TestTheMonthlyReportSurvivesAMissedFireAndGoesOnce`,
+`TestARefusedEnvelopeStillSendsTheCredentialNotice`. **Known approximation:**
+"unavailable" fires too when the speech workers that reported in the last two minutes carry
+less in all than the configured talk load; it counts a transcribed call (a hold with a talk load) with no live lease; a
+transcribed call nobody speaks in has the same hold, so a silent one can read as unserved and
+cost one hourly notice.
+
+**Sending (`callsCapacityNotify`).** The kind is claimed under two gates taken in one call: its
+own, `calls.capacity.notice.<kind>`, and `calls.capacity.notice.emailcap`, shared by every kind.
+Under them the notice is claimed and its place in the day's mail is RESERVED (a row in
+`calls_capacity_notice_log` that the count reads), then both gates are released and the mail is
+sent outside every gate under a 30 second bound. No gate is held across a network send: a hung
+mail server would otherwise make every other kind fail with a busy gate and hold one of the
+process's two calls write-gate slots, slowing call admission. The reservation keeps the cap
+exact without the gate: two different kinds sent at once from two replicas against a day already
+at 3 yield one mail and one capped notice, never a fifth. A failed or timed-out send gives its
+place back (the cap counts mails sent), and the outcome is written even when the caller's
+context was cancelled mid-send (a shutdown, a lost lease), under its own 5 second bound, so the
+kind is retried by the first pass after 30 minutes. One rule covers a process that dies mid-send: a reservation
+with no recorded outcome (`pending`, migration `20261206040000`) older than the send bound plus
+a minute counts as a failed send. It no longer counts toward the day's cap, and the kind is sent
+again on the next pass; an owner may hear twice, never not at all. A second replica finds the claim, or a send of the kind in the last 4 minutes (shorter than
+any real cadence), and sends nothing. A failed send records nothing and is tried again after 30
+minutes (the five-minute pass reaches it within about 35; the monthly report by its next 30-minute fire). **Known limit:** a failed mail also skips the Discord post for that window; posting on
+failure would repeat the post at every 30-minute retry (each claim has its own request id), and
+recording a Discord-only notice would stop the mail from being retried. Mail goes to the person the primary account names as its owner, an active user holding
+the owner role (`MemQLEngine.NamedPrimaryOwner`), and nobody else; with none, or no address,
+the notice is settled (recorded, nothing sent) so it is not asked about again. At most 4 emails
+go in any 24 hours besides the monthly report: a notice past the cap still goes to Discord and
+is recorded. The Discord post is a `v1:platform:outboundRequest` staged with
+`stageOutboundRequestToSecret` naming the globalSecret `CALLS_NOTIFY_DISCORD` (the row never
+holds the URL), and nothing is staged while that secret does not exist. The globalVariable
+`CALLS_NOTIFY_DISCORD_MENTION` leads the post when the notice asks for a mention (over capacity,
+at capacity now, transcription trouble, a full pool). The notice log and claims are the
+`calls_capacity_notice_log` and `calls_capacity_notice_claims` tables (migration
+`20261206030000`). Not verified in production: no real webhook or mailbox was configured.
+The transcription report counts dropped-speech events under their recorded key
+`transcription_behind:talk_load`. Tests: the shipped automations are run by the engine's own
+executor (`TestTheShipped...`), the cap under concurrency
+(`TestTheEmailCapHoldsAcrossKindsOnTwoReplicas`), the behind key
+(`TestTranscriptionBehindEventsReachTheReportAndTheNotice`),
+`component/memql/account_stand_in_db_test.go` (`NamedPrimaryOwner`),
+`integrations/calls/capacity_notices_db_test.go`, `app/calls_capacity_notices_wiring_test.go`.
+
+What the repair reads, and why (Ruling 34). A room's hold is judged on every 30-second pass,
+from the open rooms the reconcile pass already read (a room that is not among them is read by
+id), because a room ends, waits or changes within a pass. A **booking's** hold is judged at
+most once every 10 minutes per replica, and a hold whose window has ended is never read at
+all (a no-show stays `scheduled`, so its hold would otherwise cost a read a pass for the week
+it is kept). That is enough because a booking hold's source changes only through booking
+writes, and each of them removes or moves the hold under the same gates in the same step: the
+repair is the backstop for a crash between the two writes. The cost is that a hold such a
+crash leaves can over-count for up to about 12 minutes (ten plus the two-minute age) instead
+of 2.5. The rejected alternative is one indexed read per booking hold every 30 seconds, which
+grows with everything booked inside the horizon on a path whose only job is that backstop.
+Not verified against a live cluster: the audit's daily `callsLiveBookings` walk and the
+by-id reads of the 10-minute booking pass at a production-sized booking count; measure before
+a deployable books far more than a few thousand calls ahead.
+
 ### Hosts
 
 A host control is made by a host seat in the call now: the key holder who started it,
 anyone who joined with its host link, or a key holder the call was handed to. A call can
-have several hosts, and any of them acts. The controls are `POST /host` with an `action`
-and, for one done to a seat, the `seat`:
+have several hosts, and any of them acts. One control has one more maker: the opener of a
+call that waits for capacity may send `stop_transcription` while it waits, and nobody else
+waiting may (see [Starting without transcription instead](#opening-a-call-holds-capacity)).
+The controls are `POST /host` with an `action` and, for one done to a seat, the `seat`:
 
 | Action | Does |
 |---|---|
@@ -237,7 +602,7 @@ and, for one done to a seat, the `seat`:
 | `lock`, `unlock` | a locked call makes every newcomer wait for a host |
 | `admit` | lets one waiting seat in past the lock |
 | `end` | ends the call for everyone in it |
-| `stop_transcription` | stops a [transcribed call](#transcribed-calls)'s transcription for everyone, for the rest of the call; names no seat; a second stop is no failure, and a call that is not transcribed refuses it `409 conflict` `transcription_not_on` |
+| `stop_transcription` | stops a [transcribed call](#transcribed-calls)'s transcription for everyone, for the rest of the call; names no seat; a second stop is no failure, and a call that is not transcribed refuses it `409 conflict` `transcription_not_on`; also sent by a waiting call's opener, which then stops counting the call's talk load |
 | `invite` | sends one guest invitation through the configured MemQL email transport; takes `email` and `token`, never `seat` |
 | `invitation_link` | recovers a guest invitation for the current host; takes its admitted media `identity`, never `seat`, `email` or `token` |
 | `spotlight` | selects or clears shared layout guidance; takes the revision-bound nested `spotlight` object described below |
@@ -445,6 +810,74 @@ UID. A booking can be cancelled (`POST /cancel`) only before its
 room opens; its links then answer `cancelled`, and those of a booking whose end passed
 unopened answer `call_ended`.
 
+#### Booking holds capacity
+
+Every booking, move and cancel (the host routes, booking pages, public scheduled calls and
+delegated schedules alike) runs under the cluster-wide admission gate and writes to the
+capacity ledger (`calls_capacity_holds`). A booking holds `[start - 10 minutes, end)`, the
+span its link is open, with its configuration's seats, one call and, when transcribed, its
+talk load; a call booked without a configuration holds the policy's room (`maxPeople` plus
+`maxAgents` seats). **A start less than `capacityNearTermDays` (14) away must fit under every
+capacity dimension; a later one is always accepted** and still writes its hold, so it counts
+against later near-term bookings. Live calls are never cut. A move writes the next
+generation's hold (`scheduledCall.capacityGeneration`) before the row, never counts its own
+old hold against itself, and removes the old generation after the row; a cancel removes the
+hold after the row says cancelled, and a retried cancel removes one left behind. A hold that
+outlives its booking over-counts until the reconcile pass removes it and never under-counts.
+When the booked call opens, its room's hold replaces the booking's and the call is never
+refused for capacity ([Opening a call holds capacity](#opening-a-call-holds-capacity)).
+
+The seats a booking is held to are those of every media server that is not removed, active
+or draining: a drain for a resize is temporary and does not make the next 14 days
+unbookable. An installation with no such server has no media capacity, and near-term bookings
+are refused there. Placing a live room still uses active servers only.
+
+A booking that does not fit answers `409 conflict` with reason `capacity_full` and three
+more fields: `resource` (`seats`, `calls` or `talk_load`), `alternatives` (up to three
+`{startsAt, minutes, transcription}`, the next 15-minute steps that fit for up to 14 days,
+within the schedule horizon), and, on an instant start refused `capacity_reserved`,
+`fitsNowMinutes` (an instant start with no configured length carries no `alternatives`).
+When talk load is the only short resource and the call is transcribed, the first
+alternative is the same time with `transcription: false`. A refusal that carries a retry
+wait sends it as `retryAfterMs` and `Retry-After`; a booking refusal normally carries
+none, and a capacity answer to a start carries one unless the call is larger than the
+whole installation. Each refusal is counted as a `booking_refused` capacity event.
+
+**An agent gets the same refusal.** The agent route answers a refusal with the same body
+the other calls routes use, so the wait is `retryAfterMs` (with `Retry-After` in whole
+seconds), not a seconds field. Since manual version 2.16.0 the `callkey_start`,
+`callkey_schedule`, `callkey_reschedule` and `callkey_join` tools publish the refusal under
+`refusal` (`reason`, `resource`, `alternatives`, `fitsNowMinutes`, `retryAfterMs`), and a
+join that waits for capacity carries `resource` and `alternatives` on its `queue` answer. A
+private-room start is the same `callkey_start` tool, and an agent's camera watch is never
+queued: with nothing free it is refused. The camera watch tools (`callkey_view`,
+`callkey_frame`, `callkey_notify`, `callkey_private_lease`) decide no capacity. The Callkey
+client pins the manual version, so the engine and the client release together. Regression
+test: `TestManualDescribesCapacityRefusalsOnTheToolsThatCanBeRefused`.
+
+**A site whose commerce is on and whose envelope is invalid decides nothing.** When the
+deciding site's commerce envelope does not parse, is stale, is the production destination
+without live mode, or lacks `MAX_OPEN_CALLS` or `MAX_PARTICIPANTS`, every capacity decision
+for that site (a booking, a move, the slot list) answers the envelope's own refusal
+(`admission_unavailable` or `admission_stale`), never zero limits read as "no limit" while
+every opening is refused. A configured booking and its quote, with or without Insights or
+Resources, ask the envelope the same way the booking page and public bookings do. A site
+with commerce off keeps the media seats and talk load alone. Regression tests:
+`TestCapacityOnRefusesToDecideOnAnInvalidEnvelope`,
+`TestConfiguredBookingIsRefusedWhileTheEnvelopeIsInvalid`.
+
+**A booking page's slot list offers only what a booking would accept.** In the near term a
+slot is left out when its hold window (which opens 10 minutes before the start) would not
+fit beside the holds already there, judged exactly as a booking of that slot is, against the
+capacity the page's site sees. Slots later than the near term are listed whenever the host
+is free, because capacity planning, not refusal, governs them. The holds are read once for the
+whole list, and a list for a booking being moved leaves out that booking's own holds. A host
+whose available balance does not cover the type lists no slots at all (the call answers
+`host_not_taking_bookings`, never a balance), and a failure to read the balance or the holds
+fails the request rather than answering "no slots". The list is a courtesy, not a promise: a
+book or move decides again under its gates and may still answer `slot_unavailable` or
+`capacity_full`. A visitor sees only the times; nothing says why a time is missing.
+
 #### Host booking pages
 
 The browser uses the existing `POST /_memql/calls/schedule` route with
@@ -515,8 +948,11 @@ The daily limit resets at midnight **UTC**, independently of the pass's total
 limit. A room can continue through midnight when its remaining allowance reaches
 that boundary and the next day's allowance, total budget and expiry permit it.
 There is no unconditional midnight disconnect. Booking or moving a call requires
-its full planned span to fit the current pass and known allowance. A booking does
-not reserve time: opening checks again after any intervening usage.
+its full planned span to fit the current pass and known allowance. A booking reserves
+installation capacity ([Booking holds capacity](#booking-holds-capacity)) and, when it is
+configured, sets aside its maximum cost from the available balance
+([Configured metered simulation](#configured-metered-simulation)). It does not reserve the
+pass's time: opening checks the pass and allowance again after any intervening usage.
 
 At the persisted ceiling, joins and token renewals are refused. Reconciliation
 deletes the media room before marking it ended; a failed provider deletion is
@@ -617,6 +1053,27 @@ builtin callsMediaServers()
 - **`callsMediaServers`** lists the active media servers,
   `{id, provider, publicUrl, region, seats, state, createdAt}`: never a credential and
   never the control address.
+- **`callsCapacityAudit`**, **`callsCapacity`** and **`callsCapacityHolds`** are the capacity
+  ledger's operator acts, a cluster owner's and refused inside a run (the calls part is the
+  surface; the handler is the gate). `callsCapacityAudit()` restores the hold of every
+  upcoming booking and open call that has none and answers `{added}`; the engine's own
+  `auditCallsCapacity` automation runs it daily at 04:50 and an operator runs it once right
+  after a release. `callsCapacity(days)` (1 to 90, 14 when absent) answers, for each UTC day
+  from today, its peak seats, calls and talk load beside the installation's capacity:
+  `{destination: "default", days: [{day, peak, capacity}]}`. A calls limit of 0 means **no
+  limit on calls** (commerce is off), so then `capacity.callsLimited` is false and
+  `capacity.calls` is left out, rather than a 0 that reads as a pool already full. The pool is the installation's
+  one, but its limits are a commerce envelope's and the envelopes differ by destination, so
+  the read reports under the envelope of the DEFAULT destination (the one a deployable that
+  is neither the sandbox nor the production destination resolves, which is commerce off when
+  destinations are installed) and names it; the production destination's own limits are not
+  what it shows. `callsCapacityHolds(from, to)` lists the holds overlapping an RFC 3339
+  window of at most 62 days, soonest first, at most 500 with the `total`.
+- **`callsReservationBackfill`** is the one-time rollout of paid reservations (see the
+  reserve rules under the wallet). A cluster owner's act, refused inside a run: it sets
+  aside the maximum cost of each upcoming configured booking that has none, where the
+  payer's available balance covers it, and returns `{reserved, leftCount, left: [{bookingId, siteId,
+  keyId, startsAt, reserveCents, availableCents}]}`.
 
 | Limit | Default | Bounds |
 |---|---|---|
@@ -628,6 +1085,7 @@ builtin callsMediaServers()
 | `hostLeftGrace` | 300 s | 0 to 86400 s |
 | `passTtl` | 120 s | 10 to 900 s |
 | `scheduleHorizon` | 2592000 s (30 days) | 0 to 31622400 s |
+| `capacityNearTermDays` | 14 days | 0 to 60 days |
 | `queueEntryTtl` | 600 s | 10 to 86400 s, and longer than `queuePoll` |
 | `queuePoll` | 3 s | 1 to 60 s |
 
@@ -786,10 +1244,15 @@ date or the booking's start date in UTC. `POST /host` with
 returns `{"title":"Review"}` only for the current occupying host. The identity
 prevents an old tab from renaming another call after its cookie changes. A
 join's answer is
-`{outcome, url, pass, identity, host, expiresInMs, retryAfterMs, position, reason}`:
+`{outcome, url, pass, identity, host, expiresInMs, retryAfterMs, position, reason, resource, alternatives}`:
 `admit` with the media server's address, the pass and the seat's media identity, or
 `wait` (behind the lock) or `queue` (with the place, counted from one), each with when to
-ask again, in `Retry-After` too. A host's roster:
+ask again, in `Retry-After` too. `resource` and `alternatives` are on a waiting opener's
+own `queue` answer whose reason is `capacity`, and on no other answer
+([Opening a call holds capacity](#opening-a-call-holds-capacity)): `resource` names what
+is short (`seats`, `calls` or `talk_load`), and `alternatives`, when present, are up to
+three next times the whole call fits, each `{startsAt, minutes, transcription}`. A host's
+roster:
 
 ```json
 "roster": {
@@ -809,7 +1272,7 @@ switch on:
 | 401 | `invalid_key` | an unlock whose key opens nothing |
 | 403 | `forbidden` | `removed`, `key_not_active`, `not_host`, `transcript_not_reader` (a Callkey that may not read the call's transcript), a session that may not do this, and the edge's `foreign_origin` |
 | 404 | `not_found` | nothing here: calls off, a link or a booking that opens nothing; every miss is the same 404 |
-| 409 | `conflict` | `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit` (a join, or a waiter's poll when its turn has come, whose Callkey would be one reader too many; the seat stays waiting), `agent_transcript_declaration_missing` (a person opening a transcribed call an agent booked whose grant no longer carries its person's agreement to the transcript; showing the notice again does not help, the agent's person must approve the grant again with it), `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
+| 409 | `conflict` | `capacity_full` (with `resource` and `alternatives`), `room_full`, `agent_seats_full`, `in_another_call`, `key_in_call`, `no_media_server`, `overlaps`, `too_many_upcoming`, `started`, `not_waiting`, `transcript_reader_limit` (a join, or a waiter's poll when its turn has come, whose Callkey would be one reader too many; the seat stays waiting), `agent_transcript_declaration_missing` (a person opening a transcribed call an agent booked whose grant no longer carries its person's agreement to the transcript; showing the notice again does not help, the agent's person must approve the grant again with it), `transcription_not_on` (a host's stop, or a transcript action, in a call that is not transcribed), `transcript_closed` (an email request or a removal after the transcript closed), `transcript_remove_in_call` (a removal while one of the Callkey's seats is still in the call), and `not_yet` with when the call opens |
 | 410 | `ended` | `call_ended`, `cancelled` |
 | 413, 415 | `too_large`, `not_json` | a body over the route's cap, a POST that is not JSON |
 | 429 | `limited` | the room's join attempts for this minute, or one of the edge's budgets, with when to ask again |
@@ -955,6 +1418,7 @@ history role nor a browser-supplied account id is authorization.
 | `MEMQL_CALLS_MEDIA_SEATS` | bff | how many participants the server carries at once |
 | `MEMQL_CALLS_MEDIA_API_KEY`, `MEMQL_CALLS_MEDIA_API_SECRET` | bff | the key pair rooms and passes are signed with; the secret 32 characters or more |
 | `MEMQL_CALLS_MEDIA_WEBHOOK_KEY`, `MEMQL_CALLS_MEDIA_WEBHOOK_SECRET` | bff | the key pair the server signs its webhooks with, the secret 32 characters or more. Use a key other than the API key: LiveKit holds one secret per key, so a server given the same key twice cannot keep both secrets, and `memql-media configure` refuses it (the bff does not check) |
+| `MEMQL_CALLS_TRANSCRIPTION_TALKERS` | every node (the plug-in is on every node type) | how many talkers the speech worker can transcribe at once, a decimal with at most two places (`16.5`; unset is 0). With the media seats and, when commerce is on, the admission envelope's open calls and participants, it is the capacity every booking and every opening is held to, so unset refuses every transcribed call (`capacity_full`, `talk_load`); a bad value refuses the boot of any node that reads it |
 | `MEMQL_CALLS_MEDIA_HOST_SUFFIX` | edge | the DNS name every media server's host is at or under, which a calls page's policy admits |
 
 **All eight or none.** With none set the bff records no media server, and on a cluster
@@ -1036,6 +1500,17 @@ Caddy with the layer-4 module in front of both. The engine reaches it through th
 | `MEMQL_CALLS_MEDIA_SEATS` | how many participants the server carries at once |
 | `MEMQL_CALLS_MEDIA_API_KEY`, `MEMQL_CALLS_MEDIA_API_SECRET` | the key pair rooms and passes are signed with |
 | `MEMQL_CALLS_MEDIA_WEBHOOK_KEY`, `MEMQL_CALLS_MEDIA_WEBHOOK_SECRET` | the key pair the server signs its webhooks with |
+
+**Sizing the seats.** `MEMQL_CALLS_MEDIA_SEATS` is the number every booking and every
+opening is held to ([Opening a call holds capacity](#opening-a-call-holds-capacity)), so it
+is the server's planning point and not a guess. The benchmark's planning points for a
+CPX21 server (about 70% CPU, packet loss at or under 0.2%) are 80 two-person calls or 20
+eight-person calls: 160 seats each. Set **160** for a server of that size. Seats are one
+number for every call shape, so 160 allows four forty-person calls at once, fewer than the
+six or seven measured, on purpose while relayed (TURN) and real-network traffic is
+unmeasured. A smaller server gets a lower value. The value reaches the bff when it
+restarts; a lowered value never cuts a call or a booking that already holds capacity
+([Keeping the ledger true](#keeping-the-ledger-true)).
 
 An installation runs one media server for now: the eight values name exactly one, and
 every call is placed on it. `<domain>` below is the installation's domain, and `m1` the
@@ -1556,10 +2031,15 @@ reaches it.
 
 ## Known limits
 
-- One media server per installation, and calls are not moved between servers.
-- Private rooms are built for their owner alone, in the engine: no room code, no guest,
-  no agent entry, no camera kept online from elsewhere, and no client page yet
-  ([Known limits of this step](#known-limits-of-this-step)).
+- One media server per installation, and calls are not moved between servers. Capacity is
+  the sum of the seats of the servers recorded, so a second server is a change to the seat
+  value and the plan for it, not a second ledger. The ledger is kept true by the repair
+  pass (every 30 seconds) and the daily audit (04:50), described in
+  [Keeping the ledger true](#keeping-the-ledger-true); between passes a hold can over-count
+  and never under-counts.
+- Private rooms have their own limits, among them how a visit holds capacity and that camera
+  places are first come, first served
+  ([Known limits of private rooms](#known-limits-of-private-rooms)).
 - No operation drains or removes a media server. A media server's row has a state
   (`active`, `draining`, `removed`), but only the boot that records the server writes it,
   as `active`, so a server leaves service by being [drained](#draining-a-server) by hand. A
@@ -1626,6 +2106,39 @@ reaches it.
   of its four write-gate connections and the rest wait in the process, so a burst cannot
   take the connections the process's other features need, and a decision that waits more
   than six seconds answers `502` `failed`.
+- The capacity line of [waiting openers](#opening-a-call-holds-capacity) is kept per media
+  server while the ledger is one pool for the installation, so with more than one server
+  the openers waiting on different servers are not ordered against each other. An opener
+  the ledger has room for but its media server cannot seat keeps its place in the capacity
+  line, not in the server's own line, so somebody who comes to the server later can take
+  the first seat that frees.
+- A waiting opener's `alternatives` are read after its decision, outside the gates every
+  capacity decision holds, so they can be a moment out of date; a booking made from one is
+  judged again.
+- Starting a waiting call without transcription keeps it the call it was configured and
+  quoted as: the stop changes nothing of its money, and what was set aside for it stays set
+  aside, as when a host stops transcription in a running call.
+- Only a waiting call's opener, on the seat that opened it, takes the call's turn at the
+  ledger, and only the opener can stop its transcription while it waits. A host who comes
+  back on another session, or who came by the host link, waits with the guests, and a call
+  whose opener's session is gone is left to its countdown. A waiting opener's poll that
+  cannot read the deployable's limits (its commerce envelope is stale or invalid) is
+  refused with the envelope's reason and its place is not refreshed, so a place outlived by
+  a stale envelope lapses.
+- `retryAfterMs` on a capacity answer assumes every call runs to its limit, so a call that
+  ends early lets a waiter in sooner, at that waiter's next poll. A waiting call's size is
+  worked out from its deployable's policy as it is when the call is admitted, not when it
+  opened.
+- An orphan hold (one whose call ended without removing it, or whose room was never
+  written) counts until the repair pass removes it: about 2.5 minutes after it was written
+  for a room's hold (the repair runs every 30 seconds and leaves a hold under two minutes
+  old alone), and up to about 12 minutes for a booking's, which a replica judges once every
+  10 minutes. A call open longer than a day keeps counting, because the repair
+  extends an open-ended call's hold while its room is open. Rooms already open when this
+  engine version first starts hold nothing until the audit restores their holds (the
+  bookings are covered the same way), so they are not counted in the meantime; an
+  operator can run `callsCapacityAudit` once right after a release rather than wait for
+  the 04:50 run.
 - The capacity count reads a media server's open rooms and the rooms open on it within
   the last day (a room's superseded versions are deleted after a day). A key's own reads,
   its open rooms when it starts a call and its bookings when it books or moves one, still
@@ -1780,6 +2293,12 @@ server-catalog `plan`: `day` costs 150 cents for 24 hours and three room-hours;
 UTC day. Both allow eight total participants, including the host and AI guests.
 No recurring billing, overage, referral award or discount is simulated.
 
+A pass is paid from the AVAILABLE balance (the balance less what open metered rooms and
+upcoming bookings have set aside), so activating one never spends money a booking holds
+and a booked call still opens. A pass the available balance does not cover is refused
+`insufficient_balance`, the refusal an unfunded pass gets. Regression test:
+`TestPassActivationLeavesTheBookingsReservesAlone` (two replicas).
+
 Added credit preserves the current pass and its deadlines. Activation debits once
 and refuses an unexpired pass or any still-open hosted room. One immutable,
 private entry contains both the resulting wallet state and its receipt.
@@ -1924,12 +2443,38 @@ initial write therefore creates no monetary hold. The room itself is the durable
 reservation; no separate wallet-debit/reservation-write gap exists. An immutable
 configured room stores its participant ceiling, rate version, maximum reserve
 and creation-time deadline. Waiting, queueing, rejoin, host transfer, top-up and
-retry never extend that deadline. A booking checks available funds when saved,
-creates no hold, and checks again when opened. Its stored quote version remains
-authoritative after the short confirmation token expires.
+retry never extend that deadline. A configured booking **sets aside its maximum cost** from
+the payer's available balance when it is saved or moved (`usageReservedCents` on the
+booking, the configuration's maximum reserve; no wallet entry is written and no money
+moves), and is refused `insufficient_balance` when the available balance does not cover
+it. A move releases the old amount and holds the new quote's in the same decision. The
+amount counts only while the booking is scheduled and its booked end is ahead: opening
+marks the booking started, which hands the amount to the room's own reserve (it is
+never counted twice by a decision under the payer's account gate; a read holding no gate that spans the hand-over can count it zero times for an instant, over-reporting the available balance until its next read), a cancellation returns it, and an unopened booking returns it the
+moment its end passes, with no sweep and no second write. Every booking and move
+decides under the payer's account gate and the cluster-wide admission gate, so two
+bookings of one payer on two replicas never read the same balance together. A
+settlement takes neither gate: the payer's key gate serializes it with a key-holder,
+delegated or page booking, and a decision holding no key gate (the reservation backfill)
+relies on the stability loop below. A booking page's
+host pays, and a type the host's available balance does not cover lists no slots, and a
+visitor's book or move that it cannot cover answers `host_not_taking_bookings` (never
+`insufficient_balance` or a balance). A delegated booking draws on the
+delegating account and counts against its grant's limits. The room checks again when it opens, against the AVAILABLE balance: an ad hoc call
+cannot take money an upcoming booking holds, and a booked opening leaves out its own
+booking's reserve, which its room's replaces. Availability is read as a stable snapshot
+(the wallet read again after the rooms, receipts and bookings, retried while it moved,
+and `wallet_snapshot_changed` rather than a guess when it keeps moving), because a
+settlement takes neither the account gate nor the cluster gate. Its stored quote version remains authoritative after the short
+confirmation token expires. Bookings made before reservations existed hold nothing until
+a cluster owner runs `callsReservationBackfill()`, which reserves each upcoming
+configured booking the available balance covers, soonest first, and answers
+`{reserved, leftCount, left}` (`left` names the first 100): the bookings it could not cover are left as they were (checked when
+they open) and are written nowhere, so the answer is their only record.
 
-`balanceCents` is total unspent simulated credit; `availableCents + reservedCents`
-always equals that total. A hold does not debit balance. Settlement writes one
+`balanceCents` is total unspent simulated credit; `reservedCents` covers open rooms and
+upcoming bookings, and `availableCents + reservedCents` equals that total (availability
+reads zero if a balance has fallen below what bookings hold). A hold does not debit balance. Settlement writes one
 deterministic immutable wallet entry carrying the final debit and complete new
 wallet state, then ends the room. A committed settlement receipt releases its
 hold even if the final room write fails; reconciliation completes the end without
@@ -2062,7 +2607,12 @@ sampler disconnected once the gate is released, so the worker loses the media at
 once and a segment in flight is refused and not saved. What was said before the
 stop stays in the transcript. A later join asks for no agreement, a rejoin does not
 restart it, and every seat's session shows `transcript.status: "stopped"` with
-`stoppedAt`.
+`stoppedAt`. The opener of a call that waits for capacity may stop it too, before anybody
+is in: that is how a call waiting for talk load starts without transcription
+([Starting without transcription instead](#opening-a-call-holds-capacity)). Nothing is
+revoked, since no lease runs yet, and the transcript records the call's start at its
+admission, not while it waited, since the close of a transcript whose call never ended is
+measured from that start.
 
 **Missing time is stated.** A grant or a no-track answer from the worker that comes
 more than 20 seconds after its last answer covered the room (the journal's
@@ -2698,7 +3248,11 @@ the start of a source (`startResource`). It admits only:
 - **A current room-code guest, only while a human owner seat is present.** The code,
   generation, expiry and free guest place are rechecked under the room gate. Replacement,
   disable, expiry and owner departure remove those guests; owner absence never treats the
-  hosting agent as the human owner.
+  hosting agent as the human owner. A code guest who waits to come in (behind a full media
+  server, or in a visit whose owner waits for capacity) passes the visit's lock on its own
+  polls as its join did, while its code is still the room's and has not expired and an
+  owner seat is in the visit or still waits to come in (`codeGuestPassesLock`), so it waits
+  in the line for a seat, never behind the lock its code opens.
 
 Everybody else is refused before a seat, a session or a guest Callkey is written and
 before the join attempt is counted, with the `404` a link that opens nothing gets and
@@ -2712,7 +3266,7 @@ not what refuses it (`TestPrivateRow17APageThatOnlyHidesAButton`).
 | A private call | How it is held |
 |---|---|
 | has no link | A visit is created with no guest or host link and its row stores no digest of one. A start answers no token. Every token of a link's shape finds nothing. Link recovery (`invitation_link`) and an email invitation (`invite`) are refused `403` `private_room`. |
-| lets nobody wait to be let in | Nothing but the rule writes a seat, so a newcomer gets not even a waiting one. The call is stored locked and refuses `unlock` and `admit` (`403` `private_room`). The media server's own line, when it has no seat free, still applies to the owner. |
+| lets nobody wait to be let in | Nothing but the rule writes a seat, so a newcomer gets not even a waiting one. The call is stored locked and refuses `unlock` and `admit` (`403` `private_room`). The media server's own line, when it has no seat free, still applies to the owner and to a code guest. |
 | never hands hosting to another Callkey | Human owner seats host. A room-approved agent hosts only its unattended watch and is non-hosting beside the owner. There is no host link or hand-over to another key holder. |
 | is open only while its owner is in it | See [How a visit ends](#how-a-visit-ends). |
 | is not booked | A private quote is refused by `schedule` and `reschedule` (`403` `private_room`), so there is no booking, no booking page and no calendar file. |
@@ -2763,6 +3317,8 @@ except the first.
 | 400 | `invalid_quote` | a start with an ordinary quote, or another room's |
 | 409 | `quote_expired` | a start with a quote older than the room's last change, or an expired one |
 | 409 | `key_in_call` | a start while the Callkey already has a call open, a visit included |
+| 409 | `capacity_reserved` | a visit, or an agent's watch, that fits now only for a shorter call: `resource`, `fitsNowMinutes`, the next times the whole visit fits and `retryAfterMs`, never a shorter configuration ([Opening a call holds capacity](#opening-a-call-holds-capacity)) |
+| 409 | `capacity_full` | a visit larger than the installation; an agent's watch with nothing free now, with `retryAfterMs`, which opens nothing and sets nothing aside. An owner's visit with nothing free now waits instead (`queue`, reason `capacity`, `resource`) |
 | 409 | `room_closed` | a join by room when no visit of it is open |
 | 409 | `room_full` | a third owner seat |
 | 409 | `private_room_camera` | a save that names a source the library does not have; a start or a switch of a source the room does not name |
@@ -2817,6 +3373,11 @@ by side.
 - Before rolling back to a version without private rooms, turn the switch off and let
   the open visits end. Expect `callsPolicySet` to fail on the older version for a
   deployable whose policy row carries `privateRooms`.
+- A visit whose owner waited for capacity carries `capacityWaiting`, and
+  `capacityAdmittedAt` once admitted, as the room of every call that waited does. An
+  engine that predates those fields cannot write that room, so an older replica cannot
+  admit, end or settle the visit, and before a rollback every call that waited must have
+  ended and settled ([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 
 ### Regression tests
 
@@ -2869,6 +3430,14 @@ by side.
 
 ### Known limits of private rooms
 
+- Camera places are first come, first served. No booking, private visit or agent watch sets
+  one aside, so a visit or a watch that finds both places in use is told so and waits or is
+  refused as its kind of call does.
+- A visit holds capacity: its configuration's seats and one call for its whole visit length
+  (at most 1,440 minutes), from the moment it opens, whether or not anybody is in the
+  room. It is never booked. An owner's visit that finds the installation full waits in the
+  line; an agent's camera watch is refused and never queued, because nobody would wait for
+  it. A private call is never transcribed and holds no talk load.
 - One camera is live in a room at a time and at most two on the installation. A current
   authorized host may renew a publishing lease; a stopped publisher still needs its own
   owner-side process. Real-camera compatibility is not established by synthetic WHIP.
@@ -2921,6 +3490,10 @@ inert text and grants nothing.
 An exact room-approved agent can join a private visit while its human owner is present without
 a second door review. To open unattended it additionally needs `host`, `frames`, an approved
 camera, both site switches and sufficient call limits. Its start returns no guest or host link.
+It never waits for capacity: with nothing free now it is refused `capacity_full` with
+`retryAfterMs`, and with time free now but not for the whole visit `capacity_reserved`; either
+refusal comes after its delegated operation is reserved and opens nothing
+([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 Only that hosting watch keeps the room open after the owner leaves; all code guests are removed,
 and revocation or reconciliation ends the watch when its authority is gone.
 
@@ -3103,6 +3676,9 @@ still run beside this one:
   computed over the request as decoded, which includes the field on an updated
   engine and cannot on an older one, so they differ across versions for such a
   body and its retry replays only on an updated replica.
+- An older replica cannot write the room of a call that waited for capacity, which
+  carries `capacityWaiting` and, once admitted, `capacityAdmittedAt`: it cannot admit,
+  end or settle such a call ([Opening a call holds capacity](#opening-a-call-holds-capacity)).
 
 None of these can begin once every replica runs this version.
 
@@ -3222,8 +3798,8 @@ operator controller can also supply `Service.SetCommerceConfig`.
 | `MAX_ACCOUNTS` | Passkey-bound durable account count ceiling, below the query's 1000-row guard. |
 | `MAX_PENDING_VERIFICATIONS` | Pending checks. Checkouts hold none. |
 | `MAX_VERIFICATION_ATTEMPTS` | Per-account maximum, 1–20. |
-| `MAX_OPEN_CALLS` | Simultaneously open room ceiling. |
-| `MAX_PARTICIPANTS` | Total configured participant capacity committed to open rooms. |
+| `MAX_OPEN_CALLS` | The capacity ledger's limit on calls at one moment: open calls and booked calls whose time overlaps count alike ([Opening a call holds capacity](#opening-a-call-holds-capacity)). |
+| `MAX_PARTICIPANTS` | The capacity ledger's seat limit, when it is below the media servers' seats. |
 
 Tester codes are deliberately outside this envelope: they are access codes
 managed in MemQL OS, and refreshing the envelope never touches them.
@@ -3232,7 +3808,9 @@ The server requires all values in mock and sandbox modes. Values are not a
 profit forecast or proof of hardware capacity. The global PostgreSQL gate spans
 accounts, provider reservations and room admission across replicas. Room creation
 rechecks the host check (no financial hold, not blocked, a funded account, the
-provider mode), current policy, remaining budget and physical media capacity. It
+provider mode), current policy and remaining budget, and asks the capacity ledger for
+the open calls, seats and talk load (`MAX_OPEN_CALLS` and `MAX_PARTICIPANTS` are its
+limits, never counted again here). It
 rechecks the completed age check only for the kinds the
 [table](#what-needs-the-age-check) lists: a call booked through a public page or
 arranged by an agent, an agent's own start or opening, resource sharing and a
@@ -3362,6 +3940,35 @@ releases only the unused reservation proven by the existing immutable meter.
 There are bounded journals of 100 grants per account and 1000 operations per
 grant; reaching a guard refuses further work rather than dropping receipts.
 
+**Agent bootstrap, guest QR codes and capacity refusals in the manual (version 2.16.0).**
+Two changes were each written as 2.15.0, on main and on the capacity branch, and neither was
+released, so they reach agents together as 2.16.0, on top of 2.14.0:
+
+- `callkey_bootstrap` and `callkey_bootstrap_status`. An agent with no credential proposes its
+  first grant: `callkey_bootstrap` takes no `Authorization`, a self-declared `name`, an
+  `idempotencyKey`, the proposal and an optional portrait, and answers the pending proposal
+  (reviewable for 30 minutes at its `approvalPath`), a pending credential and `pollAfterMs`.
+  That credential answers only `callkey_bootstrap_status` until the verified adult owner
+  approves the exact proposal with a passkey, through the same proposal review as any other;
+  approval saves the grant under that same credential, and a rejection or an expiry grants
+  nothing. A deployable keeps at most 100 such proposals, and the edge counts a bootstrap
+  request against the unlock budget rather than the agent budget. Bootstrapping reserves no
+  money and opens nothing: the grant it creates quotes, starts, books and joins through the
+  same paths as any other grant, so every capacity and allowance decision above applies to it.
+- `guestLink` and `guestQrPng`. `callkey_invitation_link` returns the owned call's guest link
+  and a 512-pixel PNG QR code of that link alone (base64), drawn by the engine and never sent
+  to a third-party encoder; `callkey_schedule` and `callkey_reschedule` add the same two
+  fields when the booking has a guest invitation. The QR code is the guest link: a person who
+  scans it joins exactly as one who follows the link does, takes a seat under the call's own
+  limit, and never gains host authority.
+- The capacity refusal fields: `refusal` on `callkey_start`, `callkey_schedule`,
+  `callkey_reschedule` and `callkey_join`, and `resource` and `alternatives` on a waiting
+  join's `queue` answer ([Booking holds capacity](#booking-holds-capacity)).
+
+The 2.16.0 manual has 91 tools. Regression tests (`component/calls`):
+`TestBootstrapManualSeparatesCreationFromPendingCredential`,
+`TestManualDescribesCapacityRefusalsOnTheToolsThatCanBeRefused`.
+
 **Signals and catalog categories in the manual (version 2.12.0).** The
 application-message protocol gains `kind:"signal"` and `kind:"clear"`
 ([signals](#signals-and-who-may-lower-them)), and a skill definition gains
@@ -3425,8 +4032,10 @@ a grant prevents new funded effects and attempts to end its active call and canc
 its bookings. A guest link cannot open a revoked grant's scheduled room. Media
 cleanup is best effort if the media provider is unavailable, so revocation is not
 a promise of instantaneous media disconnection. Scheduled bookings hold grant
-allowance but do not pre-reserve the account wallet or future server capacity;
-opening rechecks both and can refuse when either is unavailable.
+allowance. A booking made through a delegated schedule holds installation capacity and,
+when configured, its maximum cost, as any booking does
+([Booking holds capacity](#booking-holds-capacity)); opening rechecks the allowance and the
+wallet, and a booked call is never refused for capacity.
 
 ### Static agent portraits
 
@@ -3753,15 +4362,55 @@ The cluster-owner-only `callsProcessingRooms`, `callsProcessingLease` and
 identities, publication SIDs, sources and generations. Its sampler token can
 receive the whole room, so exact subscription filtering remains the trusted
 worker's duty. A room is discovered when one admission in it has something to
-process, by the same rules the lease uses.
+process, by the same rules the lease uses. Discovery answers `{limit: 100, rooms,
+cursor}`: rooms inside their capacity reservation (a hold that is not an overrun)
+first, then the others, by room id; `cursor` is present while more remain and goes back
+as `cursor` on the next call.
 
-**A known limit, on a deployable in a client account.** The worker's lease, publish
-and room discovery read the site as the operator, a cluster owner, and the client
-boundary refuses a cluster owner the site of a client account that never admitted
-them. On such a deployable, processing and transcription answer
-`processing_not_available`. Deployables in the primary account are not affected. The
-follow-up gives the media worker access limited to the deployables that turned
-processing on.
+**Transcription by talk load** (`integrations/calls/processing_capacity.go`). A lease
+call from a speech manager carries four arguments, all or none: `managerId`,
+`capacityTalkers` (whole talkers it can transcribe at once), `backlogSeconds` and
+`oldestLagMs`. A **new** lease with speech is granted while the load the manager already
+leases (in other rooms) plus the room's (100 hundredths plus one per seat of a
+transcribed call; 0 for a private call, a stopped transcript and a lease with no
+microphone) stays within `capacityTalkers`, and the manager's oldest waiting speech is
+under 3 minutes old; else `processing_manager_capacity` or `processing_manager_behind`.
+A renewal of a lease the manager holds is never refused for either. The decision runs
+under the room's gate and the manager's (`calls.manager.<id>`), against load recorded in
+`calls_processing_room_leases`, so any replica decides the same. A live lease also
+belongs to its manager: another `managerId` is refused `processing_lease_busy` even when
+it names the lease. A lease taken with a worker credential is owned by
+`worker:<credentialId>:<managerId>` (`TestWorkerLeaseOwnerCarriesTheCredentialAndManager`).
+
+Dropped speech is reported as a `publish` event of kind `incomplete`, `reason`
+`catch_up_dropped`, with `start_sample` and `end_sample` on the track's 16 kHz clock
+(accepted on `incomplete` with that reason only). It becomes a `paused` transcript gap
+as long as the range (anchored at the time it was received), counts against the
+manager and records a `transcription_behind` event; for 2 minutes after it a new
+transcribed start waits (or is offered the same call without transcription), because
+`capacityNow` answers talk-load capacity equal to what is already committed.
+Bookings are judged by `capacityOn` and are unaffected. A `transcript` event may carry
+`live: false`: it is saved and never pushed as a caption. Tests
+(`processing_capacity_db_test.go`): `TestLeaseRefusedPastTheManagersTalkLoad`,
+`TestLeaseRefusedWhileTheManagerLagsPastTheBound`,
+`TestAdmissionLeaseOnAnotherManagersRoomIsBusy`, `TestAnotherReplicaSeesTheManagersLoad`,
+`TestRoomsInsideTheirReservationLeaseFirst`, `TestProcessingRoomsPagesPastOneHundred`,
+`TestDroppedRangeBecomesATranscriptGap`, `TestLiveFalseTranscriptIsSavedAndNeverCaptioned`,
+`TestBehindWorkerClosesNewTranscribedStarts`, `TestAPrivateCallCarriesNoTalkLoad`.
+Not verified: the live candidate walk past 100 open rooms (the paging is tested over
+values), and the dropped span's wall-clock placement is the receipt time, not the
+track's own.
+
+**The worker's own credential.** A production worker presents a `mql_cwk_` credential
+(`Authorization: CallsWorker <token>`), not the operator's. It reaches these three calls on every
+deployable whose processing switch is on, in any account, and nothing else; the deployable's
+switch is the consent. A client account's deployable is therefore served, while a cluster
+owner's own sign-in is still read through the client boundary. Only a person's own session whose
+stored role is owner, holding `execute app:deployables/calls`, mints, lists or revokes one;
+account switching leaves that stored-role check unchanged. Processing off, or no such deployable,
+answers `processing_not_available` (room discovery included, where the owner's path returns an
+empty list); a revoked or expired credential answers `processing_worker_credential_revoked` at
+its next call. Reference: [calls worker credential](auth/calls-worker-credential.md).
 
 #### Continuous capture: the lease
 

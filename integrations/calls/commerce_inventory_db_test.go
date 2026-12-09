@@ -45,7 +45,7 @@ func TestCommerceAccountingInventoryTraversesActualEngineCapAndRefusesOverflow(t
 	c.MaxAccounts = baseline + 550
 	require.Equal(t, "registration_capacity", callrules.ReasonOf(cw.svc.commerceRegistrationAllowed(ctx, "")))
 	c.AvailableCashCents = c.ProtectedCents + c.FixedCents + 550*500
-	require.Equal(t, "business_reserve", callrules.ReasonOf(cw.svc.commerceCapacity(ctx, *c, 0, 0, 0, 0)))
+	require.Equal(t, "business_reserve", callrules.ReasonOf(cw.svc.commerceCapacity(ctx, *c, 0, 0, 0)))
 	for range 400 {
 		state := newCommerceState(cw.site, id.NewShortId(), providers.Mock)
 		require.NoError(t, cw.svc.store.saveCommerce(ctx, cw.owner, "", state, cw.clock.Now()))

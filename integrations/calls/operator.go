@@ -26,6 +26,9 @@ import (
 //	integration.calls.siteEnable     switch a deployable's calls (dsl builtin callsSiteEnable)
 //	integration.calls.policySet      set a deployable's limits  (dsl builtin callsPolicySet)
 //	integration.calls.mediaServers   list the media servers     (dsl builtin callsMediaServers)
+//	integration.calls.reservationBackfill  reserve upcoming bookings (dsl builtin callsReservationBackfill)
+//	integration.calls.capacityAudit / capacity / capacityHolds  the capacity ledger's audit and reads
+//	                                (dsl builtins callsCapacityAudit, callsCapacity, callsCapacityHolds)
 //
 // # Who may call
 //
@@ -446,6 +449,25 @@ func (i *Integration) handleMediaServers(ctx context.Context, _ map[string]any, 
 	return nodes, nil
 }
 
+// handleReservationBackfill is the rollout of paid reservations (booking_reserve.go): a
+// cluster owner's act, because it touches every deployable's bookings, and refused inside a
+// run, because a run is DSL acting and this is one person's decision to make once. The
+// capability is the surface and these two checks are the gate. It writes only a booking's
+// own reserve, as the site's owner, and answers the bookings it left.
+func (i *Integration) handleReservationBackfill(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := refuseInARun(ctx, "The reservation backfill is a cluster owner's act, so a run cannot make it."); err != nil {
+		return nil, err
+	}
+	if ac, ok := auth.AccessFromContext(ctx); !ok || ac == nil || !ac.IsClusterOwner() {
+		return nil, refuse("Reserving the upcoming bookings touches every deployable, so only a cluster owner can do it.")
+	}
+	reserved, leftCount, left, err := i.service.reservationBackfill(ctx)
+	if err != nil {
+		return nil, i.failed("reservationBackfill", "", err)
+	}
+	return i.node("reservationBackfill", map[string]any{"reserved": reserved, "leftCount": leftCount, "left": left})
+}
+
 // ---------------------------------------------------------------------------
 // shared by the acts
 // ---------------------------------------------------------------------------
@@ -533,4 +555,119 @@ func asString(v any) string {
 		return s
 	}
 	return ""
+}
+
+// ---------------------------------------------------------------------------
+// the capacity ledger's audit and reads (capacity_reconcile.go)
+// ---------------------------------------------------------------------------
+
+// capacityAuditAutomation is the automation callsCapacityAudit runs for on its schedule.
+const capacityAuditAutomation = "auditCallsCapacity"
+
+// refuseNotClusterOwner is the gate of the capacity reads: a cluster owner outside a run,
+// whatever part anybody holds. The ledger is the installation's, shared by every
+// deployable, so the calls part (held by role or granted through an organization) is the
+// surface and this is the gate; and a run is DSL acting, which an operator's read is not.
+func refuseNotClusterOwner(ctx context.Context, what string) error {
+	if err := refuseInARun(ctx, what+" is a cluster owner's, so a run cannot make it."); err != nil {
+		return err
+	}
+	if ac, ok := auth.AccessFromContext(ctx); !ok || ac == nil || !ac.IsClusterOwner() {
+		return refuse("%s is the cluster's, so only a cluster owner can make it.", what)
+	}
+	return nil
+}
+
+// handleCapacityAudit is the callsCapacityAudit builtin: the engine's own
+// auditCallsCapacity automation at internal origin, once a day, or a cluster owner outside
+// a run, once after a release so the ledger holds the calls and bookings that were open
+// before this version first started rather than waiting for the 04:50 run.
+func (i *Integration) handleCapacityAudit(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	automation := false
+	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil && auth.IsEngineAutomationActor(ac, capacityAuditAutomation) && auth.OriginFromContext(ctx).IsInternal() {
+		automation = true
+	}
+	if !automation {
+		if err := refuseNotClusterOwner(ctx, "The capacity audit"); err != nil {
+			return nil, err
+		}
+	}
+	added, err := i.service.auditHolds(ctx, i.now())
+	if added > 0 {
+		i.logger.Warn("calls: the capacity audit restored holds the ledger lacked", "component", pluginName, "added", added)
+	}
+	if err != nil {
+		return nil, i.failed("capacityAudit", "", err)
+	}
+	return i.node("capacityAudit", map[string]any{"added": added})
+}
+
+// handleCapacity is the callsCapacity builtin (capacityDays).
+func (i *Integration) handleCapacity(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := refuseNotClusterOwner(ctx, "The capacity read"); err != nil {
+		return nil, err
+	}
+	days := 14
+	if v, ok := args["days"]; ok && v != nil {
+		n, ok := wholeNumber(v)
+		if !ok || n < 1 || n > capacityDaysMax {
+			return nil, refuse("The capacity read covers 1 to %d days.", capacityDaysMax)
+		}
+		days = n
+	}
+	rows, err := i.service.capacityDays(ctx, i.now(), days)
+	if err != nil {
+		return nil, i.failed("capacity", "", err)
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, d := range rows {
+		// A calls limit of 0 means NO limit on calls (component/calls/capacity.go), not a
+		// limit of none, so the answer says so instead of printing a 0 a reader would take
+		// for a pool already over capacity: "callsLimited" is false and "calls" is left out.
+		capacity := map[string]any{"seats": d.Capacity.Seats, "talkLoad": d.Capacity.TalkLoad, "callsLimited": d.Capacity.Calls > 0}
+		if d.Capacity.Calls > 0 {
+			capacity["calls"] = d.Capacity.Calls
+		}
+		out = append(out, map[string]any{
+			"day":      d.Day.Format("2006-01-02"),
+			"peak":     map[string]any{"seats": d.Peak.Seats, "calls": d.Peak.Calls, "talkLoad": d.Peak.TalkLoad},
+			"capacity": capacity,
+		})
+	}
+	return i.node("capacity", map[string]any{"destination": defaultDestination, "days": out})
+}
+
+// capacityHoldsLimit bounds the holds one read answers; total says how many there were.
+const capacityHoldsLimit = 500
+
+// handleCapacityHolds is the callsCapacityHolds builtin: the holds overlapping a window.
+func (i *Integration) handleCapacityHolds(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := refuseNotClusterOwner(ctx, "The capacity holds read"); err != nil {
+		return nil, err
+	}
+	var w callrules.Interval
+	for name, into := range map[string]*time.Time{"from": &w.Start, "to": &w.End} {
+		raw, _ := args[name].(string)
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return nil, refuse("Name %s as an RFC 3339 time.", name)
+		}
+		*into = t.UTC()
+	}
+	if !w.End.After(w.Start) || w.End.Sub(w.Start) > 62*24*time.Hour {
+		return nil, refuse("The window runs from its start to a later end, at most 62 days.")
+	}
+	rows, err := i.store.holdsOverlapping(ctx, mediaPool, w)
+	if err != nil {
+		return nil, i.failed("capacityHolds", "", err)
+	}
+	holds := make([]map[string]any, 0, min(len(rows), capacityHoldsLimit))
+	for _, h := range rows[:min(len(rows), capacityHoldsLimit)] {
+		holds = append(holds, map[string]any{
+			"holdId": h.HoldID, "kind": h.Kind, "sourceId": h.SourceID, "siteId": h.SiteID, "generation": h.Generation,
+			"startsAt": h.Window.Start.Format(time.RFC3339), "endsAt": h.Window.End.Format(time.RFC3339),
+			"seats": h.Load.Seats, "calls": h.Load.Calls, "talkLoad": h.Load.TalkLoad, "overrun": h.Overrun,
+		})
+	}
+	return i.node("capacityHolds", map[string]any{"holds": holds, "total": len(rows)})
 }

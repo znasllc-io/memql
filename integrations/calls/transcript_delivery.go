@@ -377,7 +377,7 @@ func transcriptEnd(t *transcriptState, room *roomRow) (end, closeAt time.Time) {
 	}
 	opened := t.OpenedAt
 	if opened.IsZero() && room != nil {
-		opened = room.OpenedAt
+		opened = room.callStart()
 	}
 	if opened.IsZero() {
 		opened = t.Version

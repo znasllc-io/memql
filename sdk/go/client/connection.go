@@ -79,6 +79,7 @@ type Connection struct {
 	// ---- auto-reconnect (memql#4537), nil/zero when not configured -------
 	reconnect     *ReconnectConfig
 	streamCtx     context.Context
+	scheme        string
 	subscriptions *SubscriptionManager
 	closeOnce     sync.Once
 	closed        chan struct{}
@@ -126,7 +127,12 @@ type Connection struct {
 type ConnectConfig struct {
 	Endpoint string
 	Token    string // JWT bearer token (empty for no-auth mode)
-	Logger   *slog.Logger
+	// AuthScheme is the Authorization scheme Token travels under. Empty means "Bearer".
+	// A calls speech worker's credential (mql_cwk_) is presented as "CallsWorker": the server
+	// refuses it under Bearer on purpose, so a worker token can never be read as a person's
+	// (docs/public/operate/auth/calls-worker-credential.md).
+	AuthScheme string
+	Logger     *slog.Logger
 	// RootCAs supplies an explicit trust store for a TLS endpoint. Nil uses
 	// system roots. The pool is cloned at connection time; hostname verification
 	// always remains enabled. A plaintext endpoint cannot carry this option.
@@ -183,7 +189,7 @@ func Connect(ctx context.Context, cfg ConnectConfig) (*Connection, error) {
 	// Use a background context for the stream's lifetime, with metadata if needed.
 	streamCtx := context.Background()
 	if cfg.Token != "" {
-		md := metadata.Pairs("authorization", "Bearer "+cfg.Token)
+		md := metadata.Pairs("authorization", authScheme(cfg.AuthScheme)+" "+cfg.Token)
 		streamCtx = metadata.NewOutgoingContext(streamCtx, md)
 	}
 
@@ -204,6 +210,7 @@ func Connect(ctx context.Context, cfg ConnectConfig) (*Connection, error) {
 		logger:    cfg.Logger,
 		reconnect: normalizeReconnect(cfg.Reconnect),
 		streamCtx: streamCtx,
+		scheme:    cfg.AuthScheme,
 		closed:    make(chan struct{}),
 		status:    StatusConnected,
 		finalCh:   make(chan struct{}),
@@ -406,7 +413,7 @@ func (c *Connection) redial() error {
 		streamCtx = context.Background()
 		if token != "" {
 			streamCtx = metadata.NewOutgoingContext(streamCtx,
-				metadata.Pairs("authorization", "Bearer "+token))
+				metadata.Pairs("authorization", authScheme(c.scheme)+" "+token))
 		}
 	}
 
@@ -583,4 +590,12 @@ func (c *Connection) Close() {
 	if c.conn != nil {
 		c.conn.Close()
 	}
+}
+
+// authScheme is the Authorization scheme a connection presents, Bearer unless the caller names one.
+func authScheme(scheme string) string {
+	if scheme == "" {
+		return "Bearer"
+	}
+	return scheme
 }

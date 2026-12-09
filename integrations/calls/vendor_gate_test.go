@@ -156,7 +156,7 @@ var vendorDeniedIdentifiers = map[string]string{
 	"TranscribeAudio":          "transcribes speech",
 	"SpeakAudio":               "speaks text",
 	"RunAsk":                   "runs an Ask conversation with a model",
-	"UTCPGetPrompt":             "renders a prompt for an UTCP client",
+	"UTCPGetPrompt":            "renders a prompt for an UTCP client",
 	// I-1 of the final fix review: the registry on the plug-in context, the engine's speech,
 	// statement and logic entry points it did not name, and the registry's type.
 	"Providers":           "the provider registry (PluginContext.Providers, MemQLEngine.Providers), which hands out every model",
@@ -248,6 +248,12 @@ var vendorForeignConstructs = map[string]string{
 		"bootstrap (store.go sealSecret); no automation triggers on v1:platform:globalSecret",
 	"updateSiteCalls": "dsl/platform mutation: turns a deployable's calls switch on or off (store.go); no automation " +
 		"triggers on v1:platform:site",
+	"createAuditEvent": "dsl/identity mutation: records a worker credential's mint, revocation and first use " +
+		"(worker_credential.go workerAudit); no automation triggers on v1:identity:auditEvent's creation (the only one " +
+		"on the concept is its retention sweep, which is scheduled), so a write starts none",
+	"stageOutboundRequestToSecret": "dsl/platform mutation: stages the capacity notices' Discord post, naming the " +
+		"globalSecret CALLS_NOTIFY_DISCORD and never its URL (capacity_notices.go stageDiscord); a stored outbound row is " +
+		"drained by the engine's outbound worker, a Go component, and no automation triggers on v1:platform:outboundRequest",
 	"saveLinkedCalendarEvent": "dsl/calendar mutation: writes a booking's copy into the host's calendar " +
 		"(native_calendar.go); its node.created starts dsl/library's indexCalendarEventOnCreate, which records a " +
 		"Library index row with createArtifact, and no automation triggers on that row's creation",
@@ -269,6 +275,8 @@ var vendorAssertableEngineMethods = map[string]string{
 	"RecordedAccountOfRow": "the engine's read of the account one row records, by id, under the cluster's read: " +
 		"client approval's calls store marks a site owner's borrow for that account (media_signal_store.go " +
 		"siteAccountOfRoom, plugin.go engineAdapter); it reads the row's account column and reaches no model",
+	"StoredRoleIsOwner": "the engine's read of one person's STORED role, to tell the owner (worker_credential.go " +
+		"workerManager, plugin.go engineAdapter); it reads the user row and reaches no model",
 }
 
 var vendorAssertableMethods = map[string]string{

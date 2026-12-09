@@ -56,7 +56,27 @@ type processingEvent struct {
 	Provenance      string                 `json:"provenance,omitempty"`
 	Scope           string                 `json:"scope,omitempty"`
 	Reason          string                 `json:"reason,omitempty"`
+	// Live is a transcript's optional "pushed as a live caption" flag (Ruling 12). false means
+	// the line is saved to the transcript and never broadcast: the engine's epoch is a counter,
+	// not a clock, so it cannot tell a late line the worker caught up on from a live one. Absent
+	// means live, as before. Accepted on a transcript only.
+	Live *bool `json:"live,omitempty"`
 }
+
+// droppedReason is the incomplete event the worker sends for speech its catch-up queue
+// dropped unheard: the range is on the same 16 kHz track clock a transcript uses
+// (start_sample, end_sample, accepted on incomplete only with this reason).
+const droppedReason = "catch_up_dropped"
+
+func (e processingEvent) droppedRange() bool {
+	return e.Kind == "incomplete" && e.Reason == droppedReason
+}
+
+// speechKind reports whether the event is judged like a transcript: by its speaker's speech
+// authority without presence, accepted for a departed track within the grace, and never
+// needing the media server's view of publications. A dropped range is speech's own gap.
+func (e processingEvent) speechKind() bool { return e.Kind == "transcript" || e.droppedRange() }
+
 type processingObservation struct {
 	Score float64        `json:"nsfw_score"`
 	Model string         `json:"model_revision"`
@@ -91,13 +111,16 @@ func decodeProcessingEvent(raw []byte) (processingEvent, error) {
 	allowed := []string{"kind", "room_id", "participant_id", "media_identity", "track_id", "display_name", "epoch", "consent_revision", "source"}
 	switch ev.Kind {
 	case "transcript":
-		allowed = append(allowed, "start_sample", "end_sample", "text", "language", "transcript_segment_id")
+		allowed = append(allowed, "start_sample", "end_sample", "text", "language", "transcript_segment_id", "live")
 	case "visual_observation":
 		allowed = append(allowed, "captured_at", "sequence", "observation")
 	case "text_tone":
 		allowed = append(allowed, "transcript_segment_id", "label", "score", "uncertainty", "provenance", "scope")
 	case "incomplete":
 		allowed = append(allowed, "reason", "transcript_segment_id")
+		if ev.Reason == droppedReason {
+			allowed = append(allowed, "start_sample", "end_sample")
+		}
 	default:
 		return ev, callrules.ErrInvalid
 	}
@@ -154,6 +177,9 @@ func decodeProcessingEvent(raw []byte) (processingEvent, error) {
 			if r != '_' && (r < 'a' || r > 'z') {
 				return ev, callrules.ErrInvalid
 			}
+		}
+		if ev.droppedRange() && (ev.StartSample < 0 || ev.EndSample <= ev.StartSample || ev.EndSample > 16000*86400) {
+			return ev, callrules.ErrInvalid
 		}
 	}
 	return ev, nil
@@ -217,7 +243,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	// reads what the media server shows; a transcript is judged by its speaker's speech
 	// authority, which does not depend on the publication still being there.
 	var observed []MediaParticipant
-	if ev.Kind != "transcript" {
+	if !ev.speechKind() {
 		if observed, e = backend.Participants(ctx, hint.MediaRoom); e != nil {
 			return nil, accountRefusal("processing_unavailable")
 		}
@@ -240,7 +266,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	}
 	now := s.now()
 	eligible := processingRoomEligible(*room, p, now)
-	if !eligible && ev.Kind != "transcript" {
+	if !eligible && !ev.speechKind() {
 		return nil, accountRefusal("processing_not_available")
 	}
 	j, e := s.store.processing(fresh, site.OwnerUserID, site.AccountID, roomID)
@@ -257,7 +283,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		}
 		ending = true
 	}
-	if j == nil || j.Lease.ID == "" || j.Lease.ID != leaseID || j.Lease.Owner != actor || revision < 1 || revision > j.Epoch {
+	if j == nil || j.Lease.ID == "" || j.Lease.ID != leaseID || !leaseOwnedBy(j.Lease, actor) || revision < 1 || revision > j.Epoch {
 		return nil, accountRefusal("processing_lease_expired")
 	}
 	// The packet's expiry: the lease's for a live track, the end of the grace for speech
@@ -283,7 +309,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 			return nil, accountRefusal("processing_authority_changed")
 		}
 		departedUntil = d.At.Add(callrules.ProcessingSpeechGrace)
-		if ev.Kind != "transcript" || !now.Before(departedUntil) {
+		if !ev.speechKind() || !now.Before(departedUntil) {
 			return nil, accountRefusal("processing_tracks_changed")
 		}
 		track = &d.Track
@@ -291,7 +317,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if ev.RoomID != room.ID || ev.ParticipantID != track.ParticipantID || ev.MediaIdentity != track.MediaIdentity || ev.Source != track.Source || ev.ConsentRevision != track.ConsentRevision || ev.Epoch != track.Epoch || ev.Epoch > revision {
 		return nil, accountRefusal("processing_authority_changed")
 	}
-	if ev.Kind == "transcript" && !track.TranscriptionAllowed || ev.Kind == "text_tone" && !track.InsightsAllowed || ev.Kind == "visual_observation" && !track.SafetyAllowed {
+	if ev.speechKind() && !track.TranscriptionAllowed || ev.Kind == "text_tone" && !track.InsightsAllowed || ev.Kind == "visual_observation" && !track.SafetyAllowed {
 		return nil, accountRefusal("processing_not_consented")
 	}
 	// Recheck only this speaker's current native admission, credential, consent
@@ -309,7 +335,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 			return nil, e
 		}
 	}
-	if ev.Kind == "transcript" {
+	if ev.speechKind() {
 		// Speech authority without presence: whether the speaker is still here, muted or
 		// gone, the words it said under the lease count unless authority was withdrawn.
 		allowed, e := s.seatSpeechAllowed(fresh, *room, *seat, transcript)
@@ -368,7 +394,14 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 	if e != nil {
 		return nil, e
 	}
-	prior, had := receipts.Receipts[ev.Kind]
+	// A dropped range has a receipt slot of its own: it must not replace the track's last
+	// ordinary incomplete receipt (whose one-second spacing it is exempt from), and its own
+	// retry is told apart by its digest, so one range is counted once.
+	slot := ev.Kind
+	if ev.droppedRange() {
+		slot = droppedReason
+	}
+	prior, had := receipts.Receipts[slot]
 	if had && prior.Digest == digest {
 		// A DUPLICATE REPAIRS A MISSING SEGMENT. The receipt is written before the segment
 		// (transcript_capture.go's file note), so a save that failed after it leaves a receipt
@@ -393,7 +426,7 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 			return map[string]any{"status": "stale"}, nil
 		}
 	}
-	if ev.Kind == "incomplete" && had && s.now().Sub(prior.At) < time.Second {
+	if ev.Kind == "incomplete" && !ev.droppedRange() && had && s.now().Sub(prior.At) < time.Second {
 		return map[string]any{"status": "rate_limited"}, nil
 	}
 	// SAVING (design sections 5 and 10; transcript_capture.go's file note). Every transcript
@@ -421,11 +454,19 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 			return nil, e
 		}
 	}
+	// A DROPPED RANGE'S EFFECTS COME BEFORE ITS RECEIPT (processing_capacity.go noteDroppedRange):
+	// the gap note merges a retry and the behind event is harmless twice, whereas a receipt
+	// written first would turn a failed effect's retry into a duplicate that does nothing.
+	if ev.droppedRange() {
+		if e = s.noteDroppedRange(fresh, *room, j, ev, at); e != nil {
+			return nil, e
+		}
+	}
 	receipt := processingReceipt{Digest: digest, EventID: id.NewShortId(), Segment: ev.SegmentID, At: at, Sequence: sequence}
 	if ev.Kind == "transcript" {
 		receipt.Position = ev.EndSample
 	}
-	receipts.Receipts[ev.Kind] = receipt
+	receipts.Receipts[slot] = receipt
 	// The receipt (digest, position and the segment's sequence) is persisted before the
 	// segment and the send: a retry is then a duplicate, which repairs a missing segment and is
 	// never sent twice. An uncertain send may lose one live caption, never the saved segment.
@@ -436,6 +477,11 @@ func (s *Service) processingPublish(ctx context.Context, site callrules.SiteRef,
 		if e = s.saveTranscriptLine(fresh, *room, *seat, *track, ev, sequence, at); e != nil {
 			return nil, e
 		}
+	}
+	// A dropped range and a line the worker caught up on are saved, not captioned: nothing is
+	// broadcast for either (Rulings 12 and 13), so a late line never reads as live speech.
+	if ev.droppedRange() || ev.Kind == "transcript" && ev.Live != nil && !*ev.Live {
+		return map[string]any{"status": "published", "event_id": receipt.EventID}, nil
 	}
 	var packet map[string]any
 	_ = json.Unmarshal(raw, &packet)

@@ -55,6 +55,16 @@ import (
 // ended but which an interrupted end left started holds nothing either (heldSpan), and is
 // marked ended when the next attempt ends the room.
 //
+// # A booking holds capacity
+//
+// Besides the key's own slot, a booking holds the installation's: bookGated, moveGated,
+// Cancel, configuredSchedule and the booking page's book, move and cancel each run under
+// commerceGlobalGate and write a hold in the capacity ledger (capacity.go reserveBooking,
+// whose comment carries the rule and why only the near term is checked). The order is the
+// invariant: the hold before the row it covers, a moved or cancelled booking's old hold
+// after the row, so a failure part-way over-counts until the reconcile pass and never
+// under-counts. Tests: capacity_booking_db_test.go.
+//
 // # One call per key, and where it does not hold
 //
 // ONE CALL PER KEY HOLDS BETWEEN AD HOC CALLS: Start refuses while any room of the key is
@@ -205,7 +215,7 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 		GuestDigest: callrules.Digest(h.pepper, []byte(links.GuestToken)), HostDigest: callrules.Digest(h.pepper, []byte(links.HostToken)),
 		CalendarUID: callID + "@" + host,
 	}
-	now, err := s.bookGated(ctx, h, policy, n)
+	now, err := s.bookGated(ctx, h, policy, n, callrules.UnconfiguredLoad(policy))
 	if err != nil {
 		return none, err
 	}
@@ -214,10 +224,13 @@ func (s *Service) Schedule(ctx context.Context, sess callrules.Session, req call
 	return scheduledCall(callID, span, want.title, links, host, n.CalendarUID, now), nil
 }
 
-// bookGated is a booking's check against the key's other bookings and its write, under
-// the key's gate. It answers the time the booking was decided at.
-func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.Policy, n newBooking) (time.Time, error) {
-	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID))
+// bookGated is a booking's check against the key's other bookings and the installation's
+// capacity, and its write, under the key's gate and the cluster-wide admission gate
+// (commerceGlobalGate, which is what makes two replicas never take the last slot). The
+// hold is written before the booking row it covers (reserveBooking). It answers the time
+// the booking was decided at.
+func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.Policy, n newBooking, demand callrules.Load) (time.Time, error) {
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID), commerceGlobalGate)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -238,6 +251,9 @@ func (s *Service) bookGated(ctx context.Context, h keyHolder, policy callrules.P
 		return now, callrules.BookingRefusal(err)
 	}
 	if err := s.checkConnectedSlot(fresh, h.site, h.row.KeyID, "", callrules.Interval{Start: n.Start, End: n.End}); err != nil {
+		return now, err
+	}
+	if _, err := s.reserveBooking(fresh, bookingRow{ID: n.ID, SiteID: n.SiteID, Start: n.Start, End: n.End, CapacityGeneration: n.CapacityGeneration}, demand, now, policy); err != nil {
 		return now, err
 	}
 	return now, s.store.createBooking(fresh, h.site.OwnerUserID, h.site.AccountID, n, now)
@@ -302,10 +318,13 @@ func (s *Service) Reschedule(ctx context.Context, sess callrules.Session, callID
 	return scheduledCall(moved.ID, span, moved.Title, links, host, uid, now), nil
 }
 
-// moveGated is a move's decision and its write, under the key's gate and the booking's.
-// It answers the booking as written and the time it was decided at.
+// moveGated is a move's decision and its write, under the key's gate, the booking's and
+// the cluster-wide admission gate. The new generation's hold is checked and written
+// before the booking row, which names it; the previous generation's hold is removed
+// after the row (capacity.go reserveBooking). It answers the booking as written and the
+// time it was decided at.
 func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, policy callrules.Policy, title string, span callrules.Interval, links callrules.CallLinks) (bookingRow, time.Time, error) {
-	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, keyGate(h.row.KeyID), bookingGate(callID), commerceGlobalGate)
 	if err != nil {
 		return bookingRow{}, time.Time{}, err
 	}
@@ -346,8 +365,14 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 	if err := s.checkFundingBooking(fresh, h, span.Start, span.End); err != nil {
 		return bookingRow{}, now, err
 	}
+	previous := *current
+	generation := current.CapacityGeneration + 1
+	if _, err := s.reserveBooking(fresh, bookingRow{ID: current.ID, SiteID: current.SiteID, Start: span.Start, End: span.End, CapacityGeneration: generation}, callrules.UnconfiguredLoad(policy), now, policy); err != nil {
+		return bookingRow{}, now, err
+	}
 	fields := map[string]any{
-		"start": span.Start, "end": span.End,
+		"capacityGeneration": generation,
+		"start":              span.Start, "end": span.End,
 		"guestDigest": callrules.Digest(h.pepper, []byte(links.GuestToken)),
 		"hostDigest":  callrules.Digest(h.pepper, []byte(links.HostToken)),
 	}
@@ -364,6 +389,8 @@ func (s *Service) moveGated(ctx context.Context, h keyHolder, callID string, pol
 		return bookingRow{}, now, err
 	}
 	current.Start, current.End = span.Start, span.End
+	current.CapacityGeneration = generation
+	s.releaseBookingQuietly(fresh, previous)
 	return *current, now, nil
 }
 
@@ -394,7 +421,7 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 			}
 		}()
 	}
-	release, err := s.gates(ctx, bookingGate(b.ID))
+	release, err := s.gates(ctx, bookingGate(b.ID), commerceGlobalGate)
 	if err != nil {
 		return err
 	}
@@ -422,6 +449,8 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 	}
 	switch standing(*current, room, now) {
 	case callrules.BookingCancelled:
+		// A retried cancel heals a hold an earlier one failed to remove.
+		s.releaseBookingQuietly(fresh, *current)
 		return nil
 	case callrules.BookingEnded:
 		return callrules.Refuse(callrules.ErrEnded, callrules.ReasonCallEnded, "the call is over")
@@ -435,7 +464,12 @@ func (s *Service) Cancel(ctx context.Context, sess callrules.Session, callID str
 		}
 		return s.cancelPageBooking(fresh, h.site, current, &meta)
 	}
-	return s.store.updateBooking(fresh, owner, siteAccount, *current, map[string]any{"status": callrules.BookingCancelled}, memql.VersionTimeAfter(current.Version, now))
+	if err := s.store.updateBooking(fresh, owner, siteAccount, *current, map[string]any{"status": callrules.BookingCancelled}, memql.VersionTimeAfter(current.Version, now)); err != nil {
+		return err
+	}
+	// The hold goes after the row that says the call is cancelled (capacity.go).
+	s.releaseBookingQuietly(fresh, *current)
+	return nil
 }
 
 // heldKey asks again, under the gates, what keyHolderOf asked: that the session still
@@ -621,7 +655,13 @@ func (s *Service) endBooking(ctx context.Context, owner, siteAccount string, roo
 	if b.status() != callrules.BookingStarted || b.RoomID != room.ID {
 		return nil
 	}
-	return s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"status": callrules.BookingEnded}, memql.VersionTimeAfter(b.Version, now))
+	if err := s.store.updateBooking(ctx, owner, siteAccount, *b, map[string]any{"status": callrules.BookingEnded}, memql.VersionTimeAfter(b.Version, now)); err != nil {
+		return err
+	}
+	// Whatever hold still covers the booking goes after the row says it ended
+	// (capacity.go releaseBooking); opening a booked call normally replaced it already.
+	s.releaseBookingQuietly(ctx, *b)
+	return nil
 }
 
 // ---------------------------------------------------------------------------
@@ -899,8 +939,12 @@ type opening struct {
 // host link, carrying the booking's id and digests, and the booking marked started just
 // before the room is written.
 func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b bookingRow, server MediaServer, policy callrules.Policy, held *sessionRow, ask joinAsk, roomID, identity string) (opening, error) {
-	gateKeys := []string{keyGate(b.KeyID), commerceGlobalGate, bookingGate(b.ID), roomGate(roomID), serverGate(server.ID)}
-	if held != nil && held.KeyID != "" {
+	// The payer's account gate is always held: marking the booking started releases its
+	// reserve and the room written next records the room's, and every decision that
+	// reads availability holds this gate, so none sees the amount twice or not at all
+	// (booking_reserve.go). A session on another key also takes its own account gate.
+	gateKeys := []string{accountGate(b.KeyID), keyGate(b.KeyID), commerceGlobalGate, bookingGate(b.ID), roomGate(roomID), serverGate(server.ID)}
+	if held != nil && held.KeyID != "" && memql.BareShortId(held.KeyID) != memql.BareShortId(b.KeyID) {
 		gateKeys = append([]string{accountGate(held.KeyID)}, gateKeys...)
 	}
 	release, err := s.gates(ctx, gateKeys...)
@@ -1000,6 +1044,9 @@ func (s *Service) openGated(ctx context.Context, site callrules.SiteRef, b booki
 		// opener as a booked call that is due.
 		host: ask.asHost, locked: true, class: callrules.ClassScheduledDue,
 		guestDigest: guestDigest, hostDigest: hostDigest, scheduledCallID: current.ID, title: current.Title,
+		// Its room's capacity hold replaces the booking's (capacity_open.go): a booked call
+		// is never refused for capacity, and the booking's hold goes once the room is written.
+		booking: current,
 	}, out, markStarted, now)
 	return opening{result: result, out: out, seat: seat}, err
 }
@@ -1038,6 +1085,12 @@ type bookingRow struct {
 	ID, SiteID, KeyID, Title, Status, RoomID, CalendarUID   string
 	Start, End                                              time.Time
 	Version                                                 time.Time
+	// CapacityGeneration names the capacity hold that covers the booking
+	// (bookingHoldID); a move writes the next one (capacity.go).
+	CapacityGeneration int
+	// UsageReservedCents is the amount set aside from the payer's available balance
+	// while the booking is scheduled and not ended (booking_reserve.go); 0 is nothing.
+	UsageReservedCents int64
 }
 
 // status is the concept's rule: an absent status reads as scheduled.
@@ -1055,17 +1108,19 @@ func bookingFromRow(r map[string]any) bookingRow {
 		PublicBooking: rowString(r, "publicBooking"),
 		DelegationID:  rowString(r, "delegationId"),
 		UsageConfig:   rowString(r, "usageConfig"), UsageOperation: rowString(r, "usageOperation"), UsageDigest: rowString(r, "usageDigest"), UsageRequests: rowString(r, "usageRequests"),
-		HistoryPending: rowBool(r, "historyPending"),
-		ID:             memql.BareShortId(rowString(r, "id")),
-		SiteID:         memql.BareShortId(rowString(r, "siteId")),
-		KeyID:          memql.BareShortId(rowString(r, "keyId")),
-		Title:          rowString(r, "title"),
-		Status:         rowString(r, "status"),
-		RoomID:         memql.BareShortId(rowString(r, "roomId")),
-		CalendarUID:    rowString(r, "calendarUid"),
-		Start:          rowTime(r, "start"),
-		End:            rowTime(r, "end"),
-		Version:        rowTime(r, "createdAt"),
+		HistoryPending:     rowBool(r, "historyPending"),
+		CapacityGeneration: rowInt(r, "capacityGeneration"),
+		UsageReservedCents: int64(rowInt(r, "usageReservedCents")),
+		ID:                 memql.BareShortId(rowString(r, "id")),
+		SiteID:             memql.BareShortId(rowString(r, "siteId")),
+		KeyID:              memql.BareShortId(rowString(r, "keyId")),
+		Title:              rowString(r, "title"),
+		Status:             rowString(r, "status"),
+		RoomID:             memql.BareShortId(rowString(r, "roomId")),
+		CalendarUID:        rowString(r, "calendarUid"),
+		Start:              rowTime(r, "start"),
+		End:                rowTime(r, "end"),
+		Version:            rowTime(r, "createdAt"),
 	}
 }
 
@@ -1144,6 +1199,12 @@ type newBooking struct {
 	UsageConfig, UsageOperation, UsageDigest, UsageRequests        string
 	ID, SiteID, KeyID, Title, GuestDigest, HostDigest, CalendarUID string
 	Start, End                                                     time.Time
+	// CapacityGeneration is the generation of the hold written before the row
+	// (zero for a first booking, which writes no field).
+	CapacityGeneration int
+	// UsageReservedCents is the booking's maximum cost, set aside from the first
+	// write (bookingReserve); 0 writes no field.
+	UsageReservedCents int64
 }
 
 func (s *Store) createBooking(ctx context.Context, owner, siteAccount string, n newBooking, versionTime time.Time) error {
@@ -1171,6 +1232,12 @@ func (s *Store) createBooking(ctx context.Context, owner, siteAccount string, n 
 	}
 	if n.PublicBooking != "" {
 		args["publicBooking"] = n.PublicBooking
+	}
+	if n.CapacityGeneration > 0 {
+		args["capacityGeneration"] = n.CapacityGeneration
+	}
+	if n.UsageReservedCents > 0 {
+		args["usageReservedCents"] = n.UsageReservedCents
 	}
 	if n.UsageConfig != "" {
 		args["usageConfig"], args["usageOperation"], args["usageDigest"], args["usageRequests"] = n.UsageConfig, n.UsageOperation, n.UsageDigest, n.UsageRequests

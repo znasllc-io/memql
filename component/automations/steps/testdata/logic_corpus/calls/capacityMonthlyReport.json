@@ -1,0 +1,261 @@
+{
+  "construct": "calls/logic.memql capacityMonthlyReport",
+  "runs": {
+    "schema args 0 | actor admin | 0 rows": {
+      "input": {
+        "actor": "admin",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor admin | 2 rows": {
+      "input": {
+        "actor": "admin",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor developer | 0 rows": {
+      "input": {
+        "actor": "developer",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor developer | 2 rows": {
+      "input": {
+        "actor": "developer",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor owner | 0 rows": {
+      "input": {
+        "actor": "owner",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor owner | 2 rows": {
+      "input": {
+        "actor": "owner",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor user | 0 rows": {
+      "input": {
+        "actor": "user",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 0 | actor user | 2 rows": {
+      "input": {
+        "actor": "user",
+        "args": {
+          "report": "s-report"
+        },
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor admin | 0 rows": {
+      "input": {
+        "actor": "admin",
+        "args": {},
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor admin | 2 rows": {
+      "input": {
+        "actor": "admin",
+        "args": {},
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor developer | 0 rows": {
+      "input": {
+        "actor": "developer",
+        "args": {},
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor developer | 2 rows": {
+      "input": {
+        "actor": "developer",
+        "args": {},
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor owner | 0 rows": {
+      "input": {
+        "actor": "owner",
+        "args": {},
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor owner | 2 rows": {
+      "input": {
+        "actor": "owner",
+        "args": {},
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor user | 0 rows": {
+      "input": {
+        "actor": "user",
+        "args": {},
+        "rows": 0
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    },
+    "schema args 1 | actor user | 2 rows": {
+      "input": {
+        "actor": "user",
+        "args": {},
+        "rows": 2
+      },
+      "outcome": {
+        "calls": null,
+        "result": {
+          "body": "Capacity is the installation's pool under the envelope of the  destination.\n\n\nLook-ahead, the busiest day of each of the next eight weeks:\n",
+          "due": false,
+          "subject": "Calls capacity: monthly report"
+        }
+      }
+    }
+  }
+}

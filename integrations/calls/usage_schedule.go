@@ -27,7 +27,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err != nil {
 		return none, err
 	}
-	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID))
+	release, err := s.calendarBookingGates(ctx, h.site, h.row.KeyID, accountGate(h.row.KeyID), keyGate(h.row.KeyID), bookingGate(callID), commerceGlobalGate)
 	if err != nil {
 		return none, err
 	}
@@ -120,6 +120,16 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if err = configuredPolicyAllows(p, c); err != nil {
 		return none, err
 	}
+	// A configured booking asks the envelope whether or not it uses Insights or
+	// Resources, as the booking page and public bookings do (public_scheduled_call.go):
+	// commerce on and an envelope that refuses admission is refused with the envelope's own
+	// refusal, not judged against zero limits (engine ledger Ruling 22, G5; quoteCall asks
+	// too, and capacityOn refuses again under the gates for the capacity decision).
+	if commerce := s.commerceConfig(h.site.SiteID); commerce.enabled() {
+		if err = commerce.admission(now); err != nil {
+			return none, err
+		}
+	}
 	p.MaxScheduledMinutes = 1440
 	want, err := checkBooking(req)
 	if err != nil {
@@ -142,13 +152,25 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 	if current != nil && want.title == "" {
 		title = current.Title
 	}
+	// The capacity hold of this booking's next generation is written before the row
+	// that names it, under the cluster-wide admission gate this decision holds
+	// (capacity.go reserveBooking). A move's old generation goes after the row.
+	var previous bookingRow
+	generation := 0
+	if current != nil {
+		previous = *current
+		generation = current.CapacityGeneration + 1
+	}
+	if _, err = s.reserveBooking(fresh, bookingRow{ID: callID, SiteID: h.site.SiteID, Start: span.Start, End: span.End, CapacityGeneration: generation}, callrules.ConfiguredLoad(c), now, p); err != nil {
+		return none, err
+	}
 	links := configuredLinks(h.pepper, operation)
 	prior[operation] = digest
 	requests, _ := json.Marshal(prior)
 	grantID, _ := ctx.Value(agentCallContext{}).(string)
-	fields := map[string]any{"delegationId": grantID, "usageConfig": encodeUsageConfig(c), "usageOperation": operation, "usageDigest": digest, "usageRequests": string(requests), "start": span.Start, "end": span.End, "title": title, "guestDigest": callrules.Digest(h.pepper, []byte(links.GuestToken)), "hostDigest": callrules.Digest(h.pepper, []byte(links.HostToken))}
+	fields := map[string]any{"capacityGeneration": generation, "delegationId": grantID, "usageReservedCents": bookingReserve(c), "usageConfig": encodeUsageConfig(c), "usageOperation": operation, "usageDigest": digest, "usageRequests": string(requests), "start": span.Start, "end": span.End, "title": title, "guestDigest": callrules.Digest(h.pepper, []byte(links.GuestToken)), "hostDigest": callrules.Digest(h.pepper, []byte(links.HostToken))}
 	if current == nil {
-		n := newBooking{DelegationID: grantID, ID: callID, SiteID: h.site.SiteID, KeyID: h.row.KeyID, Title: title, Start: span.Start, End: span.End, CalendarUID: callID + "@" + host, GuestDigest: fields["guestDigest"].(string), HostDigest: fields["hostDigest"].(string), UsageConfig: encodeUsageConfig(c), UsageOperation: operation, UsageDigest: digest, UsageRequests: string(requests)}
+		n := newBooking{DelegationID: grantID, ID: callID, SiteID: h.site.SiteID, KeyID: h.row.KeyID, Title: title, Start: span.Start, End: span.End, CalendarUID: callID + "@" + host, GuestDigest: fields["guestDigest"].(string), HostDigest: fields["hostDigest"].(string), UsageConfig: encodeUsageConfig(c), UsageReservedCents: bookingReserve(c), UsageOperation: operation, UsageDigest: digest, UsageRequests: string(requests), CapacityGeneration: generation}
 		if err = s.store.createBooking(fresh, owner, siteAccount, n, now); err != nil {
 			return none, err
 		}
@@ -156,6 +178,7 @@ func (s *Service) configuredSchedule(ctx context.Context, h keyHolder, req callr
 		if err = s.store.updateBooking(fresh, owner, siteAccount, *current, fields, memql.VersionTimeAfter(current.Version, now)); err != nil {
 			return none, err
 		}
+		s.releaseBookingQuietly(fresh, previous)
 	}
 	b, err := s.store.bookingByID(fresh, owner, siteAccount, callID)
 	if err != nil || b == nil {
@@ -174,8 +197,9 @@ func configuredBookingReply(b bookingRow, links callrules.CallLinks, host string
 }
 
 // Configured bookings share the payer's ordinary busy intervals and available
-// wallet balance. A future booking holds time. Actual funds are reserved when
-// the first join opens its room. The caller holds the account and key gates.
+// wallet balance. A future booking holds time AND sets aside its maximum cost
+// (booking_reserve.go); the room's own reserve replaces it when the first join
+// opens the room. The caller holds the account and key gates.
 func (s *Service) checkConfiguredBookingSlot(ctx context.Context, site callrules.SiteRef, key, except string, now time.Time, span callrules.Interval, p callrules.Policy, c callrules.CallConfiguration, timing callrules.BookingAvailabilityRules) error {
 	upcoming, err := s.upcoming(ctx, site.OwnerUserID, site.AccountID, key, now, except)
 	if err != nil {
@@ -193,15 +217,15 @@ func (s *Service) checkConfiguredBookingSlot(ctx context.Context, site callrules
 	if err := s.checkConnectedSlot(ctx, site, key, except, timing.BufferedInterval(span)); err != nil {
 		return err
 	}
-	wallet, err := s.simulatedWallet(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key)
+	// Paid reservations (booking_reserve.go): the balance less open rooms' reserves and
+	// the key's other upcoming bookings' must cover this booking's maximum cost. The
+	// booking's own current reserve is left out, so a move is judged as release then hold.
+	// The caller holds the payer's account gate and commerceGlobalGate.
+	available, err := s.availableExcept(ctx, site, key, except)
 	if err != nil {
 		return err
 	}
-	available, _, err := s.usageWalletAmounts(ctx, site.OwnerUserID, site.AccountID, site.SiteID, key, wallet)
-	if err != nil {
-		return err
-	}
-	if available < callrules.PreviewReservation(c) {
+	if available < bookingReserve(c) {
 		return fundingConflict("insufficient_balance")
 	}
 	return nil

@@ -42,11 +42,24 @@ func configuration(env func(string) string) (client.ConnectConfig, error) {
 			return cfg, invalid
 		}
 	}
-	token := env("MEMQL_WORKER_OPERATOR_TOKEN")
+	// Exactly one credential: the operator's, or a calls worker credential (mql_cwk_), which
+	// reaches only the three processing constructs and names no person. Both set is refused
+	// rather than preferring one, so a stale operator token left in an environment can never
+	// quietly widen what a worker credential was minted to allow.
+	token, scheme := env("MEMQL_WORKER_OPERATOR_TOKEN"), ""
+	if worker := env("MEMQL_WORKER_CALLS_CREDENTIAL"); worker != "" {
+		if token != "" {
+			return cfg, invalid
+		}
+		token, scheme = worker, "CallsWorker"
+		if !strings.HasPrefix(token, "mql_cwk_") {
+			return cfg, invalid
+		}
+	}
 	if token == "" || len(token) > 16384 || strings.ContainsAny(token, " \t\r\n") {
 		return cfg, invalid
 	}
-	cfg.Endpoint, cfg.Token = u.String(), token
+	cfg.Endpoint, cfg.Token, cfg.AuthScheme = u.String(), token, scheme
 	if filename := env("MEMQL_WORKER_CA_FILE"); filename != "" {
 		if !secure {
 			return client.ConnectConfig{}, invalid

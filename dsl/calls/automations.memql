@@ -69,6 +69,24 @@ automation deliverCallTranscripts {
   }
 }
 
+/// Restore the capacity hold of every upcoming booking and open call that lacks one, daily at 04:50.
+///
+/// WHY A PASS AT ALL. The capacity ledger's holds are written before the row they cover and removed after it, so a
+/// failure part-way over-counts (the repair, in reconcileCalls' pass, removes it) and never under-counts; the
+/// ledger is still FILLED by this audit: a booking made and a call opened before this version first ran hold
+/// nothing until it writes them (design 2026-11-30-calls-capacity.md, "The reservation ledger"). It writes each
+/// missing hold even where the pool is already past capacity and counts each as a hold_restored capacity
+/// event; a call whose opener waits for capacity is given none (callsCapacityAudit).
+///
+/// PLACED on one bff replica at a time, behind the cluster lease `calls-capacity-audit`, for reconcileCalls'
+/// reason. Every hold is written under the admission gate and its source's own gate after the source is read
+/// again, so a lease that changes hands mid-pass costs a repeat and nothing else. The answer is a count.
+@trigger(schedule="0 50 4 * * *", node="bff", lease="calls-capacity-audit")
+@mode(single)
+automation auditCallsCapacity {
+  builtin callsCapacityAudit()
+}
+
 /// Apply each of the media server's webhooks to the call it names, as it arrives.
 ///
 /// WHY. A webhook is the media server saying, within a moment, who connected, who disconnected, whose screen
@@ -94,4 +112,59 @@ automation applyMediaEvent {
     id  any
   }
   apply := builtin callsApplyMediaEvent(requestId: args.id)
+}
+
+/// Tell the owner what the installation's call capacity needs, every five minutes (design 2026-11-30-calls-capacity.md, task E11).
+///
+/// WHY A PASS AND NOT A REACTION. Capacity is a ledger read at an instant, and what the owner needs is a few notices on a cadence (hot ahead, over capacity ahead, at capacity now, transcription behind or unavailable, a credential ending), not one per refusal. The report is the numbers; capacityDimensionNotices, capacityTranscriptionNotices and capacityCredentialNotice (dsl/calls/logic.memql) decide and word each; callsCapacityNotify claims the kind under its own gate, mails the named primary owner (4 a day at most) and stages the Discord post. A notice that fails to send is tried again by a later pass once the claim's 30 minutes have gone (the pass runs every five minutes, so within about 35), not by this pass. The report treats a stale or invalid commerce envelope as data (capacityEnvelopeNotice tells the owner daily) so the other kinds, a credential ending among them, still go.
+///
+/// PLACED on one bff replica behind the cluster lease `calls-capacity-notices`; a lease that changes hands mid-pass costs a repeat the kind's gate refuses. Every notify is `on error continue`: one kind failing must not silence the others.
+@trigger(schedule="0 */5 * * * *", node="bff", lease="calls-capacity-notices")
+@mode(single)
+automation notifyCallsCapacity {
+  report := builtin callsCapacityReport()
+  for dim in report.dimensions {
+    plan := logic capacityDimensionNotices(dim: dim, destination: report.destination, nearDays: report.nearTermDays)
+    if plan.over != nil {
+      builtin callsCapacityNotify(kind: plan.over.kind, subject: plan.over.subject, body: plan.over.body, mention: plan.over.mention, level: plan.over.level) on error continue
+    }
+    if plan.hot != nil {
+      builtin callsCapacityNotify(kind: plan.hot.kind, subject: plan.hot.subject, body: plan.hot.body, mention: plan.hot.mention, level: plan.hot.level) on error continue
+    }
+    if plan.atcap != nil {
+      builtin callsCapacityNotify(kind: plan.atcap.kind, subject: plan.atcap.subject, body: plan.atcap.body, mention: plan.atcap.mention, level: plan.atcap.level) on error continue
+    }
+  }
+  speech := logic capacityTranscriptionNotices(transcription: report.transcription, destination: report.destination)
+  if speech.unavailable != nil {
+    builtin callsCapacityNotify(kind: speech.unavailable.kind, subject: speech.unavailable.subject, body: speech.unavailable.body, mention: speech.unavailable.mention, level: speech.unavailable.level) on error continue
+  }
+  if speech.behind != nil {
+    builtin callsCapacityNotify(kind: speech.behind.kind, subject: speech.behind.subject, body: speech.behind.body, mention: speech.behind.mention, level: speech.behind.level) on error continue
+  }
+  envelope := logic capacityEnvelopeNotice(envelope: report.envelope, destination: report.destination)
+  if envelope != nil {
+    builtin callsCapacityNotify(kind: envelope.kind, subject: envelope.subject, body: envelope.body, mention: envelope.mention, level: envelope.level) on error continue
+  }
+  for credential in report.credentials {
+    notice := logic capacityCredentialNotice(credential: credential)
+    if notice != nil {
+      builtin callsCapacityNotify(kind: notice.kind, subject: notice.subject, body: notice.body, mention: notice.mention, level: notice.level) on error continue
+    }
+  }
+}
+
+/// Send the monthly capacity report, with the look-ahead, once a month, from 15:00 UTC on the 20th.
+///
+/// WHY EVERY 30 MINUTES AND NOT ONE FIRE A MONTH (final review I3b). A scheduled fire runs only on the replica holding the lease at that instant and nothing catches up a missed one, so a single fire at 15:00 on the 20th lost the month's report to a failed send, a report error or a rollout that moved the lease at that moment. Now it fires every 30 minutes and capacityMonthlyReport (dsl/calls/logic.memql) decides from numbers the report supplies whether this month's report is due (from the 20th at 15:00 UTC until it has been sent once); callsCapacityNotify's claim and dedupe keep it to one send, and a failed send is made up by a later fire.
+///
+/// The one notice with no cadence of its own to read and no share of the four-a-day email cap; its own lease `calls-capacity-monthly` and its own automation name (the notify builtin refuses the monthly kind from any other automation and any other kind from this one).
+@trigger(schedule="0 */30 * * * *", node="bff", lease="calls-capacity-monthly")
+@mode(single)
+automation reportCallsCapacityMonthly {
+  report := builtin callsCapacityReport()
+  plan := logic capacityMonthlyReport(report: report)
+  if plan.due {
+    builtin callsCapacityNotify(kind: "monthly_report", subject: plan.subject, body: plan.body, mention: false)
+  }
 }

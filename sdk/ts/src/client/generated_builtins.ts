@@ -752,6 +752,123 @@ QueryClient.prototype.calendarOccurrencesInWindow = function (this: QueryClient,
   return this.executeNamed("calendarOccurrencesInWindow", buildCalendarOccurrencesInWindow(args), opts);
 };
 
+/** Each day's peak load against capacity, for the runbook and for checking a rollout.
+CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, talkLoad, callsLimited, calls?}}]}. A calls limit of 0 means NO limit on calls: then callsLimited is false and calls is left out, so a 0 is never read as a pool already full. days is 1 to 90, from today in UTC, 14 when absent. */
+export interface CallsCapacityArgs {
+  days?: number;
+}
+
+export function buildCallsCapacity(args: CallsCapacityArgs): string {
+  const parts: string[] = [];
+  if (args.days !== undefined) parts.push("days: " + renderMemQLValue(args.days));
+  return "builtin callsCapacity(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacity(args: CallsCapacityArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacity = function (this: QueryClient, args: CallsCapacityArgs = {} as CallsCapacityArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacity", buildCallsCapacity(args), opts);
+};
+
+/** Give every upcoming booking and every open, admitted call that has no capacity hold its hold: the auditCallsCapacity automation's daily act and a cluster owner's once-after-a-release act.
+WHY. A hold is written before the row it covers, so a crash leaves a hold the repair removes and never a row that holds nothing, but the ledger is also FILLED by this pass: a booking made and a call opened before the ledger existed hold nothing until it restores their holds. It writes each hold WITHOUT asking whether it fits (the booking was accepted and the call is running; leaving them out would let the next decision overbook the pool) and counts each as a hold_restored capacity event. A call whose opener waits for capacity, a private visit included, holds nothing by design and is given none. Returns {added}.
+TWO CALLERS ONLY. The engine's own auditCallsCapacity automation at internal origin, or a cluster owner outside a run (the handler's check; the calls part is the surface, not the gate). An operator runs it once right after a release rather than waiting for the 04:50 run. */
+export interface CallsCapacityAuditArgs {
+}
+
+export function buildCallsCapacityAudit(args: CallsCapacityAuditArgs): string {
+  void args;
+  return "builtin callsCapacityAudit()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityAudit(args?: CallsCapacityAuditArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityAudit = function (this: QueryClient, args: CallsCapacityAuditArgs = {} as CallsCapacityAuditArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityAudit", buildCallsCapacityAudit(args), opts);
+};
+
+/** The holds in a window, for diagnosis.
+CLUSTER OWNER, OUTSIDE A RUN. At most 500, soonest first, with the count of all of them: {holds: [{holdId, kind, sourceId, siteId, generation, startsAt, endsAt, seats, calls, talkLoad, overrun}], total}. */
+export interface CallsCapacityHoldsArgs {
+  from: string;
+  to: string;
+}
+
+export function buildCallsCapacityHolds(args: CallsCapacityHoldsArgs): string {
+  const parts: string[] = [];
+  parts.push("from: " + renderMemQLValue(args.from));
+  parts.push("to: " + renderMemQLValue(args.to));
+  return "builtin callsCapacityHolds(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityHolds(args: CallsCapacityHoldsArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityHolds = function (this: QueryClient, args: CallsCapacityHoldsArgs = {} as CallsCapacityHoldsArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityHolds", buildCallsCapacityHolds(args), opts);
+};
+
+/** Send one capacity notice: the notice automations' act, and nobody else's.
+CLAIMS the kind under the gate calls.capacity.notice.<kind>, RELEASES it, sends and records: a second replica, or a retry within 30 minutes of a failed send, finds the claim and sends nothing; a send of the kind in the last 4 minutes is refused as recent. Mails the NAMED PRIMARY OWNER (at most 4 emails in 24 hours besides the monthly report; with no such person the notice is settled with nothing sent) and stages the Discord post with stageOutboundRequestToSecret naming the globalSecret CALLS_NOTIFY_DISCORD, never the URL; mention puts the globalVariable CALLS_NOTIFY_DISCORD_MENTION first. Returns {sent, emailed?, discord?, emailCapped?, reason?}; sent false names why (recent, claimed, send_failed, no_notifier). */
+export interface CallsCapacityNotifyArgs {
+  kind: string;
+  subject: string;
+  body: string;
+  mention?: boolean;
+  level?: number;
+}
+
+export function buildCallsCapacityNotify(args: CallsCapacityNotifyArgs): string {
+  const parts: string[] = [];
+  parts.push("kind: " + renderMemQLValue(args.kind));
+  parts.push("subject: " + renderMemQLValue(args.subject));
+  parts.push("body: " + renderMemQLValue(args.body));
+  if (args.mention !== undefined) parts.push("mention: " + renderMemQLValue(args.mention));
+  if (args.level !== undefined) parts.push("level: " + renderMemQLValue(args.level));
+  return "builtin callsCapacityNotify(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityNotify(args: CallsCapacityNotifyArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityNotify = function (this: QueryClient, args: CallsCapacityNotifyArgs = {} as CallsCapacityNotifyArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityNotify", buildCallsCapacityNotify(args), opts);
+};
+
+/** What the capacity notices decide from: the numbers, never the decision.
+ONLY THE TWO NOTICE AUTOMATIONS (notifyCallsCapacity, reportCallsCapacityMonthly) at internal origin, or a cluster owner outside a run (a diagnosis). Reports the installation-wide pool under the envelope of the default commerce destination (the answer names it, as callsCapacity does): per dimension (seats, calls, talk_load) the load now, the peak within the near term and beyond it with its day, the capacity, the refusals counted since the last at-capacity notice, and how long ago each kind of notice last went; the speech worker's reports and the transcribed calls with no lease; the worker credentials ending within 7 days; the busiest day of each of the next 8 weeks; a stale or invalid commerce envelope as `envelope.refused` (data, not a failure: the capacity sections are then empty). The thresholds and the words live in dsl/calls/logic.memql. */
+export interface CallsCapacityReportArgs {
+}
+
+export function buildCallsCapacityReport(args: CallsCapacityReportArgs): string {
+  void args;
+  return "builtin callsCapacityReport()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsCapacityReport(args?: CallsCapacityReportArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsCapacityReport = function (this: QueryClient, args: CallsCapacityReportArgs = {} as CallsCapacityReportArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsCapacityReport", buildCallsCapacityReport(args), opts);
+};
+
 /** The media servers rooms are placed on.
 THE CLUSTER OWNER'S. The servers are the cluster's, so the list admits a cluster owner and nobody else, a check the handler makes: the calls part, held by role or granted through an organization, is not enough. EVERY ACTIVE SERVER, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. NEVER A CREDENTIAL, never the name of the secret holding one, and never the control address, which only the engine uses. `provider` is the value the environment recorded (docker-local or hetzner); nothing decides by it. */
 export interface CallsMediaServersArgs {
@@ -813,6 +930,8 @@ export interface CallsPolicySetArgs {
   passTtl?: number;
   /** How far ahead a call may be booked, in seconds, 0 to 31622400. */
   scheduleHorizon?: number;
+  /** How far ahead a booking must fit the installation's capacity, in days, 0 to 60; default 14. */
+  capacityNearTermDays?: number;
   /** How long a queue entry may go unpolled, in seconds, 10 to 86400, and longer than queuePoll. */
   queueEntryTtl?: number;
   /** How often a waiter polls, in seconds, 1 to 60. */
@@ -840,6 +959,7 @@ export function buildCallsPolicySet(args: CallsPolicySetArgs): string {
   if (args.hostLeftGrace !== undefined) parts.push("hostLeftGrace: " + renderMemQLValue(args.hostLeftGrace));
   if (args.passTtl !== undefined) parts.push("passTtl: " + renderMemQLValue(args.passTtl));
   if (args.scheduleHorizon !== undefined) parts.push("scheduleHorizon: " + renderMemQLValue(args.scheduleHorizon));
+  if (args.capacityNearTermDays !== undefined) parts.push("capacityNearTermDays: " + renderMemQLValue(args.capacityNearTermDays));
   if (args.queueEntryTtl !== undefined) parts.push("queueEntryTtl: " + renderMemQLValue(args.queueEntryTtl));
   if (args.queuePoll !== undefined) parts.push("queuePoll: " + renderMemQLValue(args.queuePoll));
   return "builtin callsPolicySet(" + parts.join(", ") + ")";
@@ -862,6 +982,11 @@ export interface CallsProcessingLeaseArgs {
   leaseId?: string;
   reset?: boolean;
   maxTracks: number;
+  /** The speech manager asking and what it reports, all four or none. The lease is granted only while the manager's leased talk load plus this room's stays within capacityTalkers (whole talkers) and oldestLagMs is under three minutes; a renewal is never refused for it. */
+  managerId?: string;
+  capacityTalkers?: number;
+  backlogSeconds?: number;
+  oldestLagMs?: number;
 }
 
 export function buildCallsProcessingLease(args: CallsProcessingLeaseArgs): string {
@@ -871,6 +996,10 @@ export function buildCallsProcessingLease(args: CallsProcessingLeaseArgs): strin
   if (args.leaseId !== undefined) parts.push("leaseId: " + renderMemQLValue(args.leaseId));
   if (args.reset !== undefined) parts.push("reset: " + renderMemQLValue(args.reset));
   parts.push("maxTracks: " + renderMemQLValue(args.maxTracks));
+  if (args.managerId !== undefined) parts.push("managerId: " + renderMemQLValue(args.managerId));
+  if (args.capacityTalkers !== undefined) parts.push("capacityTalkers: " + renderMemQLValue(args.capacityTalkers));
+  if (args.backlogSeconds !== undefined) parts.push("backlogSeconds: " + renderMemQLValue(args.backlogSeconds));
+  if (args.oldestLagMs !== undefined) parts.push("oldestLagMs: " + renderMemQLValue(args.oldestLagMs));
   return "builtin callsProcessingLease(" + parts.join(", ") + ")";
 }
 
@@ -916,11 +1045,14 @@ QueryClient.prototype.callsProcessingPublish = function (this: QueryClient, args
 /** Operator-only bounded discovery for explicitly configured worker sites. */
 export interface CallsProcessingRoomsArgs {
   siteId: string;
+  /** The cursor of the previous page, from this answer's own cursor field. */
+  cursor?: string;
 }
 
 export function buildCallsProcessingRooms(args: CallsProcessingRoomsArgs): string {
   const parts: string[] = [];
   parts.push("siteId: " + renderMemQLValue(args.siteId));
+  if (args.cursor !== undefined) parts.push("cursor: " + renderMemQLValue(args.cursor));
   return "builtin callsProcessingRooms(" + parts.join(", ") + ")";
 }
 
@@ -1011,6 +1143,26 @@ QueryClient.prototype.callsReportReview = function (this: QueryClient, args: Cal
   return this.executeNamed("callsReportReview", buildCallsReportReview(args), opts);
 };
 
+/** Give every upcoming configured booking a reserve where its payer's available balance covers it (rollout of paid reservations, design 2026-11-30-calls-capacity.md "Paid reservations").
+THE CLUSTER OWNER'S, ONE-TIME ACT. Refused for anyone but a cluster owner and for any call inside a run. A booking made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE, so the answer is its only record: {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]} (left names the first 100). Running it again reserves what has since become affordable and changes nothing else. */
+export interface CallsReservationBackfillArgs {
+}
+
+export function buildCallsReservationBackfill(args: CallsReservationBackfillArgs): string {
+  void args;
+  return "builtin callsReservationBackfill()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsReservationBackfill(args?: CallsReservationBackfillArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsReservationBackfill = function (this: QueryClient, args: CallsReservationBackfillArgs = {} as CallsReservationBackfillArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsReservationBackfill", buildCallsReservationBackfill(args), opts);
+};
+
 /** Turn the calls capability on or off for a deployable.
 A WRITE OF THE SITE'S `calls` FIELD AS THE PERSON ASKING, through updateSiteCalls, so the engine judges it as any write of theirs: the part, the deployable's organization (whose calls part the change asks, validateOrganizationSensitiveChanges) and the site's own row tier. Turning calls on needs a deployable with an owner, because every call's rows belong to the owner; turning them off does not. Returns {siteId, calls}. */
 export interface CallsSiteEnableArgs {
@@ -1062,6 +1214,71 @@ declare module "./query.js" {
 
 QueryClient.prototype.callsTestKeyCreate = function (this: QueryClient, args: CallsTestKeyCreateArgs = {} as CallsTestKeyCreateArgs, opts?: QueryCallOptions): Promise<Result> {
   return this.executeNamed("callsTestKeyCreate", buildCallsTestKeyCreate(args), opts);
+};
+
+/** A person's own signed-in session only: the credential's token is shown ONCE in the reply and exists nowhere else, so a run (whose journal would keep it), the operator credential, a connector and any machine are refused. The caller's STORED role must be owner, read fresh (a session's claim of it does not count), and they must hold `execute app:deployables/calls`. */
+export interface CallsWorkerCredentialCreateArgs {
+  /** The owner's name for the worker, 1 to 64 characters. */
+  label: string;
+  /** Days until it expires, 1 to 90. Absent means 90. */
+  expiresInDays?: number;
+}
+
+export function buildCallsWorkerCredentialCreate(args: CallsWorkerCredentialCreateArgs): string {
+  const parts: string[] = [];
+  parts.push("label: " + renderMemQLValue(args.label));
+  if (args.expiresInDays !== undefined) parts.push("expiresInDays: " + renderMemQLValue(args.expiresInDays));
+  return "builtin callsWorkerCredentialCreate(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsWorkerCredentialCreate(args: CallsWorkerCredentialCreateArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsWorkerCredentialCreate = function (this: QueryClient, args: CallsWorkerCredentialCreateArgs = {} as CallsWorkerCredentialCreateArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsWorkerCredentialCreate", buildCallsWorkerCredentialCreate(args), opts);
+};
+
+/** Revoke one speech worker credential: a worker holding it stops at its next call. Idempotent. */
+export interface CallsWorkerCredentialRevokeArgs {
+  credentialId: string;
+}
+
+export function buildCallsWorkerCredentialRevoke(args: CallsWorkerCredentialRevokeArgs): string {
+  const parts: string[] = [];
+  parts.push("credentialId: " + renderMemQLValue(args.credentialId));
+  return "builtin callsWorkerCredentialRevoke(" + parts.join(", ") + ")";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsWorkerCredentialRevoke(args: CallsWorkerCredentialRevokeArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsWorkerCredentialRevoke = function (this: QueryClient, args: CallsWorkerCredentialRevokeArgs = {} as CallsWorkerCredentialRevokeArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsWorkerCredentialRevoke", buildCallsWorkerCredentialRevoke(args), opts);
+};
+
+/** The owner's list of speech worker credentials: label, minter, expiry, revocation and first use, never a token or digest. */
+export interface CallsWorkerCredentialsArgs {
+}
+
+export function buildCallsWorkerCredentials(args: CallsWorkerCredentialsArgs): string {
+  void args;
+  return "builtin callsWorkerCredentials()";
+}
+
+declare module "./query.js" {
+  interface QueryClient {
+    callsWorkerCredentials(args?: CallsWorkerCredentialsArgs, opts?: QueryCallOptions): Promise<Result>;
+  }
+}
+
+QueryClient.prototype.callsWorkerCredentials = function (this: QueryClient, args: CallsWorkerCredentialsArgs = {} as CallsWorkerCredentialsArgs, opts?: QueryCallOptions): Promise<Result> {
+  return this.executeNamed("callsWorkerCredentials", buildCallsWorkerCredentials(args), opts);
 };
 
 /** Generate an event-email rule's automation construct and arm it (memql#4829). The generator is a DETERMINISTIC template over the rule's form -- the LLM authoring path stays off, because a rule that mails strangers is not a place for a model to improvise and a deterministic generator is one a person can read the output of. The generated .memql goes through the ordinary authoring pipeline: bundle, validate, activate. Activation takes effect IMMEDIATELY rather than at next boot. The rule row records the bundle and construct it produced; on refusal it records the engine's own sentence on lastError and the rule goes to 'failed' rather than silently staying draft. */

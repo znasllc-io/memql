@@ -8,6 +8,7 @@ import (
 	"github.com/znasllc-io/memql/component/auth"
 	langparser "github.com/znasllc-io/memql/component/language/parser"
 	"github.com/znasllc-io/memql/component/memql"
+	"github.com/znasllc-io/memql/core/id"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 )
@@ -95,10 +96,45 @@ func rowsAs(ctx context.Context, owner, siteAccount string) (context.Context, bo
 	return auth.ContextWithInternalOrigin(owned), true
 }
 
+// clusterRoom reads one room by id as the cluster, fresh, whoever owns it. It lives beside
+// clusterRowsAs, which stamps the internal origin the two reads need (they run constructs
+// declared @serverOnly; server_only_callers_stamp_test.go asks the file that renders the call
+// for the stamp). The callsRoomById filter admits the cluster owner's actor.
+func (s *Store) clusterRoom(ctx context.Context, roomID string) (*roomRow, error) {
+	cluster, err := clusterRowsAs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := langparser.RenderCall("callsRoomById", map[string]any{"id": memql.BareShortId(roomID)})
+	rows, err := s.read(cluster, "a call", call, err)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	room := roomFromRow(rows[0])
+	return &room, nil
+}
+
+// clusterBooking is clusterRoom for a scheduled call (callsScheduledCallById): one booking by
+// id, as the cluster, fresh, whoever owns it. Nil when there is none.
+func (s *Store) clusterBooking(ctx context.Context, bookingID string) (*bookingRow, error) {
+	cluster, err := clusterRowsAs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	call, err := langparser.RenderCall("callsScheduledCallById", map[string]any{"id": memql.BareShortId(bookingID)})
+	rows, err := s.read(cluster, "a booking", call, err)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	b := bookingFromRow(rows[0])
+	return &b, nil
+}
+
 // clusterRowsAs is the context the calls integration's cluster-wide reads are made under -- a
 // media server's load and its open rooms (loadOn, openRoomsOn), the call a media webhook names
-// (roomForMediaRoom), the server-wide message rate (takeMessageRateOnce) and every deployable's
-// due transcripts (transcriptsDue) -- each a read that names no deployable: the cluster acting,
+// (roomForMediaRoom), the server-wide message rate (takeMessageRateOnce), every deployable's
+// due transcripts (transcriptsDue) and the capacity repair and audit's reads of a room or booking
+// (Store.clusterRoom, Store.clusterBooking, lifecyclePage) -- each a read that names no deployable: the cluster acting,
 // with internal origin, roots only and fresh, as readAsCluster's reads are.
 func clusterRowsAs(ctx context.Context) (context.Context, error) {
 	cluster, err := asCluster(ctx)
@@ -288,6 +324,26 @@ type roomRow struct {
 	// every other call. It is written when the room is created and by no update, and it
 	// is what every closure of a private call reads (private; private_visit.go).
 	PrivateRoomID string
+	// CapacityWaiting is true while the call's opener waits for the capacity ledger: the
+	// room opened with no hold because nothing fitted now, nobody is admitted to it, and
+	// its queue entries are held out of the media server's line (serverLoad.queue). It
+	// turns false, and CapacityAdmittedAt is written, on the poll that admits the opener
+	// and writes the hold (capacity_open.go). A room never written waiting has neither.
+	CapacityWaiting    bool
+	CapacityAdmittedAt time.Time
+}
+
+// callStart is when the call's own time began: its capacity admission for a room that
+// opened waiting for capacity, its opening otherwise. EVERY LIMIT PINNED TO A CALL'S
+// START COUNTS FROM HERE (funding, messages, observations, questions, reports, the
+// transcript's opening), so a call that waited for capacity still runs its whole length
+// (design 2026-11-30-calls-capacity.md, "Instant starts wait in line"). A room still
+// waiting answers its opening, and nothing that counts from it runs while it waits.
+func (r roomRow) callStart() time.Time {
+	if !r.CapacityAdmittedAt.IsZero() {
+		return r.CapacityAdmittedAt
+	}
+	return r.OpenedAt
 }
 
 // open is the concept's rule: an absent status reads as open.
@@ -301,32 +357,34 @@ func (r roomRow) private() bool { return r.PrivateRoomID != "" }
 
 func roomFromRow(r map[string]any) roomRow {
 	return roomRow{
-		OriginalHostKind: rowString(r, "originalHostKind"),
-		SpotlightData:    rowString(r, "spotlightData"),
-		MessageProtocol:  rowString(r, "messageProtocol"),
-		roomFunding:      fundingFromRow(r),
-		HistoryPending:   rowBool(r, "historyPending"),
-		ID:               memql.BareShortId(rowString(r, "id")),
-		SiteID:           memql.BareShortId(rowString(r, "siteId")),
-		OwnerUserID:      memql.BareShortId(rowString(r, "ownerUserId")),
-		AccountID:        memql.BareShortId(rowString(r, "accountId")),
-		KeyID:            memql.BareShortId(rowString(r, "keyId")),
-		MediaServerID:    memql.BareShortId(rowString(r, "mediaServerId")),
-		MediaRoom:        rowString(r, "mediaRoom"),
-		Status:           rowString(r, "status"),
-		HostSeatID:       memql.BareShortId(rowString(r, "hostSeatId")),
-		ScheduledCallID:  memql.BareShortId(rowString(r, "scheduledCallId")),
-		EndReason:        rowString(r, "endReason"),
-		Title:            rowString(r, "title"),
-		ShareSeatID:      memql.BareShortId(rowString(r, "shareSeatId")),
-		PrivateRoomID:    memql.BareShortId(rowString(r, "privateRoomId")),
-		Locked:           rowBool(r, "locked"),
-		OpenedAt:         rowTime(r, "openedAt"),
-		HostLeftAt:       rowTime(r, "hostLeftAt"),
-		EndedAt:          rowTime(r, "endedAt"),
-		ShareStartedAt:   rowTime(r, "shareStartedAt"),
-		Window:           callrules.JoinWindow{StartedAt: rowTime(r, "joinWindowStartedAt"), Count: rowInt(r, "joinWindowCount")},
-		Version:          rowTime(r, "createdAt"),
+		OriginalHostKind:   rowString(r, "originalHostKind"),
+		SpotlightData:      rowString(r, "spotlightData"),
+		MessageProtocol:    rowString(r, "messageProtocol"),
+		roomFunding:        fundingFromRow(r),
+		HistoryPending:     rowBool(r, "historyPending"),
+		ID:                 memql.BareShortId(rowString(r, "id")),
+		SiteID:             memql.BareShortId(rowString(r, "siteId")),
+		OwnerUserID:        memql.BareShortId(rowString(r, "ownerUserId")),
+		AccountID:          memql.BareShortId(rowString(r, "accountId")),
+		KeyID:              memql.BareShortId(rowString(r, "keyId")),
+		MediaServerID:      memql.BareShortId(rowString(r, "mediaServerId")),
+		MediaRoom:          rowString(r, "mediaRoom"),
+		Status:             rowString(r, "status"),
+		HostSeatID:         memql.BareShortId(rowString(r, "hostSeatId")),
+		ScheduledCallID:    memql.BareShortId(rowString(r, "scheduledCallId")),
+		EndReason:          rowString(r, "endReason"),
+		Title:              rowString(r, "title"),
+		ShareSeatID:        memql.BareShortId(rowString(r, "shareSeatId")),
+		PrivateRoomID:      memql.BareShortId(rowString(r, "privateRoomId")),
+		Locked:             rowBool(r, "locked"),
+		OpenedAt:           rowTime(r, "openedAt"),
+		HostLeftAt:         rowTime(r, "hostLeftAt"),
+		EndedAt:            rowTime(r, "endedAt"),
+		ShareStartedAt:     rowTime(r, "shareStartedAt"),
+		CapacityWaiting:    rowBool(r, "capacityWaiting"),
+		CapacityAdmittedAt: rowTime(r, "capacityAdmittedAt"),
+		Window:             callrules.JoinWindow{StartedAt: rowTime(r, "joinWindowStartedAt"), Count: rowInt(r, "joinWindowCount")},
+		Version:            rowTime(r, "createdAt"),
 	}
 }
 
@@ -387,8 +445,11 @@ type newRoom struct {
 	GuestDigest, HostDigest, ScheduledCallID, Title                     string
 	PrivateRoomID                                                       string
 	Locked                                                              bool
-	OpenedAt                                                            time.Time
-	Window                                                              callrules.JoinWindow
+	// CapacityWaiting opens the room with its opener waiting for the capacity ledger
+	// (capacity_open.go); it is written only when true.
+	CapacityWaiting bool
+	OpenedAt        time.Time
+	Window          callrules.JoinWindow
 }
 
 func (s *Store) createRoom(ctx context.Context, owner, siteAccount string, n newRoom, versionTime time.Time) error {
@@ -416,6 +477,9 @@ func (s *Store) createRoom(ctx context.Context, owner, siteAccount string, n new
 	}
 	if n.Locked {
 		args["locked"] = true
+	}
+	if n.CapacityWaiting {
+		args["capacityWaiting"] = true
 	}
 	if n.bounded() {
 		if n.FundingPassID != "" {
@@ -939,6 +1003,16 @@ func (l serverLoad) queue(now time.Time, ttlFor func(roomRow) time.Duration) (li
 				held = append(held, entry)
 				continue
 			}
+			// EVERY WAITER OF A CALL WHOSE OPENER WAITS FOR CAPACITY IS HELD TOO, the
+			// opener included. Nobody can be let in until the opener's own poll finds its
+			// whole window fits and writes its hold (capacity_open.go), so a place in this
+			// line would keep a media seat from everyone behind it for as long as the
+			// ledger is full. Held, an entry keeps its arrival and is back in its place
+			// the moment the room's hold is written.
+			if l.rooms[roomID].CapacityWaiting {
+				held = append(held, entry)
+				continue
+			}
 			live = append(live, entry)
 		}
 	}
@@ -972,6 +1046,24 @@ func arrival(now time.Time, waiting ...[]callrules.QueueEntry) time.Time {
 		}
 	}
 	return memql.VersionTimeAfter(newest, now)
+}
+
+// placeOf is a waiting seat's entry on the server and its place among live: its own entry
+// while that is still waiting, in line or held (queue), placed by its own arrival, so a held
+// waiter takes back its place when the hold lifts; otherwise a new entry at the back of the
+// line, in the class its call's state gives it now (classFor), as any new ask is. kept says
+// the entry is its own; stored is the row it was read from, nil when it has none waiting.
+func (l serverLoad) placeOf(room roomRow, seatID string, live, held []callrules.QueueEntry, now time.Time) (entry callrules.QueueEntry, stored *queueEntryRow, kept bool, position int) {
+	stored = l.waitingEntryOf(seatID)
+	_, inLine := callrules.Position(live, entryID(stored))
+	_, heldBack := callrules.Position(held, entryID(stored))
+	if kept = inLine || heldBack; kept {
+		entry = stored.rule()
+	} else {
+		arrives := arrival(now, live, held)
+		entry = callrules.QueueEntry{ID: id.NewShortId(), Class: l.classFor(room), EnqueuedAt: arrives, LastPollAt: arrives}
+	}
+	return entry, stored, kept, placeInLine(live, entry)
 }
 
 // placeInLine is where entry stands among the live entries: its zero-based position,

@@ -148,6 +148,9 @@ func TestACallThroughTheRealEdge(t *testing.T) {
 		GateDB:              func() *sql.DB { return gates },
 		ResolveSystemSecret: eng.ResolveSystemSecret,
 		Logger:              slog.New(slog.DiscardHandler),
+		// The capacity ledger every opening is decided against (integrations/calls
+		// capacity_open.go): a start with no ledger database decides nothing.
+		BunDB: func() *bun.DB { return db },
 		NewMediaBackend: func(calls.MediaServer, calls.MediaCredential) (calls.MediaBackend, error) {
 			return callsEdgeMedia{}, nil
 		},
@@ -173,6 +176,8 @@ func TestACallThroughTheRealEdge(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.NewDelete().TableExpr(`"MemoryNodes"`).
 			Where("payload->>'siteId' IN (?)", bun.In([]string{site, "v1:platform:site:" + site})).Exec(context.Background())
+		_, _ = db.NewDelete().TableExpr("calls_capacity_holds").
+			Where("site_id IN (?)", bun.In([]string{site, "v1:platform:site:" + site})).Exec(context.Background())
 	})
 
 	// The bff as the bff node mounts it: the real middleware ahead of the real mux.

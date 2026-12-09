@@ -175,6 +175,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A calls speech worker's credential rides MemqlService.Stream only. This bridge forwards the
+	// raw Authorization header to that stream, and a person's credential beside it (a cookie, the
+	// subprotocol, a query token) would let the upgrade through the HTTP verifier, so the worker
+	// credential would open a worker stream over /memql/ws. Refused here, before anything else,
+	// on the shared parse the gateway and the stream use (E10 fix round 2;
+	// TestServeHTTPRefusesACallsWorkerCredential).
+	if auth.IsCallsWorkerCredentialHeader(r.Header.Get("Authorization")) {
+		http.Error(w, "calls worker credentials are accepted on the stream only", http.StatusUnauthorized)
+		return
+	}
+
 	identity, err := auth.UserIdentityFromContext(r.Context())
 	// signedIn is whether the upgrade carries an identity, which the auth middleware
 	// puts on a request whose credential it verified. A session without one is a

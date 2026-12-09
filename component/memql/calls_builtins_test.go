@@ -34,6 +34,10 @@ func TestCallsActsNameTheirOrganizationTarget(t *testing.T) {
 		{"updateSiteCalls", "mutation", "", "v1:platform:site", "siteId"},
 		{"callsPolicySet", "builtin", "integration.calls.policySet", "v1:platform:site", "siteId"},
 		{"callsMediaServers", "builtin", "integration.calls.mediaServers", "", ""},
+		{"callsReservationBackfill", "builtin", "integration.calls.reservationBackfill", "", ""},
+		{"callsCapacityAudit", "builtin", "integration.calls.capacityAudit", "", ""},
+		{"callsCapacity", "builtin", "integration.calls.capacity", "", ""},
+		{"callsCapacityHolds", "builtin", "integration.calls.capacityHolds", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fn, err := fns.Get(tc.name)

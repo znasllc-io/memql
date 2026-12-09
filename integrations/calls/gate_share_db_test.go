@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 
@@ -48,12 +49,14 @@ func TestABurstOfCallsDecisionsLeavesOtherWriteGatesRoom(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pool.Close() })
 	svc := New(Deps{
-		Engine:              liveEngine{cw.eng},
-		GateDB:              func() *sql.DB { return pool },
-		ResolveSystemSecret: cw.eng.ResolveSystemSecret,
-		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:                 cw.clock.Now,
-		NewMediaBackend:     cw.media.backend,
+		Engine:               liveEngine{cw.eng},
+		GateDB:               func() *sql.DB { return pool },
+		BunDB:                func() *bun.DB { return cw.db },
+		TranscriptionTalkers: cw.svc.talkLoad,
+		ResolveSystemSecret:  cw.eng.ResolveSystemSecret,
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:                  cw.clock.Now,
+		NewMediaBackend:      cw.media.backend,
 	}).Service()
 
 	// Another replica's decision holds the call's lock, on a pool of its own.

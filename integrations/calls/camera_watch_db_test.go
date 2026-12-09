@@ -554,3 +554,36 @@ func TestCameraWatchReportsUseConfirmedSealedAddressAndIdempotentReceipts(t *tes
 	_, err = w.act(w.svc, callrules.AgentRequest{Action: "notify", Notify: &callrules.CameraNotifyRequest{RoomID: w.entered.Call.ID, Kind: "report", Text: "A later report", IdempotencyKey: "watch-after-bounce-0001"}})
 	require.Error(t, err)
 }
+
+// TestAgentsCameraWatchIsCheckedAgainstTheBookingsReserves is the camera-watch twin of
+// TestPrivateVisitIsCheckedAgainstTheBookingsReserves: an agent opening an approved watch
+// of a room with a camera (a 75-cent hour) needs the available balance to cover it, so it
+// cannot take money an upcoming booking holds.
+func TestAgentsCameraWatchIsCheckedAgainstTheBookingsReserves(t *testing.T) {
+	pw := newPrivateWorld(t, "private-agent-watch-reserves", true)
+	if pw == nil {
+		return
+	}
+	_, err := pw.builtin(actorContext(pw.developer, auth.RoleDeveloper), "callsPolicySet", map[string]any{"siteId": pw.site, "cameraWatch": 1})
+	require.NoError(t, err)
+	camera := pw.camera("Front door")
+	room := pw.saved("Garage", camera.ID)
+	grant := delegationTestRequest(pw.callWorld)
+	grant.Scopes = []string{"host", "join", "frames"}
+	grant.ResourceIDs, grant.PrivateRoomIDs = []string{camera.ID}, []string{room.ID}
+	grant.FramePaceSeconds, grant.FrameRecipient, grant.FrameDeclaration = 30, "Owner's own agent", callrules.CameraWatchDeclarationVersion
+	grant.MaxParticipants = 8
+	credential, _ := delegationTestGrant(t, pw.callWorld, pw.k, grant)
+	lowerBalanceTo(t, pw.callWorld, pw.k.result.Account.KeyID, 100)
+	booked, err := reserveBook(t, pw.callWorld, pw.svc, pw.k, pw.first, 4, 60, 3, "watch")
+	require.NoError(t, err)
+	require.Equal(t, amounts{100, 60, 40}, accountAmounts(t, pw.callWorld, pw.first))
+	quoted, err := pw.replica.Agent(context.Background(), pw.ref, credential, callrules.AgentRequest{Action: "quote", PrivateRoomID: room.ID})
+	require.NoError(t, err)
+	quote := quoted.(*callrules.CallQuote)
+	_, err = delegationTestAgent(t, pw.callWorld, pw.replica, context.Background(), pw.ref, credential, callrules.AgentRequest{Action: "start", PrivateRoomID: room.ID, QuoteID: quote.QuoteID, Name: "Scout", IdempotencyKey: "watch-reserve-start-0001"})
+	require.Equal(t, "insufficient_balance", callrules.ReasonOf(err), "an agent's watch took money a booking holds: %v", err)
+	require.NoError(t, pw.svc.Cancel(context.Background(), pw.first, booked.ID))
+	_, err = delegationTestAgent(t, pw.callWorld, pw.replica, context.Background(), pw.ref, credential, callrules.AgentRequest{Action: "start", PrivateRoomID: room.ID, QuoteID: quote.QuoteID, Name: "Scout", IdempotencyKey: "watch-reserve-start-0002"})
+	require.NoError(t, err)
+}

@@ -260,9 +260,14 @@ func (s *Service) settleUsage(ctx context.Context, room roomRow, end time.Time) 
 	return &cost, nil
 }
 
-// Reservations are durable room rows, not destructive wallet debits. A committed
-// settlement receipt releases its hold even if the final room-end write failed.
-func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, site, key string, wallet *simulationWalletEntry) (available, reserved int64, err error) {
+// Reservations are durable room and booking rows, not destructive wallet debits. A
+// committed settlement receipt releases an open room's hold even if the final room-end
+// write failed. The reserve of the key's upcoming bookings counts too (booking_reserve.go,
+// design 2026-11-30-calls-capacity.md "Paid reservations"); except names one booking whose
+// own reserve is left out, which is how a move is judged without counting the reserve it
+// replaces. reserved is what is set aside (rooms plus bookings), and available is what
+// remains of the balance, never below zero.
+func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, site, key, except string, wallet *simulationWalletEntry) (available, reserved int64, err error) {
 	if wallet == nil {
 		return 0, 0, nil
 	}
@@ -292,7 +297,24 @@ func (s *Service) usageWalletAmounts(ctx context.Context, owner, siteAccount, si
 	if reserved < 0 || reserved > wallet.BalanceCents {
 		return 0, 0, allowanceUnavailable()
 	}
-	return wallet.BalanceCents - reserved, reserved, nil
+	// Bookings are checked against the balance when they are made, so a total above it
+	// means the balance fell since (or the rollout left an uncovered booking unreserved,
+	// which holds nothing). It is shown as it stands and never makes the account
+	// unreadable: availability just reads zero until bookings end or are cancelled.
+	booked, err := s.bookingReserveFor(ctx, owner, siteAccount, site, key, except)
+	if err != nil {
+		return 0, 0, err
+	}
+	reserved += booked
+	if reserved > wallet.BalanceCents {
+		// Made visible, not changed (final review, recommendation 2): the answer below stays
+		// zero, but an installation whose bookings and open calls hold more than the balance
+		// has overcommitted, and without a line nothing says so. Account ids and amounts
+		// only, never a key's token or secret.
+		s.logger.Warn("calls: an account's reserves exceed its balance; available is read as zero",
+			"account", siteAccount, "site", site, "key", key, "balanceCents", wallet.BalanceCents, "reservedCents", reserved)
+	}
+	return max(0, wallet.BalanceCents-reserved), reserved, nil
 }
 
 func equalOptionalCents(a, b *int64) bool {
@@ -342,16 +364,34 @@ func (s *Service) checkpointUsage(ctx context.Context, hint roomRow) {
 // Coherent lock-free read for callers that may already own the payer gate
 // (fundingAnswer). A settlement/top-up advances the immutable head; retry when
 // it changed around the room/receipt read instead of mixing old total with a
-// released hold. Reservation-only writes have a linearization point at the room
-// scan and do not require a wallet mutation.
+// released hold. A reservation (a booking's usageReservedCents) is no wallet mutation,
+// so the wallet moving is not what a booking looks like to this read. Rooms are read
+// first and bookings after (usageWalletAmounts), and a started booking is judged by a
+// FRESH room read (bookingReserveFor). A read whose rooms part runs before an opening's
+// room is written and whose bookings part runs after it therefore counts that opening's
+// amount ZERO times. A decision holding the payer's account gate never sees this, because
+// openGated and backfillOne hold the same gate; a read with no account gate (the booking
+// page's slot list, a balance display) can over-report the available balance by that
+// amount until its next read.
 func (s *Service) usageWalletSnapshot(ctx context.Context, owner, siteAccount, site, key string) (*simulationWalletEntry, int64, int64, error) {
+	return s.usageWalletSnapshotExcept(ctx, owner, siteAccount, site, key, "")
+}
+
+// usageWalletSnapshotExcept is usageWalletSnapshot leaving out the reserve of the
+// booking named except. Every decision that reads availability goes through it
+// (availableExcept): a settlement takes neither the account gate nor the commerce gate,
+// so a decision that read the wallet before a debit and the room receipts after it would
+// count the settled room's reserve as released and book against money just charged. The
+// wallet is read again after the rooms and receipts and the read retried while it moved
+// (bounded; it fails the decision rather than guessing).
+func (s *Service) usageWalletSnapshotExcept(ctx context.Context, owner, siteAccount, site, key, except string) (*simulationWalletEntry, int64, int64, error) {
 	fresh := memql.ContextWithFreshRead(ctx)
 	for range 3 {
 		before, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, before)
+		available, reserved, amountErr := s.usageWalletAmounts(fresh, owner, siteAccount, site, key, except, before)
 		after, err := s.simulatedWallet(fresh, owner, siteAccount, site, key)
 		if err != nil {
 			return nil, 0, 0, err

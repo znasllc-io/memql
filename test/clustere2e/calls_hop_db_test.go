@@ -23,7 +23,9 @@ package clustere2e
 //   - on a media server with six seats and four calls on it, twelve people join the four
 //     calls at once from both replicas: exactly two more are admitted, so the server
 //     holds its six, and the other ten are queued. Only the media server's gate stands
-//     between those calls, because each has its own room gate.
+//     between those calls, because each has its own room gate. (The calls open on fifty
+//     seats and the server shrinks to six: the capacity ledger never opens four calls
+//     on six seats.)
 //
 // # HOW TO CONFIRM IT IS LOAD-BEARING
 //
@@ -123,6 +125,9 @@ func newCallsReplica(t *testing.T, dsn string) *callsReplica {
 		GateDB:              func() *sql.DB { return gates },
 		ResolveSystemSecret: eng.ResolveSystemSecret,
 		Logger:              quiet,
+		// The capacity ledger every opening is decided against (integrations/calls
+		// capacity_open.go), in the database both replicas share.
+		BunDB: func() *bun.DB { return db },
 		NewMediaBackend: func(calls.MediaServer, calls.MediaCredential) (calls.MediaBackend, error) {
 			return hopMedia{}, nil
 		},
@@ -166,13 +171,7 @@ func newCallsHopWorld(t *testing.T, seats int) *callsHopWorld {
 		langparser.QuoteString(w.site), langparser.QuoteString(w.site+".example.test"),
 		langparser.QuoteString("blob://sites/"+w.site+"/v1/"), langparser.QuoteString("v1:identity:user:"+w.owner)))
 
-	if _, err := a.in.Bootstrap(context.Background(), calls.MediaConfig{
-		Provider: "docker-local", APIURL: "http://media.example.test:7880", PublicURL: "wss://media.example.test",
-		Seats: seats, APIKey: "APIhopkey", APISecret: callsHopAPISecret,
-		WebhookKey: "APIhopwebhook", WebhookSecret: "hop-webhook-secret-0123456789abcdefghij",
-	}); err != nil {
-		t.Fatalf("bootstrap the media server: %v", err)
-	}
+	w.bootstrap(seats)
 	stored, err := a.eng.ResolveSystemSecret(memql.ContextWithFreshRead(context.Background()), calls.SecretKeyPepper)
 	if err != nil {
 		t.Fatalf("read the key pepper: %v", err)
@@ -181,6 +180,19 @@ func newCallsHopWorld(t *testing.T, seats int) *callsHopWorld {
 		t.Fatalf("the key pepper is not hex: %v", err)
 	}
 	return w
+}
+
+// bootstrap writes the one media server, with this many seats, as the environment's
+// configuration does at boot; a second call with another count changes the server's seats.
+func (w *callsHopWorld) bootstrap(seats int) {
+	w.t.Helper()
+	if _, err := w.a.in.Bootstrap(context.Background(), calls.MediaConfig{
+		Provider: "docker-local", APIURL: "http://media.example.test:7880", PublicURL: "wss://media.example.test",
+		Seats: seats, APIKey: "APIhopkey", APISecret: callsHopAPISecret,
+		WebhookKey: "APIhopwebhook", WebhookSecret: "hop-webhook-secret-0123456789abcdefghij",
+	}); err != nil {
+		w.t.Fatalf("bootstrap the media server: %v", err)
+	}
 }
 
 func (w *callsHopWorld) exec(ctx context.Context, query string) {
@@ -209,6 +221,8 @@ func (w *callsHopWorld) sweep() {
 	_, _ = w.a.db.NewDelete().TableExpr(`"MemoryNodes"`).Where("id IN (?)", bun.In([]string{
 		"v1:platform:site:" + w.site, "v1:identity:user:" + w.owner,
 	})).Exec(ctx)
+	_, _ = w.a.db.NewDelete().TableExpr("calls_capacity_holds").
+		Where("site_id IN (?)", bun.In([]string{w.site, "v1:platform:site:" + w.site})).Exec(ctx)
 	w.wipeMedia()
 }
 
@@ -343,12 +357,20 @@ func TestConcurrentJoinsAcrossReplicasNeverExceedThePolicy(t *testing.T) {
 // both replicas: exactly two are admitted, so the server carries its six, and the other
 // ten are queued. Each call has its own room gate, so the four first joins run side by
 // side and only the media server's gate stands between them and the two free seats.
+//
+// THE CALLS OPEN ON FIFTY SEATS AND THE SERVER THEN SHRINKS TO SIX. Every opening
+// reserves its call's whole load in the capacity ledger (integrations/calls
+// capacity_open.go, ten seats for a call of the default policy), so four calls never
+// open on six seats. A server carries more callers than it has seats only after it
+// shrank beneath calls already open, as an operator bootstrapping it again with fewer
+// seats does, and that is the state the media server's gate alone decides.
 func TestConcurrentJoinsAcrossReplicasNeverExceedTheServer(t *testing.T) {
-	w := newCallsHopWorld(t, 6)
+	w := newCallsHopWorld(t, 50)
 	if w == nil {
 		return
 	}
 	calls := []callrules.StartResult{w.startCall(), w.startCall(), w.startCall(), w.startCall()}
+	w.bootstrap(6)
 	links := make([]string, 12)
 	for i := range links {
 		// Joins i and i+1 go to one call through replicas A and B, and the next pair to

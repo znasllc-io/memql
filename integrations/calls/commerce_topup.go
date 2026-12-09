@@ -117,7 +117,7 @@ func (s *Service) commerceAutoTopup(ctx context.Context, site callrules.SiteRef,
 	if balance > 50000-amount {
 		return callrules.AccountResult{}, fundingConflict("balance_limit")
 	}
-	if err = s.commerceCapacity(fresh, c, 0, 0, amount, 0); err != nil {
+	if err = s.commerceCapacity(fresh, c, 0, 0, amount); err != nil {
 		return callrules.AccountResult{}, err
 	}
 	o := commerceOperation{ID: id, Kind: "auto_topup", RequestDigest: callrules.HistoryDigest(nil, "commerce-autotopup-request", operation), AmountCents: amount, Status: "dispatching", CreatedAt: s.now(), DispatchClaimed: true}

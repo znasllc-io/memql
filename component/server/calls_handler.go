@@ -979,6 +979,48 @@ type callsErrorReply struct {
 	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
 	// AttemptsLeft is how many tester codes remain before an account's pause.
 	AttemptsLeft int `json:"attemptsLeft,omitempty"`
+	// Capacity refusals (capacity_full, capacity_reserved) say which resource was short
+	// (seats, calls or talk_load), up to three other times the same ask would fit, and
+	// how many minutes a call could run if it opened now. Absent on every other refusal.
+	Resource       string                 `json:"resource,omitempty"`
+	Alternatives   []callsAlternativeBody `json:"alternatives,omitempty"`
+	FitsNowMinutes int                    `json:"fitsNowMinutes,omitempty"`
+}
+
+// callsAlternativeBody is one other time a capacity refusal, or a waiting opener's queue
+// answer, offers: a start, the minutes the call lasts, and whether it is transcribed (the
+// first alternative of a transcription-short answer is the same time without it).
+type callsAlternativeBody struct {
+	StartsAt      string `json:"startsAt"`
+	Minutes       int    `json:"minutes"`
+	Transcription bool   `json:"transcription"`
+}
+
+// alternativesBody is alternatives on the wire, nil for none (so the field is omitted).
+func alternativesBody(alternatives []calls.Alternative) []callsAlternativeBody {
+	var out []callsAlternativeBody
+	for _, a := range alternatives {
+		out = append(out, callsAlternativeBody{
+			StartsAt: a.StartsAt.UTC().Format(time.RFC3339), Minutes: a.Minutes, Transcription: a.Transcription,
+		})
+	}
+	return out
+}
+
+// capacityFields copies a capacity refusal's data onto a reply and its retry wait, which
+// travels as retryAfterMs and the Retry-After header like every other limited answer.
+// A refusal that carries none leaves the reply as it was.
+func (r *callsErrorReply) capacityFields(err error) {
+	var refusal *calls.Refusal
+	if !errors.As(err, &refusal) {
+		return
+	}
+	r.Resource = refusal.Resource
+	r.FitsNowMinutes = refusal.FitsNowMinutes
+	r.Alternatives = alternativesBody(refusal.Alternatives)
+	if ms := callsMs(refusal.RetryAfter); ms > 0 && r.RetryAfterMs == 0 {
+		r.RetryAfterMs = ms
+	}
 }
 
 // callsAnswer is how one refusal reads on the wire. known is false for a failure the service
@@ -1058,7 +1100,9 @@ func callsAnswerFor(op string, err error, result calls.JoinResult) callsAnswer {
 	case errors.Is(err, calls.ErrConflict) && reason == calls.ReasonRate:
 		return callsAnswer{http.StatusTooManyRequests, callsErrorReply{Error: "limited", Reason: reason, RetryAfterMs: retryAfter}, true}
 	case errors.Is(err, calls.ErrConflict):
-		return callsAnswer{http.StatusConflict, callsErrorReply{Error: "conflict", Reason: reason, RetryAfterMs: retryAfter}, true}
+		body := callsErrorReply{Error: "conflict", Reason: reason, RetryAfterMs: retryAfter}
+		body.capacityFields(err)
+		return callsAnswer{http.StatusConflict, body, true}
 	}
 	return callsAnswer{http.StatusBadGateway, callsErrorReply{Error: "failed"}, false}
 }
@@ -1284,6 +1328,16 @@ type callsJoinReply struct {
 	ExpiresInMs  int64  `json:"expiresInMs,omitempty"`
 	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
 	Position     int    `json:"position,omitempty"`
+	// Resource is the capacity dimension a call waits for (seats, calls or talk_load) when
+	// its opener waits in the line for the capacity ledger, or seats when the opener waits
+	// for a seat on the call's media server (reason "capacity", integrations/calls
+	// capacity_open.go). Absent on every other answer.
+	Resource string `json:"resource,omitempty"`
+	// Alternatives are, on that same answer, up to three next times the opener's whole call
+	// fits, in a capacity refusal's shape (callsAlternativeBody). Absent on every other
+	// answer, on an opener that waits only for a media seat, on a call with no configured
+	// length (Ruling 31), and when they could not be read.
+	Alternatives []callsAlternativeBody `json:"alternatives,omitempty"`
 }
 
 func joinReply(result calls.JoinResult) callsJoinReply {
@@ -1291,6 +1345,7 @@ func joinReply(result calls.JoinResult) callsJoinReply {
 		Outcome: string(result.Outcome), URL: result.URL, Pass: result.Pass, Identity: result.Identity,
 		Reason: result.Reason, Host: result.Host, JoinMuted: result.JoinMuted,
 		ExpiresInMs: callsMs(result.ExpiresIn), RetryAfterMs: callsMs(result.RetryAfter), Position: result.Position,
+		Resource: result.Resource, Alternatives: alternativesBody(result.Alternatives),
 	}
 }
 

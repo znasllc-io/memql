@@ -68,6 +68,17 @@ func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error) {
 	return owner, nil
 }
 
+// NamedPrimaryOwner is namedPrimaryOwner read through the engine's own database, for a
+// caller outside this package that must reach the person the primary account names as
+// its owner and nobody else (the calls capacity notices, which mail that one person and
+// otherwise settle without sending). An empty id with a nil error means no such person.
+func (e *MemQLEngine) NamedPrimaryOwner(ctx context.Context) (userID string, err error) {
+	if e == nil || e.database() == nil {
+		return "", ErrEngineNotInitialized
+	}
+	return namedPrimaryOwner(ctx, e.database())
+}
+
 // standInAccountOwner is the store's half, called from
 // validateAccountAuthorityAppend for a v1:accounts:account append with no
 // stored row. It answers the owner to store: the named primary owner when the

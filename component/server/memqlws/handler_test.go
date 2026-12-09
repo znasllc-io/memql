@@ -483,6 +483,23 @@ func TestHandlerNegotiatesBearerSubprotocol(t *testing.T) {
 	require.Equal(t, []string{"Bearer test-jwt-123"}, md.Get("authorization"))
 }
 
+// A calls worker credential never opens a stream over the WebSocket bridge, even beside a
+// person's credential that the HTTP verifier admitted (E10 fix round 2).
+func TestServeHTTPRefusesACallsWorkerCredential(t *testing.T) {
+	token := auth.CallsWorkerTokenPrefix + strings.Repeat("a", auth.CallsWorkerTokenRandomLen)
+	for _, header := range []string{"CallsWorker " + token, "CallsWorker\t" + token, "Bearer " + token} {
+		r := httptest.NewRequest(http.MethodGet, "/memql/ws", nil)
+		r.Header.Set("Authorization", header)
+		// A person's identity, as the HTTP verifier puts it after admitting a cookie. Without
+		// it the upgrade is refused 401 anyway (public reads off), which would hide a missing
+		// refusal; with it, removing the refusal lets the upgrade proceed (426).
+		r = r.WithContext(auth.ContextWithToken(r.Context(), auth.BuildTokenInfo(map[string]any{"sub": "u1", "email": "u1@example.test", "role": "owner"})))
+		rec := httptest.NewRecorder()
+		(&Handler{}).ServeHTTP(rec, r)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, header)
+	}
+}
+
 // The bridge decides nothing about Work destinations itself. It owes the
 // decision three things: the Host the upgrade arrived at, the destination on
 // the VERIFIED bearer (none is a MemQL OS session), and obedience. A refusal

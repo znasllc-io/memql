@@ -84,6 +84,8 @@ shape room callsRoomFull {
   fundingDeadline
   fundingMaxPeople
   historyPending
+  capacityWaiting
+  capacityAdmittedAt
   row.id
   row.createdAt
   siteId
@@ -192,6 +194,8 @@ shape scheduledCall callsScheduledCallFull {
   roomId
   calendarUid
   accountId
+  capacityGeneration
+  usageReservedCents
 }
 
 /// A scheduledCall's two link digests and nothing else: THE ONE SHAPE THAT PROJECTS A DIGEST. The first join
@@ -219,6 +223,20 @@ shape mediaServer callsMediaServerFull {
   credentialSecret
 }
 
+/// The worker credential row as the calls integration reads it. The digest is projected: the resolver needs it to
+/// check a presented token's row; nothing client-reachable carries this shape.
+@row
+shape workerCredential callsWorkerCredentialFull {
+  row.id
+  row.createdAt
+  label
+  mintedBy
+  digest
+  expiresAt
+  revokedAt
+  firstUsedAt
+}
+
 /// The policy row as the calls integration reads it. No digest is projected.
 @row
 shape policy callsPolicyFull {
@@ -244,6 +262,7 @@ shape policy callsPolicyFull {
   hostLeftGrace
   passTtl
   scheduleHorizon
+  capacityNearTermDays
   queueEntryTtl
   queuePoll
   accountId

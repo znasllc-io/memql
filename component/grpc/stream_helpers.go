@@ -44,11 +44,7 @@ func schemeAndTokenFromMetadata(ctx context.Context) (scheme, token string) {
 	if len(values) == 0 {
 		return "", ""
 	}
-	parts := strings.Fields(strings.TrimSpace(values[0]))
-	if len(parts) != 2 {
-		return "", ""
-	}
-	return parts[0], parts[1]
+	return auth.SplitAuthorization(values[0])
 }
 
 // systemActorSubject is the subject stamped by contextWithSystemActor.
@@ -90,7 +86,7 @@ func contextWithSystemActor(ctx context.Context) context.Context {
 // (docs/public/operate/auth/account-tokens.md) and is asserted by
 // component/identity/accounttoken's own tests.
 func hasReservedTokenPrefix(token string) bool {
-	for _, p := range []string{"mql_pat_", "mql_wkr_", "mql_acct_"} {
+	for _, p := range []string{"mql_pat_", "mql_wkr_", "mql_acct_", auth.CallsWorkerTokenPrefix} {
 		if strings.HasPrefix(token, p) {
 			return true
 		}

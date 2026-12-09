@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 
 	callrules "github.com/znasllc-io/memql/component/calls"
 	"github.com/znasllc-io/memql/component/database"
@@ -161,6 +162,7 @@ func abandonedQueuedHost(t *testing.T, departure string) (*callWorld, *Service, 
 	t.Cleanup(func() { _ = pool.Close() })
 	other := New(Deps{
 		Engine: liveEngine{cw.eng}, GateDB: func() *sql.DB { return pool },
+		BunDB: func() *bun.DB { return cw.db }, TranscriptionTalkers: cw.svc.talkLoad,
 		ResolveSystemSecret: cw.eng.ResolveSystemSecret,
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:                 cw.clock.Now, NewMediaBackend: cw.media.backend,

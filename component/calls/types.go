@@ -51,6 +51,10 @@ type Policy struct {
 	ScheduleHorizon time.Duration
 	QueueEntryTTL   time.Duration
 	QueuePoll       time.Duration
+
+	// CapacityNearTerm is how far ahead a booking must fit capacity: a start
+	// strictly before now + this is near term (InNearTerm).
+	CapacityNearTerm time.Duration
 }
 
 // DefaultPolicy is the shipped policy.
@@ -67,6 +71,7 @@ func DefaultPolicy() Policy {
 		ScheduleHorizon:      30 * 24 * time.Hour,
 		QueueEntryTTL:        10 * time.Minute,
 		QueuePoll:            3 * time.Second,
+		CapacityNearTerm:     14 * 24 * time.Hour,
 	}
 }
 
@@ -118,6 +123,11 @@ const (
 	ReasonRemoved = "removed"
 	// ReasonKeyNotActive: the key is frozen or banned, and opens no new call.
 	ReasonKeyNotActive = "key_not_active"
+	// ReasonCapacityFull: the installation's capacity is used by calls open
+	// now or booked in the near term.
+	ReasonCapacityFull = "capacity_full"
+	// ReasonCapacityReserved: the time asked for is reserved by bookings.
+	ReasonCapacityReserved = "capacity_reserved"
 )
 
 // SiteRef names the deployable a calls request is for: the site, its owner,
@@ -210,6 +220,21 @@ type JoinResult struct {
 	Host, JoinMuted             bool
 	ExpiresIn, RetryAfter       time.Duration
 	Position                    int
+	// Resource names the capacity dimension (seats, calls or talk_load) a call's opener
+	// waits for, on the opener's queue answer whose reason is "capacity" while the call
+	// waits for the capacity ledger (integrations/calls capacity_open.go), and seats when
+	// the ledger has room and the call's media server has no seat for the opener yet. A
+	// capacity refusal carries its dimension on the Refusal instead.
+	Resource string
+	// Alternatives are up to three next times the waiting opener's whole call fits, on that
+	// same answer, in a capacity refusal's shape: the times it could be booked instead, the
+	// first, for a transcribed call short of talk load alone, the same call now without
+	// transcription; for a private visit, the times the whole visit fits if started then
+	// (integrations/calls capacity_open.go waitAlternatives). Absent on every other answer,
+	// on an opener that waits only for a media seat (the ledger would offer now), on a call
+	// with no configured length (a day or a preview's 180 minutes is no length to book it
+	// at; Ruling 31), and when they could not be read.
+	Alternatives []Alternative
 }
 
 // StartResult is a started call's links and what became of its host.
@@ -291,6 +316,16 @@ type Refusal struct {
 	Reason string
 	Detail string
 	Cause  error
+
+	// Capacity refusals (ReasonCapacityFull, ReasonCapacityReserved) say which
+	// dimension was short, up to three other times the ask would fit, how long
+	// a call could run if opened now, and when to ask again. An instant start
+	// with no configured length is offered no other times, only when to ask
+	// again (integrations/calls capacity_open.go, Ruling 31).
+	Resource       string
+	Alternatives   []Alternative
+	FitsNowMinutes int
+	RetryAfter     time.Duration
 }
 
 func (r *Refusal) Error() string {

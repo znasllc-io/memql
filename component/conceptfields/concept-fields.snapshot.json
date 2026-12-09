@@ -1270,6 +1270,7 @@
         "accountId",
         "callConfiguration",
         "cameraWatch",
+        "capacityNearTermDays",
         "guestInactiveDays",
         "hostLeftGrace",
         "maxAgents",
@@ -1502,6 +1503,8 @@
       "file": "calls/concepts.memql",
       "fields": [
         "accountId",
+        "capacityAdmittedAt",
+        "capacityWaiting",
         "deployable",
         "endReason",
         "endedAt",
@@ -1570,6 +1573,7 @@
         "calendarReceipt",
         "calendarRetryAt",
         "calendarUid",
+        "capacityGeneration",
         "delegationId",
         "end",
         "guestDigest",
@@ -1586,7 +1590,8 @@
         "usageConfig",
         "usageDigest",
         "usageOperation",
-        "usageRequests"
+        "usageRequests",
+        "usageReservedCents"
       ],
       "required": [
         "ownerUserId",
@@ -1840,6 +1845,24 @@
           "stopped"
         ]
       }
+    },
+    {
+      "concept": "v1:calls:workerCredential",
+      "file": "calls/concepts.memql",
+      "fields": [
+        "digest",
+        "expiresAt",
+        "firstUsedAt",
+        "label",
+        "mintedBy",
+        "revokedAt"
+      ],
+      "required": [
+        "digest",
+        "expiresAt",
+        "label",
+        "mintedBy"
+      ]
     },
     {
       "concept": "v1:calls:workflowQuestion",
@@ -3703,6 +3726,7 @@
           "appSession",
           "authCode",
           "badgeIdentity",
+          "callsWorkerCredential",
           "clusterSettings",
           "config",
           "delegation",

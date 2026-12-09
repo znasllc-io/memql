@@ -319,3 +319,34 @@ func TestFundingExpiresAndRenewsWithoutResettingBalance(t *testing.T) {
 	require.EqualValues(t, 700, *old.Account.BalanceCents)
 	require.Equal(t, newPass.Account.ActivePass, old.Account.ActivePass)
 }
+
+// TestPassActivationLeavesTheBookingsReservesAlone: a pass is paid from the AVAILABLE
+// balance, as an ad hoc opening is (owner decision 11: a booked call always opens). With
+// 200 cents and three bookings holding 30 each, a 150-cent day pass the balance covers and
+// the available balance (110) does not is refused, on a second replica, and the first
+// booked call then opens: the money its booking set aside was never spent.
+func TestPassActivationLeavesTheBookingsReservesAlone(t *testing.T) {
+	cw, k, host := reserveWorld(t, "pass-reserves", 200)
+	if cw == nil {
+		return
+	}
+	ctx := context.Background()
+	var first callrules.ScheduledCall
+	for i := 0; i < 3; i++ {
+		b, err := reserveBook(t, cw, cw.svc, k, host, 2, 60, 2+2*i, fmt.Sprintf("pass-%d", i))
+		require.NoError(t, err)
+		if i == 0 {
+			first = b
+		}
+	}
+	require.Equal(t, amounts{200, 90, 110}, accountAmounts(t, cw, host))
+	wallets := len(cw.rowsOf(simulationWalletConcept))
+	replica := allowanceReplica(t, cw)
+	_, err := replica.Account(ctx, cw.ref, host.Token, activateRequest(k, "day", "pass-reserve-act-01"))
+	require.Equal(t, "insufficient_balance", callrules.ReasonOf(err), "a pass spent money upcoming bookings hold: %v", err)
+	require.Len(t, cw.rowsOf(simulationWalletConcept), wallets, "a refused pass wrote a wallet entry")
+	require.Equal(t, amounts{200, 90, 110}, accountAmounts(t, cw, host))
+	cw.advanceTo(first.Start)
+	_, _, err = cw.svc.Join(ctx, cw.ref, &host, callrules.JoinBody{HostToken: first.HostToken, Name: "Host", Confirm: confirmed})
+	require.NoError(t, err, "the booked call was refused after the pass was")
+}

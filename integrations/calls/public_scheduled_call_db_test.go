@@ -43,7 +43,8 @@ func TestPublicScheduledCallDatabaseCarriesSkillIntoRealRoom(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, before, "&h=")
 	require.Contains(t, hostBefore, "&h=")
-	require.EqualValues(t, 0, *commerceDoSnapshot(t, cw, k).Account.ReservedCents)
+	// The host pays: the booking sets aside its maximum cost (booking_reserve.go).
+	require.EqualValues(t, 14, *commerceDoSnapshot(t, cw, k).Account.ReservedCents)
 	b, err = write("anonymous-move", start.Add(10*time.Minute), false)
 	require.NoError(t, err)
 	require.Equal(t, "anonymous-move", publicBookingMetadata(*b))

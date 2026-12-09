@@ -58,6 +58,19 @@ import (
 // stop stays in the transcript; later joiners agree to nothing (transcriptConsentAllowed) and
 // a rejoin cannot reopen it (a state that left "open" never returns to it).
 //
+// A CALL THAT WAITS FOR CAPACITY (Ruling 30). Its opener may make the stop while it waits
+// (host.go's one exception): that is how it starts the call without transcription when the
+// ledger is short of talk load. The same write happens, with nothing to revoke (nobody is
+// admitted, so no lease and no hold exist), and the stopped state is what drops the call's
+// talk load: the ledger reads it for a waiting call (capacity_open.go waitingShape), so the
+// opener's next poll is judged without transcription, in the same call, beside the guests
+// already waiting in it, with nothing of its funding changed. The state records no opening
+// (transcriptOpening): a call's start is its admission, which has not come, and the stranded
+// close measures 25 hours from the opening (transcript_delivery.go transcriptEnd), so an
+// opening stamped while the call waited would close a call that waited long before it ended.
+// The admission's reader write records it (recordTranscriptReader). Regression test:
+// TestStartingAWaitingCallWithoutTranscription (capacity_open_db_test.go).
+//
 // # Pauses (noteUncoveredSpeech, noteTranscriptPause)
 //
 // A pause is time when somebody in the call could have been transcribed and no live lease
@@ -125,9 +138,11 @@ func (s *Service) stopTranscription(ctx context.Context, h acting) error {
 	}
 	if t == nil {
 		// A transcribed call whose first admission did not get to write the state (its
-		// reader write failed) is stopped all the same: the state is written stopped, and
-		// later admissions record their readers into it.
-		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: room.OpenedAt}
+		// reader write failed), or whose opener stops it while the call waits for capacity
+		// (host.go's one exception: nobody is admitted yet), is stopped all the same: the
+		// state is written stopped, and later admissions record their readers into it. A
+		// waiting call records no opening yet (transcriptOpening).
+		t = &transcriptState{ID: room.ID, SiteID: room.SiteID, RoomID: room.ID, Status: "open", OpenedAt: transcriptOpening(room)}
 	}
 	switch t.Status {
 	case "closed":
@@ -139,6 +154,20 @@ func (s *Service) stopTranscription(ctx context.Context, h acting) error {
 		if err := s.store.saveTranscriptState(fresh, owner, siteAccount, t, now); err != nil {
 			return err
 		}
+	}
+	// THE CALL'S TALK LOAD IS FREED ONCE ITS TRANSCRIPT IS STOPPED (capacity_open.go): the
+	// stopped state is written above and a stop is never undone, so the ledger gives the
+	// call's transcription room to other calls. After the state, for the write order a
+	// hold's removal keeps. Best effort and outside commerceGlobalGate: lowering a hold can
+	// only make a decision that raced it count too much, never take what a call holds, and a
+	// failure leaves the hold counting too much until the call ends and its hold goes. A call
+	// that waits for capacity has no hold, so this changes no row: its talk load is dropped by
+	// the stopped state itself, which the ledger reads for a waiting call (waitingShape), so
+	// the opener's next poll, under this room's gate, is judged without it, and the hold its
+	// admission writes carries none.
+	if err := s.store.setHoldTalkLoad(fresh, roomHoldID(room.ID), 0); err != nil {
+		s.logger.Warn("calls: a stopped transcript's talk load was not released from its call's capacity hold",
+			"room", room.ID, "err", err)
 	}
 	// THE STATE FIRST, THEN THE LEASE. The stopped state is what every publish and renewal
 	// reads (seatSpeechAllowed, seatAuthorities), so from this write on no transcript is
@@ -264,7 +293,7 @@ func uncoveredSpeech(room roomRow, seats []seatRow, authority map[string]seatAut
 	}
 	from := coveredUntil
 	if from.IsZero() {
-		from = room.OpenedAt
+		from = room.callStart()
 	}
 	if from.IsZero() || now.Sub(from) <= callrules.TranscriptPauseThreshold {
 		return nil

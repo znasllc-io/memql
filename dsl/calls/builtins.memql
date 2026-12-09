@@ -75,7 +75,7 @@ builtin callsSiteEnable {
 @sdk
 @executor("integration.calls.policySet")
 @requiresCapability("execute", "app:deployables/calls")
-@description("Set any of a deployable's calls limits, which are per site; a limit not named keeps its value and one never set is the shipped default. Counts are whole numbers and durations are whole seconds, each held to the cluster's bounds so no site claims more than the cluster allows. Judged in the deployable's organization; refused for a deployable the caller cannot read, one with no owner, a caller who is not a person and any call inside a run. Returns the effective limits: {policyId, siteId, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, queueEntryTtl, queuePoll}.")
+@description("Set any of a deployable's calls limits, which are per site; a limit not named keeps its value and one never set is the shipped default. Counts are whole numbers and durations are whole seconds, each held to the cluster's bounds so no site claims more than the cluster allows. Judged in the deployable's organization; refused for a deployable the caller cannot read, one with no owner, a caller who is not a person and any call inside a run. Returns the effective limits: {policyId, siteId, maxPeople, maxAgents, roomJoinsPerMinute, maxUpcomingScheduled, maxScheduledMinutes, hostLeftGrace, passTtl, scheduleHorizon, capacityNearTermDays, queueEntryTtl, queuePoll}.")
 builtin callsPolicySet {
   requirePasskeys int @description("Require a currently credential-backed session at join: 0 optional guest access, 1 required.")
   reportsEnabled int @description("Explicit operator opt-in for private participant report metadata; disabled by default.")
@@ -96,6 +96,7 @@ builtin callsPolicySet {
   hostLeftGrace         int      @description("How long a room outlives its host, in seconds, 0 to 86400.")
   passTtl               int      @description("How long a pass lives, in seconds, 10 to 900.")
   scheduleHorizon       int      @description("How far ahead a call may be booked, in seconds, 0 to 31622400.")
+  capacityNearTermDays  int      @description("How far ahead a booking must fit the installation's capacity, in days, 0 to 60; default 14.")
   queueEntryTtl         int      @description("How long a queue entry may go unpolled, in seconds, 10 to 86400, and longer than queuePoll.")
   queuePoll             int      @description("How often a waiter polls, in seconds, 1 to 60.")
 }
@@ -113,6 +114,21 @@ builtin callsPolicySet {
 @requiresCapability("execute", "app:deployables/calls")
 @description("List the active media servers rooms are placed on, one row each: {id, provider, publicUrl, region, seats, state, createdAt}. A cluster owner's read: refused for anyone else, whatever part they hold. Never a credential, the name of the secret holding one, or the control address.")
 builtin callsMediaServers { }
+
+/// Give every upcoming configured booking a reserve where its payer's available balance covers it (rollout of paid
+/// reservations, design 2026-11-30-calls-capacity.md "Paid reservations").
+///
+/// THE CLUSTER OWNER'S, ONE-TIME ACT. Refused for anyone but a cluster owner and for any call inside a run. A booking
+/// made before reservations existed holds nothing; this sets its maximum cost aside (usageReservedCents) when the
+/// payer's balance, less open rooms and the other bookings already reserved, covers it, soonest booking first. A booking
+/// the balance does not cover is left exactly as it is (it is checked when it opens, as before) and is WRITTEN NOWHERE,
+/// so the answer is its only record: {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents,
+/// availableCents}]} (left names the first 100). Running it again reserves what has since become affordable and changes nothing else.
+@sdk
+@executor("integration.calls.reservationBackfill")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Reserve the maximum cost of every upcoming configured booking that has none, where the payer's available balance covers it, soonest first. A cluster owner's act, refused inside a run. Returns {reserved, leftCount, left: [{bookingId, siteId, keyId, startsAt, reserveCents, availableCents}]} (left names the first 100): the bookings the balance did not cover, which are left as they were.")
+builtin callsReservationBackfill { }
 
 /// Repair every open call against what its media server shows: the reconcileCalls automation's act.
 ///
@@ -236,6 +252,37 @@ builtin callsTranscriptPurged {
   stateVersion  string!  @description("The state version callTranscriptPurge answered: every removal of words recorded at or before it is marked purged.")
 }
 
+/// A person's own signed-in session only: the credential's token is shown ONCE in the reply and exists nowhere else, so a run (whose
+/// journal would keep it), the operator credential, a connector and any machine are refused. The caller's STORED role must be owner, read
+/// fresh (a session's claim of it does not count), and they must hold `execute app:deployables/calls`.
+@sdk
+@executor("integration.calls.workerCredentialCreate")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Mint a speech worker credential (mql_cwk_...). Owner only, in a person's own session, outside runs. The token is returned once and never stored; it reaches every deployable with processing on, through the three processing builtins only. Expires in at most 90 days.")
+builtin callsWorkerCredentialCreate {
+  /// The owner's name for the worker, 1 to 64 characters.
+  label string!
+  /// Days until it expires, 1 to 90. Absent means 90.
+  expiresInDays int
+}
+
+/// The owner's list of speech worker credentials: label, minter, expiry, revocation and first use, never a token or digest.
+@sdk
+@executor("integration.calls.workerCredentials")
+@requiresCapability("execute", "app:deployables/calls")
+@description("List speech worker credentials without any token or digest. Owner only, in a person's own session, outside runs.")
+builtin callsWorkerCredentials {
+}
+
+/// Revoke one speech worker credential: a worker holding it stops at its next call. Idempotent.
+@sdk
+@executor("integration.calls.workerCredentialRevoke")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Revoke a speech worker credential. Owner only, in a person's own session, outside runs. The worker stops at its next call.")
+builtin callsWorkerCredentialRevoke {
+  credentialId string!
+}
+
 /// Trusted operator only, refused inside runs. Returns an ephemeral 30-second
 /// room-wide subscribe-only sampler token and an exact allowlist of the tracks with
 /// processing authority. Worker must filter publication SID AND participant identity.
@@ -251,6 +298,13 @@ builtin callsProcessingLease {
  leaseId string
  reset bool
  maxTracks int!
+ /// The speech manager asking and what it reports, all four or none. The lease is granted
+ /// only while the manager's leased talk load plus this room's stays within capacityTalkers
+ /// (whole talkers) and oldestLagMs is under three minutes; a renewal is never refused for it.
+ managerId string
+ capacityTalkers int
+ backlogSeconds number
+ oldestLagMs int
 }
 
 /// Trusted operator only, refused inside runs. Exact lease/epoch/consent/source
@@ -272,9 +326,11 @@ builtin callsProcessingPublish {
 @sdk
 @executor("integration.calls.processingRooms")
 @requiresCapability("execute", "app:deployables/calls")
-@description("List at most 100 eligible open rooms for one configured site in which an admitted participant has something to process: speech in a transcribed call, or a camera or screen with safety consent. Trusted operator only, outside runs. No media credentials or participant data.")
+@description("List eligible open rooms, 100 to a page (an optional cursor continues, the answer carries a cursor while more remain; rooms inside their capacity reservation come first), for one configured site in which an admitted participant has something to process: speech in a transcribed call, or a camera or screen with safety consent. Trusted operator only, outside runs. No media credentials or participant data.")
 builtin callsProcessingRooms {
  siteId string!
+ /// The cursor of the previous page, from this answer's own cursor field.
+ cursor string
 }
 
 /// Private operator inventory; no descriptions, reporter identities or allegations.
@@ -307,4 +363,62 @@ builtin callsReportReview {
  outcome string!
  note string! @secret
  idempotencyKey string!
+}
+
+/// Give every upcoming booking and every open, admitted call that has no capacity hold its hold: the auditCallsCapacity automation's daily act and a cluster owner's once-after-a-release act.
+///
+/// WHY. A hold is written before the row it covers, so a crash leaves a hold the repair removes and never a row that holds nothing, but the ledger is also FILLED by this pass: a booking made and a call opened before the ledger existed hold nothing until it restores their holds. It writes each hold WITHOUT asking whether it fits (the booking was accepted and the call is running; leaving them out would let the next decision overbook the pool) and counts each as a hold_restored capacity event. A call whose opener waits for capacity, a private visit included, holds nothing by design and is given none. Returns {added}.
+///
+/// TWO CALLERS ONLY. The engine's own auditCallsCapacity automation at internal origin, or a cluster owner outside a run (the handler's check; the calls part is the surface, not the gate). An operator runs it once right after a release rather than waiting for the 04:50 run.
+@sdk
+@executor("integration.calls.capacityAudit")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Restore the capacity hold of every upcoming booking and every open, admitted call that has none, even past capacity, counting each as a hold_restored event; a call that waits for capacity gets none. The engine's own auditCallsCapacity automation runs it daily; a cluster owner may run it once after a release, outside a run. Returns {added}.")
+builtin callsCapacityAudit { }
+
+/// Each day's peak load against capacity, for the runbook and for checking a rollout.
+///
+/// CLUSTER OWNER, OUTSIDE A RUN. Reports the installation-wide pool (media seats, talk load) under the envelope of the DEFAULT destination (the one commerceConfig resolves for a deployable with no destination of its own), and the answer names it: {destination: "default", days: [{day, peak: {seats, calls, talkLoad}, capacity: {seats, talkLoad, callsLimited, calls?}}]}. A calls limit of 0 means NO limit on calls: then callsLimited is false and calls is left out, so a 0 is never read as a pool already full. days is 1 to 90, from today in UTC, 14 when absent.
+@sdk
+@executor("integration.calls.capacity")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Each of the next days' peak load per dimension (seats, calls, talk load) against the installation's capacity, under the default destination's commerce envelope, which the answer names. A cluster owner's read, outside a run. Returns {destination, days: [{day, peak, capacity}]}; capacity.callsLimited false means no limit on calls (capacity.calls is then absent).")
+builtin callsCapacity {
+  days int
+}
+
+/// The holds in a window, for diagnosis.
+///
+/// CLUSTER OWNER, OUTSIDE A RUN. At most 500, soonest first, with the count of all of them: {holds: [{holdId, kind, sourceId, siteId, generation, startsAt, endsAt, seats, calls, talkLoad, overrun}], total}.
+@sdk
+@executor("integration.calls.capacityHolds")
+@requiresCapability("execute", "app:deployables/calls")
+@description("The capacity holds overlapping a window (from, to: RFC 3339, at most 62 days apart), at most 500 soonest first, with the total. A cluster owner's read, outside a run. Returns {holds, total}.")
+builtin callsCapacityHolds {
+  from string!
+  to string!
+}
+
+/// What the capacity notices decide from: the numbers, never the decision.
+///
+/// ONLY THE TWO NOTICE AUTOMATIONS (notifyCallsCapacity, reportCallsCapacityMonthly) at internal origin, or a cluster owner outside a run (a diagnosis). Reports the installation-wide pool under the envelope of the default commerce destination (the answer names it, as callsCapacity does): per dimension (seats, calls, talk_load) the load now, the peak within the near term and beyond it with its day, the capacity, the refusals counted since the last at-capacity notice, and how long ago each kind of notice last went; the speech worker's reports and the transcribed calls with no lease; the worker credentials ending within 7 days; the busiest day of each of the next 8 weeks; a stale or invalid commerce envelope as `envelope.refused` (data, not a failure: the capacity sections are then empty). The thresholds and the words live in dsl/calls/logic.memql.
+@sdk
+@executor("integration.calls.capacityReport")
+@requiresCapability("execute", "app:deployables/calls")
+@description("What the owner's capacity notices decide from: per dimension the load now, the peak within the near term and beyond it, capacity, event counts and the age of each kind's last notice; the speech worker's reports; credentials ending within 7 days; the look-ahead. Only the notice automations, or a cluster owner outside a run.")
+builtin callsCapacityReport { }
+
+/// Send one capacity notice: the notice automations' act, and nobody else's.
+///
+/// CLAIMS the kind under the gate calls.capacity.notice.<kind>, RELEASES it, sends and records: a second replica, or a retry within 30 minutes of a failed send, finds the claim and sends nothing; a send of the kind in the last 4 minutes is refused as recent. Mails the NAMED PRIMARY OWNER (at most 4 emails in 24 hours besides the monthly report; with no such person the notice is settled with nothing sent) and stages the Discord post with stageOutboundRequestToSecret naming the globalSecret CALLS_NOTIFY_DISCORD, never the URL; mention puts the globalVariable CALLS_NOTIFY_DISCORD_MENTION first. Returns {sent, emailed?, discord?, emailCapped?, reason?}; sent false names why (recent, claimed, send_failed, no_notifier).
+@sdk
+@executor("integration.calls.capacityNotify")
+@requiresCapability("execute", "app:deployables/calls")
+@description("Send one capacity notice by email to the named primary owner and as a Discord post: claimed once across replicas, at most 4 emails a day besides the monthly report. Only the notice automations run it. Returns {sent, emailed, discord, emailCapped, reason}.")
+builtin callsCapacityNotify {
+  kind string!
+  subject string!
+  body string!
+  mention boolean
+  level int
 }

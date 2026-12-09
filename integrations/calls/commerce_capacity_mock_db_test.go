@@ -42,7 +42,7 @@ func TestCommerceMockAbandonedCheckoutsHoldNothing(t *testing.T) {
 	paid, err := testerApply(cw, cw.svc, tester, "checkout", op, "paid", testTesterCode)
 	require.NoError(t, err)
 	require.EqualValues(t, 1000, *paid.Account.BalanceCents)
-	require.NoError(t, cw.svc.commerceCapacity(ctx, *c, 0, 1, 0, 1), "abandoned checkouts must leave room for calls")
+	require.NoError(t, cw.svc.commerceCapacity(ctx, *c, 0, 1, 0), "abandoned checkouts must leave room for calls")
 }
 
 func TestCommerceMockPaidRefusedWithoutRoom(t *testing.T) {

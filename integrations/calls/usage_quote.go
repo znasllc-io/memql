@@ -30,8 +30,18 @@ func validQuoteRequest(r callrules.AccountRequest) bool {
 	return r.AccountID != "" && len(r.AccountID) <= 128 && r.Key == "" && r.ChallengeID == "" && len(r.Credential) == 0 && r.CredentialID == "" && r.Label == "" && r.AmountCents == 0 && r.Plan == "" && r.IdempotencyKey == "" && r.ParticipantLimit >= 1 && r.ParticipantLimit <= 100 && (r.DurationMinutes == 10 || r.DurationMinutes >= 15 && r.DurationMinutes <= 1440 && r.DurationMinutes%15 == 0)
 }
 func (s *Service) quoteCall(ctx context.Context, site callrules.SiteRef, token string, req callrules.AccountRequest) (callrules.AccountResult, error) {
-	if (req.Insights || req.Resources) && s.commerceConfig(site.SiteID).admission(s.now()) != nil {
+	commerce := s.commerceConfig(site.SiteID)
+	if (req.Insights || req.Resources) && commerce.admission(s.now()) != nil {
 		return callrules.AccountResult{}, callrules.Refuse(callrules.ErrInvalid, "insights_unavailable", "Insights guidance requires a fresh funded service envelope")
+	}
+	// A configured call without Insights or Resources asks the envelope too, as the
+	// booking page and public bookings do (public_scheduled_call.go): a site whose
+	// commerce is on and whose envelope refuses admission quotes nothing, with the
+	// envelope's own refusal (engine ledger Ruling 22, G5).
+	if commerce.enabled() {
+		if err := commerce.admission(s.now()); err != nil {
+			return callrules.AccountResult{}, err
+		}
 	}
 	h, err := s.fundingHolder(ctx, site, token, req.AccountID)
 	if err != nil {
@@ -147,7 +157,7 @@ func configuredLinks(pepper []byte, operation string) callrules.CallLinks {
 	return callrules.CallLinks{ID: operation, GuestToken: token("configured-guest"), HostToken: token("configured-host")}
 }
 
-func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef, keyID string, c callrules.CallConfiguration, now time.Time) (roomFunding, callrules.KeyAllowance, error) {
+func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef, keyID, scheduledCallID string, c callrules.CallConfiguration, now time.Time) (roomFunding, callrules.KeyAllowance, error) {
 	if err := s.familyConfigurationAllowed(ctx, site, keyID, c); err != nil {
 		return roomFunding{}, callrules.KeyAllowance{}, err
 	}
@@ -178,9 +188,21 @@ func (s *Service) configuredFunding(ctx context.Context, site callrules.SiteRef,
 		return roomFunding{}, callrules.KeyAllowance{}, callrules.Refuse(callrules.ErrConflict, callrules.ReasonKeyInCall, "one funded key covers one open room")
 	}
 	reserve := callrules.PreviewReservation(c)
-	if wallet.BalanceCents < reserve {
+	// The room's reserve is set aside from the AVAILABLE balance (paid reservations,
+	// booking_reserve.go), not the balance: an ad hoc call must not take money upcoming
+	// bookings hold, or the booking would fail at its own opening. A booked opening
+	// leaves out its own booking's reserve, which this room's replaces. The caller
+	// holds the payer's account gate.
+	available, err := s.availableExcept(ctx, site, keyID, scheduledCallID)
+	if err != nil {
+		return roomFunding{}, callrules.KeyAllowance{}, err
+	}
+	if available < reserve {
 		return roomFunding{}, callrules.KeyAllowance{}, fundingConflict("insufficient_balance")
 	}
+	// The call's length from its opening. A call whose opener waits for capacity has this
+	// deadline set again from its admission (capacity_open.go capacityTurn), and nothing
+	// counts down to it while it waits (roomRow.deadlineWaits).
 	deadline := now.Add(time.Duration(c.DurationMinutes) * time.Minute)
 	return roomFunding{FundingMode: usageMeteredMode, FundingDeadline: deadline, FundingMaxPeople: c.ParticipantLimit, UsageConfig: encodeUsageConfig(c), UsageReservedCents: reserve, UsageMeter: "[]"}, callrules.KeyAllowance{AvailableUntil: deadline}, nil
 }

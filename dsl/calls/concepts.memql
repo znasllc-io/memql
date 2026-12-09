@@ -138,7 +138,9 @@ concept room {
   usageCostCents int
   fundingPassId string @description("The v1:calls:simulatedWalletEntry activation whose simulated allowance pays for this room; fixed at creation.")
   fundingStartedAt datetime @description("First actual media admission for this funded room. Waiting without an admitted participant consumes no room time.")
-  fundingDeadline datetime @description("Server-enforced latest end: fixed at first admission for legacy passes or room creation for usage preview; never extended by top-up or handover.")
+  fundingDeadline datetime @description("Server-enforced latest end: fixed at first admission for legacy passes or room creation for usage preview; never extended by top-up or handover. A room that opened waiting for capacity (capacityWaiting) has it set again at that admission, to capacityAdmittedAt plus the call's length, so waiting does not spend the call's time.")
+  capacityWaiting bool @description("True while the call's opener waits for the capacity ledger: the room opened with no hold because nothing fitted now, and nobody is admitted to it until the opener's own poll finds its whole window fits and writes its hold (integrations/calls capacity_open.go). Absent on every other room.")
+  capacityAdmittedAt datetime @description("When a room that opened waiting for capacity was admitted and its hold written: the start every limit pinned to the call's opening counts from (roomRow.callStart). Absent on a room that never waited.")
   fundingMaxPeople int @description("Total participant ceiling including the host and invited AI callers, snapshotted from the simulated pass or bounded usage preview.")
   historyPending bool @description("Atomically marks source changes not yet durably projected into private history; only a version-fenced successful projection clears it.")
   siteId  string!  @description("The v1:platform:site (deployable) this row belongs to.")
@@ -288,10 +290,33 @@ concept scheduledCall {
   hostDigest  string @maxLength(64) @pattern("^[0-9a-f]{64}$")  @description("SHA-256, lowercase hex, of the host link secret.")
   calendarUid  string @maxLength(320)  @description("The UID of the call's calendar file, `<id>@<host>` with the deployable's public host at booking. FIXED WHEN THE CALL IS BOOKED and never written again, so the file a reschedule hands out updates the calendar entry the first one made even if the deployable's public host changed in between (a custom domain went live).")
   accountId  string  @description("The account this row belongs to (see @belongsTo). The engine fills it in at insert and carries it forward on every update.")
+  capacityGeneration int @description("Which capacity hold covers this booking: the hold `booking:<id>:<generation>`. 0 or absent is the first. A move writes the next generation's hold before the row and removes the previous one after it, so the reconcile pass can tell the current hold from a superseded one.")
+  usageReservedCents int @description("The maximum cost of this booking's configuration (callrules.PreviewReservation), set aside from its payer's available balance while the booking is scheduled and its end is ahead. Not a wallet entry: no money moves. Absent means nothing is set aside (an unconfigured booking, or one the rollout backfill could not cover). Counts only while the status is scheduled: opening marks the booking started, which hands the amount to the room's own reserve, and a cancellation or a passed end releases it with no further write.")
 
   @relationship(type="references", as="forSite", field="siteId", target=site, direction="outgoing")
   @relationship(type="references", as="siteOwner", field="ownerUserId", target=user, direction="outgoing")
   @relationship(type="references", as="bookedWith", field="keyId", target=key, direction="outgoing")
+}
+
+/// A SPEECH WORKER CREDENTIAL (calls capacity Task E10; docs/public/operate/auth/calls-worker-credential.md):
+/// what the media worker presents as `Authorization: CallsWorker mql_cwk_<43>` on the worker stream. CLUSTER-OWNED and
+/// NAMING NO SITE, on the owner's decision of 2026-12-06: the worker reaches every deployable, in any account, whose
+/// calls policy has processingEnabled on, through exactly the three processing builtins and nothing else. Only the
+/// token's digest (calls.Digest under the key pepper) is stored; the token is shown once at minting and never again.
+/// `mintedBy` is the person who minted it, for the audit trail and the list. A credential is revoked by `revokedAt` and
+/// stops at the worker's next call; `expiresAt` is at most 90 days after minting. `firstUsedAt` is stamped once, on the
+/// first stream that presents it. Server-written and client-unreadable.
+@serverWritten
+@rowAuthz(clusterOwner)
+@displayCard(primary="label", secondary="mintedBy")
+@belongsTo(cluster)
+concept workerCredential {
+  label  string!  @maxLength(64)  @description("The minting owner's name for the worker, shown in the list.")
+  mintedBy  string!  @description("The id of the person who minted it; the credential grants that person's authority to nobody.")
+  digest  string!  @maxLength(64)  @pattern("^[0-9a-f]{64}$")  @description("calls.Digest of the whole token under the key pepper; the token itself is never stored.")
+  expiresAt  datetime!
+  revokedAt  datetime
+  firstUsedAt  datetime
 }
 
 /// A MEDIA SERVER: one LiveKit-compatible server rooms are placed on. CLUSTER-OWNED: the cluster owner
@@ -343,6 +368,7 @@ concept policy {
   hostLeftGrace  int  @description("calls.Policy.HostLeftGrace, in SECONDS: how long a room outlives its host.")
   passTtl  int  @description("calls.Policy.PassTTL, in SECONDS: how long a pass lives.")
   scheduleHorizon  int  @description("calls.Policy.ScheduleHorizon, in SECONDS: how far ahead a call may be booked.")
+  capacityNearTermDays  int  @description("calls.Policy.CapacityNearTerm, in DAYS, 0 to 60: how far ahead a booking must fit the installation's capacity.")
   queueEntryTtl  int  @description("calls.Policy.QueueEntryTTL, in SECONDS: how long a queue entry may go unpolled.")
   queuePoll  int  @description("calls.Policy.QueuePoll, in SECONDS: how often a waiter polls.")
   accountId  string  @description("The account this row belongs to (see @belongsTo). The engine fills it in at insert and carries it forward on every update.")

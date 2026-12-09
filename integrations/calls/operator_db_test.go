@@ -86,6 +86,12 @@ type liveEngine struct{ e *memql.MemQLEngine }
 
 func (l liveEngine) Execute(ctx context.Context, q string) (any, error) { return l.e.Execute(ctx, q) }
 
+// StoredRoleIsOwner is the engine's own stored-role read, which the worker credential's mint
+// gate asks (worker_credential.go).
+func (l liveEngine) StoredRoleIsOwner(ctx context.Context, userID string) (bool, error) {
+	return l.e.StoredRoleIsOwner(ctx, userID)
+}
+
 func bootEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB, *Integration) {
 	t.Helper()
 	s := &sharedBoot
@@ -123,10 +129,14 @@ func bootEngine(t *testing.T) (*memql.MemQLEngine, *bun.DB, *Integration) {
 		// `builtin calls...` meets the capability gate and the shared organization
 		// gate on the way to them, as a person's call does.
 		s.in = New(Deps{
-			Engine:              liveEngine{eng},
-			GateDB:              func() *sql.DB { return gates },
-			ResolveSystemSecret: eng.ResolveSystemSecret,
-			Logger:              slog.New(slog.NewTextHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			Engine: liveEngine{eng},
+			GateDB: func() *sql.DB { return gates },
+			BunDB:  func() *bun.DB { return db },
+			// The capacity ledger's database and speech capacity, as every call world's
+			// service has them (capacity_open.go).
+			TranscriptionTalkers: 100000,
+			ResolveSystemSecret:  eng.ResolveSystemSecret,
+			Logger:               slog.New(slog.NewTextHandler(s.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		})
 		if err := eng.RegisterIntegration(s.in); err != nil {
 			s.bootErr = fmt.Errorf("RegisterIntegration: %w", err)
@@ -152,10 +162,12 @@ func secondReplica(t *testing.T, eng *memql.MemQLEngine) *Integration {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = gates.Close() })
 	return New(Deps{
-		Engine:              liveEngine{eng},
-		GateDB:              func() *sql.DB { return gates },
-		ResolveSystemSecret: eng.ResolveSystemSecret,
-		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Engine:               liveEngine{eng},
+		GateDB:               func() *sql.DB { return gates },
+		BunDB:                func() *bun.DB { return sharedBoot.db },
+		TranscriptionTalkers: 100000,
+		ResolveSystemSecret:  eng.ResolveSystemSecret,
+		Logger:               slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 }
 
@@ -850,6 +862,8 @@ func TestPolicySetStoresSecondsAndReadsBackDurations(t *testing.T) {
 		{"a pass too short to connect with", map[string]any{"passTtl": 5}, "passTtl"},
 		{"a pass longer than the ceiling", map[string]any{"passTtl": 901}, "passTtl"},
 		{"a waiter that expires before it can poll", map[string]any{"queueEntryTtl": 10, "queuePoll": 10}, "queueEntryTtl"},
+		{"a near-term window past the bound", map[string]any{"capacityNearTermDays": 61}, "capacityNearTermDays"},
+		{"a negative near-term window", map[string]any{"capacityNearTermDays": -1}, "capacityNearTermDays"},
 		{"a value that is not a whole number", map[string]any{"maxPeople": 2.5}, "maxPeople"},
 		{"no change at all", map[string]any{}, "Name at least one limit"},
 	} {
@@ -1081,3 +1095,21 @@ func TestSiteEnableWritesTheSwitchAsThePerson(t *testing.T) {
 
 // mustFail is the error of a call that returned rows and an error, for requireSentence.
 func mustFail(_ []map[string]any, err error) error { return err }
+
+// TestPolicySetAcceptsTheNearTermBoundAndReportsIt: 60 days is the most capacityNearTermDays
+// takes; it is stored in whole days and reaches Policy.CapacityNearTerm as a duration. The
+// refusals of 61 and -1 are cases of TestPolicySetStoresSecondsAndReadsBackDurations.
+func TestPolicySetAcceptsTheNearTermBoundAndReportsIt(t *testing.T) {
+	w := newWorld(t, "policynear")
+	if w == nil {
+		return
+	}
+	developer := actorContext(w.developer, auth.RoleDeveloper)
+	rows, err := w.builtin(developer, "callsPolicySet", map[string]any{"siteId": w.site, "capacityNearTermDays": 60})
+	require.NoError(t, err)
+	reply, _ := rows[0]["payload"].(map[string]any)
+	require.EqualValues(t, 60, reply["capacityNearTermDays"])
+	effective, err := w.in.store.PolicyFor(context.Background(), w.owner, "", w.site)
+	require.NoError(t, err)
+	require.Equal(t, 60*24*time.Hour, effective.CapacityNearTerm)
+}
