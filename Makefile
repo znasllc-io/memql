@@ -449,27 +449,35 @@ db-backup-verify:
 
 .PHONY: db-restore-drill
 
-## Restore the latest database backup into a scratch namespace, prove the
-## restored data is usable, report the measured RTO, and tear it down
-## (epic memql#3842 / #3849).
+## Restore the live server's backups into a temporary copy, prove the copy holds
+## what the last backup holds and is usable, report the measured RTO, and tear
+## it down (epic memql#3842 / #3849).
 ##
 ## A backup's EXISTENCE proves nothing; its RESTORE proves everything. Run it
 ## quarterly at minimum, and after any change to the backup path -- a new
 ## storage account, an operator upgrade, a credential rotation.
 ##
-## SAFE BY CONSTRUCTION: it never touches the live cluster, never repoints a
-## DSN, and the scratch cluster archives NOWHERE -- given a WAL archiver it
-## would write its own timeline into the very store it was restored from, and
-## that corruption stays invisible until the next real recovery.
+## The copy runs beside the live server, in its namespace and under its
+## ServiceAccount, because the store trusts no other; a NetworkPolicy lets only
+## the database operator connect to it, where the cluster enforces such rules.
+## Store, series, image and disk size are read from the live Cluster.
+##
+## SAFE BY CONSTRUCTION: it never changes the live server, never repoints a DSN,
+## and the copy archives NOWHERE -- given a WAL archiver it would write its own
+## timeline into the very store it was restored from, and that corruption stays
+## invisible until the next real recovery.
 ##   make db-restore-drill                 # namespace memql
-##   make db-restore-drill KEEP=1          # leave the scratch ns for a post-mortem
+##   make db-restore-drill KEEP=1          # leave the copy for a post-mortem
 ##   make db-restore-drill AT=2026-08-16T04:30:00Z   # point-in-time
+##   make db-restore-drill CLUSTER_NAME=memql-db-recovered   # another server
+##   make db-restore-drill MAX_AGE_HOURS=48   # allow an older last backup (default 26)
 db-restore-drill:
 	@bash scripts/deploy/db-restore-drill.sh \
 		--sourceNamespace="$${NAMESPACE:-memql}" \
 		$${CLUSTER_NAME:+--cluster=$${CLUSTER_NAME}} \
 		$${AT:+--recoveryTarget=$${AT}} \
 		$${KEEP:+--keep=$${KEEP}} \
+		$${MAX_AGE_HOURS:+--maxAgeHours=$${MAX_AGE_HOURS}} \
 		$${TIMEOUT:+--timeout=$${TIMEOUT}}
 
 .PHONY: db-failover-litmus

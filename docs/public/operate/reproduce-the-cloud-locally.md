@@ -789,6 +789,8 @@ spec:
         name: barman-cloud.cloudnative-pg.io
         parameters:
           barmanObjectName: memql-db-backup
+          # The series to restore: serverName of the source Cluster's archiver,
+          # or that Cluster's own name when it sets none, as here.
           serverName: memql-db
 YAML
 

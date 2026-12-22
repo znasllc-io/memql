@@ -276,7 +276,12 @@ The check that means something reads the container:
 ```bash
 make db-backup-verify ACCOUNT=<storage-account>
 make db-backup-verify ACCOUNT=<storage-account> MAX_AGE_HOURS=48
+make db-backup-verify ACCOUNT=<storage-account> SERVER=<series>
 ```
+
+The store keeps one series of backups per server name. The check looks at the
+series called `memql-db`, the Cluster's name; when the archiver plugin of your
+Cluster sets `serverName`, give it that name with `SERVER`.
 
 It reports base-backup and WAL-archive ages separately (they fail
 independently), and it distinguishes *"nothing has ever been written"* from
