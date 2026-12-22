@@ -57,6 +57,20 @@
 # as azure-provision.sh creates it) ignores the rule: there the copy is as
 # reachable as the live server, and only the passwords protect either.
 #
+# WHERE THE COPY RUNS is up to the scheduler, which may well put it beside the
+# live services, where it competes with them for memory and disk. --nodePool
+# names a node label and its value (example.com/pool=spare): the copy then runs
+# on nodes that have it and on no others, past a taint of the same key and
+# value. The result says which node it was, because the measured time depends on
+# it. When no node takes the copy in time, the drill says that (exit 4) and
+# does not blame the backups.
+#
+# WHICH DATABASES IT CHECKS is read from the copy: every one that has a critical
+# table. Several installations can share a server, and the live Cluster names at
+# most the database it was created with, which may have been dropped since. One
+# that fails is enough to fail the drill. --database checks one alone, which
+# then has to be there.
+#
 # WHAT IT ASSERTS, beyond "the pods started":
 #
 #   1. the cluster reaches Ready from a recovery bootstrap
@@ -71,6 +85,9 @@
 #        That Backup must be recent itself (--maxAgeHours): when archiving
 #        stops, backups stop completing, and a copy that reaches the last of
 #        them is as old as that one.
+#
+#   And of each database it checks:
+#
 #   3. the critical schema is present ("MemoryNodes", the #657 /readyz
 #      assertion) -- a restored database that answers connections but lacks the
 #      schema would pass a naive check and fail the application.
@@ -88,7 +105,8 @@
 # a DSN, and creates and deletes two objects, both called <cluster>-drill.
 #
 # Capability-script contract: docs/internal/design/capability-script-contract.md
-# Exit codes: 0 ok | 2 bad param | 4 prerequisite missing | 5 the drill FAILED
+# Exit codes: 0 ok | 2 bad param | 4 prerequisite missing, a node for the copy
+# included | 5 the drill FAILED
 #
 # Refs: #3849 #3842 #2221
 
@@ -104,6 +122,8 @@ cap_spec_param "cluster"          "CNPG Cluster name of the live server"
 cap_spec_param "timeout"          "seconds to allow for the copy to become Ready (default: 1800)"
 cap_spec_param "maxAgeHours"      "fail if the last completed backup is older than this (default: 26)"
 cap_spec_param "recoveryTarget"   "RFC3339 timestamp for point-in-time recovery (default: latest)"
+cap_spec_param "nodePool"         "node label and value, <label>=<value>, of the nodes the copy runs on, past a taint of the same key and value (default: any node)"
+cap_spec_param "database"         "check this database only (default: every database of the copy that has a critical table)"
 cap_spec_param "keep"             "leave the copy behind for a post-mortem"
 
 # CRDs by their full names: other operators have a `cluster` and a `backup` too.
@@ -117,6 +137,8 @@ DRILL=""
 KEEP="false"
 LAUNCHED="false"
 RECOVERY_TARGET=""
+NODE_POOL=""
+DATABASE=""
 
 # The live server, as read_live_server finds it.
 OBJECT_STORE=""
@@ -135,11 +157,15 @@ BACKUP_COMPLETED_AT=""
 BACKUP_TIMELINE=""
 BACKUP_LSN=""
 
+# The databases of the copy that passed, as the members of a JSON array.
+CHECKED=""
+
 function kc() { kubectl -n "$SRC_NS" "$@"; }
 
-# Asks the copy. A query that fails answers nothing and leaves its reason in the
-# log; what nothing means is for the check that asked.
-function q() { kc exec "${DRILL}-1" -c postgres -- psql -U postgres -d memql -tAc "$1" || true; }
+# q <database> <query> -- asks the copy. A query that fails answers nothing and
+# leaves its reason in the log; what nothing means is for the check that asked.
+# What concerns the whole server is asked in "postgres", which every server has.
+function q() { kc exec "${DRILL}-1" -c postgres -- psql -U postgres -d "$1" -tAc "$2" || true; }
 
 # The number behind a position in the log, "E2/67822958".
 function lsn_value() { printf '%d' "$(((16#${1%/*} << 32) + 16#${1#*/}))"; }
@@ -300,7 +326,7 @@ YAML
 }
 
 function launch_restore() {
-    local target_block="" identity_block=""
+    local target_block="" identity_block="" pool_block=""
     if [[ -n "$RECOVERY_TARGET" ]]; then
         cap_info "Point-in-time recovery to ${RECOVERY_TARGET}"
         target_block="
@@ -313,8 +339,16 @@ function launch_restore() {
     labels:
       azure.workload.identity/use: \"${WORKLOAD_IDENTITY}\""
     fi
+    if [[ -n "$NODE_POOL" ]]; then
+        # One taint only: a node that is still starting has others, and a pod
+        # that got past those could run before the NetworkPolicy holds there.
+        pool_block="
+  affinity:
+    nodeSelector: { \"${NODE_POOL%%=*}\": \"${NODE_POOL#*=}\" }
+    tolerations: [{ key: \"${NODE_POOL%%=*}\", operator: Equal, value: \"${NODE_POOL#*=}\" }]"
+    fi
 
-    cap_info "Restoring series ${SERVER_NAME} of ObjectStore ${OBJECT_STORE} into ${DRILL}, beside ${CLUSTER} in ${SRC_NS}..."
+    cap_info "Restoring series ${SERVER_NAME} of ObjectStore ${OBJECT_STORE} into ${DRILL}, beside ${CLUSTER} in ${SRC_NS}${NODE_POOL:+, on a node with ${NODE_POOL}}..."
     kc create -f - >&2 <<YAML || cap_fail 5 "could not create the restore Cluster"
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
@@ -331,7 +365,7 @@ spec:
   # node operations for no benefit.
   enablePDB: false
   # The live server's account, because it may be the only one the store trusts.
-  serviceAccountName: ${SERVICE_ACCOUNT}${identity_block}
+  serviceAccountName: ${SERVICE_ACCOUNT}${identity_block}${pool_block}
   postgresql:
     shared_preload_libraries: [timescaledb]
     # A recovery halts for good where the log says that one of these was raised
@@ -370,8 +404,8 @@ YAML
 function assert_reaches_last_backup() {
     local series="series ${SERVER_NAME} of ObjectStore ${OBJECT_STORE}"
     local system_id history timeline="" lsn="" left="" at end _
-    system_id="$(q "SELECT system_identifier FROM pg_control_system()")"
-    history="$(q "SELECT pg_read_file('pg_wal/' || left(pg_walfile_name(pg_current_wal_lsn()), 8) || '.history')")"
+    system_id="$(q postgres "SELECT system_identifier FROM pg_control_system()")"
+    history="$(q postgres "SELECT pg_read_file('pg_wal/' || left(pg_walfile_name(pg_current_wal_lsn()), 8) || '.history')")"
     while read -r at end _; do
         if [[ "$at" =~ ^[0-9]+$ && "$end" =~ ^[0-9A-F]+/[0-9A-F]+$ ]]; then
             timeline="$at" lsn="$end"
@@ -391,40 +425,60 @@ function assert_reaches_last_backup() {
     cap_info "The copy ends at ${lsn} on timeline ${timeline} and holds ${BACKUP} (completed ${BACKUP_COMPLETED_AT}, ends at ${BACKUP_LSN})."
 }
 
+# assert_restored_data -- assertions 3 to 5, for the database that was asked for
+# or for every one that has a critical table. "postgres" has none, and neither
+# has "app", which the operator adds to every server it recovers.
 function assert_restored_data() {
-    # (3) the critical schema -- the same tables /readyz asserts (#657).
-    local tables
-    tables="$(q "SELECT count(*) FROM information_schema.tables WHERE table_name IN ('MemoryNodes','automation_execution_claims')")"
-    if [[ "${tables:-0}" -lt 1 ]]; then
-        cap_fail 5 "the restored database has none of the critical tables -- it would fail /readyz. A database that accepts connections is not a restored database."
+    local names name tables
+    names="$(q postgres "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname")"
+    [[ -n "$names" ]] || cap_fail 5 "could not read from the copy which databases it has"
+    if [[ -n "$DATABASE" ]]; then
+        grep -qxF -- "$DATABASE" <<<"$names" \
+            || cap_fail 5 "the copy has no database ${DATABASE}, only ${names//$'\n'/, }"
+        names="$DATABASE"
     fi
-    cap_info "Critical schema present (${tables} of the 2 critical tables)."
-    cap_result_set_raw criticalTables "${tables:-0}"
+    while IFS= read -r name; do
+        # (3) the critical schema -- the same tables /readyz asserts (#657).
+        tables="$(q "$name" "SELECT count(*) FROM information_schema.tables WHERE table_name IN ('MemoryNodes','automation_execution_claims')")"
+        [[ "$tables" =~ ^[0-9]+$ ]] \
+            || cap_fail 5 "could not read whether the restored database ${name} has the critical tables"
+        if ((tables == 0)); then
+            cap_info "Database ${name} has none of the critical tables; passing over it."
+            continue
+        fi
+        assert_restored_database "$name" "$tables"
+    done <<<"$names"
+    [[ -n "$CHECKED" ]] \
+        || cap_fail 5 "none of the critical tables is in the restored ${names//$'\n'/, } -- it would fail /readyz. A database that accepts connections is not a restored database."
+    cap_result_set_raw databases "[${CHECKED}]"
+}
+
+# assert_restored_database <name> <number of its critical tables>
+function assert_restored_database() {
+    local name="$1" tables="$2"
+    cap_info "Database ${name}: critical schema present (${tables} of the 2 critical tables)."
 
     # (4) the continuous aggregates. TSL-only objects, so they are exactly what
     # a restore onto the wrong image loses while everything else looks fine.
     local caggs
-    caggs="$(q "SELECT count(*) FROM timescaledb_information.continuous_aggregates")"
-    if [[ -z "$caggs" ]]; then
-        cap_fail 5 "could not read timescaledb_information.continuous_aggregates -- the TimescaleDB extension is missing from the restored database"
-    fi
-    cap_info "Continuous aggregates present: ${caggs}"
-    cap_result_set_raw continuousAggregates "${caggs:-0}"
+    caggs="$(q "$name" "SELECT count(*) FROM timescaledb_information.continuous_aggregates")"
+    [[ "$caggs" =~ ^[0-9]+$ ]] \
+        || cap_fail 5 "could not read timescaledb_information.continuous_aggregates -- the TimescaleDB extension is missing from the restored database ${name}"
+    cap_info "Database ${name}: continuous aggregates present: ${caggs}"
 
     # (5) row counts. An empty-but-valid restore is what a schema check alone
     # waves through. The newest row's time is for the reader; assertion 2 is
     # what decides whether the copy is recent enough.
     local rows newest
-    rows="$(q 'SELECT count(*) FROM "MemoryNodes"')"
+    rows="$(q "$name" 'SELECT count(*) FROM "MemoryNodes"')"
     [[ "$rows" =~ ^[0-9]+$ ]] \
-        || cap_fail 5 "could not count the MemoryNodes rows of the restored database -- the table is missing or its data cannot be read"
-    newest="$(q "SELECT to_char(max(\"createdAt\") AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM \"MemoryNodes\"")"
-    cap_info "MemoryNodes rows: ${rows}, the newest from ${newest:-<no time>}"
-    cap_result_set_raw memoryNodeRows "$rows"
-    cap_result_set     newestRowAt    "$newest"
+        || cap_fail 5 "could not count the MemoryNodes rows of the restored database ${name} -- the table is missing or its data cannot be read"
+    newest="$(q "$name" "SELECT to_char(max(\"createdAt\") AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM \"MemoryNodes\"")"
+    cap_info "Database ${name}: MemoryNodes rows: ${rows}, the newest from ${newest:-<no time>}"
     if ((rows == 0)); then
-        cap_warn "the restored database has ZERO MemoryNodes rows. That is correct only if the source is genuinely empty -- otherwise the restore found a backup with no data in it."
+        cap_warn "the restored database ${name} has ZERO MemoryNodes rows. That is correct only if the source is genuinely empty -- otherwise the restore found a backup with no data in it."
     fi
+    CHECKED+="${CHECKED:+,}{\"name\":\"$(cap_json_escape "$name")\",\"criticalTables\":${tables},\"continuousAggregates\":${caggs},\"memoryNodeRows\":${rows},\"newestRowAt\":\"${newest}\"}"
 }
 
 function main() {
@@ -440,11 +494,18 @@ function main() {
     # A nightly backup and two hours for it to complete, as db-backup-verify.
     max_age="$(cap_param maxAgeHours "26")"
     RECOVERY_TARGET="$(cap_param recoveryTarget "")"
+    NODE_POOL="$(cap_param nodePool "")"
+    DATABASE="$(cap_param database "")"
     KEEP="$(cap_bool_str keep false)"
     DRILL="${CLUSTER}-drill"
 
     [[ "$timeout" =~ ^[0-9]+$ ]] || cap_fail 2 "--timeout takes whole seconds, such as 1800; got '${timeout}'"
     [[ "$max_age" =~ ^[0-9]+$ ]] || cap_fail 2 "--maxAgeHours takes whole hours, such as 26; got '${max_age}'"
+    # What Kubernetes takes as a label. A wrong one would be found out only by
+    # the pod that never comes, when the time is up.
+    local part='[a-z0-9]([-a-z0-9]*[a-z0-9])?' word='[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?'
+    [[ -z "$NODE_POOL" || "$NODE_POOL" =~ ^(${part}(\.${part})*/)?${word}=(${word})?$ ]] \
+        || cap_fail 2 "--nodePool takes a node label and its value, such as example.com/pool=spare; got '${NODE_POOL}'"
     command -v kubectl &>/dev/null || cap_fail 4 "kubectl is not installed"
     command -v python3 &>/dev/null || cap_fail 4 "python3 is not installed (used to read the live server and its backups)"
     if [[ -n "$RECOVERY_TARGET" ]]; then
@@ -482,11 +543,20 @@ function main() {
     if ! kc wait --for=condition=Ready "${CLUSTERS}/${DRILL}" --timeout="${timeout}s" >&2; then
         kc get "$CLUSTERS" "$DRILL" -o jsonpath='{.status.phase}{" | "}{.status.phaseReason}{"\n"}' >&2 || true
         kc get pods -l "cnpg.io/cluster=${DRILL}" >&2 || true
+        local unplaced
+        unplaced="$(kc get pods -l "cnpg.io/cluster=${DRILL}" -o json | python3 -c '
+import json, sys
+print(next((c["message"] for p in json.load(sys.stdin)["items"] for c in (p.get("status") or {}).get("conditions") or []
+            if c["type"] == "PodScheduled" and c["status"] == "False"), ""))' || true)"
+        [[ -z "$unplaced" ]] \
+            || cap_fail 4 "no node took ${DRILL} within ${timeout}s (--timeout allows more), which says nothing about the backups: ${unplaced}"
         cap_fail 5 "${DRILL} did not become Ready: the backups produced no working database within ${timeout}s (--timeout allows more)"
     fi
-    local rto=$((SECONDS - started))
-    cap_info "Restored and Ready in ${rto}s (measured RTO)."
+    local rto=$((SECONDS - started)) node
+    node="$(kc get pod "${DRILL}-1" -o jsonpath='{.spec.nodeName}' || true)"
+    cap_info "Restored and Ready in ${rto}s on ${node:-<unknown node>} (measured RTO)."
     cap_result_set_raw restoredInSeconds "$rto"
+    cap_result_set     node              "$node"
 
     assert_reaches_last_backup
     assert_restored_data

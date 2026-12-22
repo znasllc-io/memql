@@ -269,7 +269,27 @@ connect to it, from before its first pod until after its last. A cluster without
 a network policy engine (AKS as `azure-provision.sh` creates it) ignores that
 rule, and the copy is then as reachable as the live server.
 
-It asserts:
+The scheduler picks the copy's machine, and it may well pick one that runs the
+live services. To keep the copy off those, give the label of other nodes and its
+value:
+
+```bash
+make db-restore-drill NODE_POOL=example.com/pool=spare
+```
+
+The copy then runs on nodes with that label and on no others, past a taint of the
+same key and value. It also waits for a pool that starts its machines on demand;
+that wait counts towards the time limit (`TIMEOUT`, 1800 seconds) and towards the
+measured RTO. When no node takes the copy in time, the drill fails with that
+reason (code 4), because it has learned nothing about the backups. The result
+names the node the copy ran on, because the RTO depends on it.
+
+Several installations can share a server, and nothing in its Cluster lists their
+databases. So the drill looks in the copy, checks every database that has a
+critical table, and fails if one of them does. `DATABASE=example` checks that one
+alone, which then has to be there.
+
+It asserts, the last three for each database it checks:
 
 | Assertion | What it catches |
 |---|---|
@@ -398,6 +418,12 @@ an hours-long recovery for no reason.
       Both shown on a local cluster with the real operator and plugin and an
       emulated store: the old drill passed on the old series; this one restored
       the live one in 37 s, refused the old one, and left nothing behind.
+- [x] §3 the drill runs its copy on the nodes it is given, and checks every
+      database of a shared server (2026-12-22). It had asked only the first
+      installation's, so once that was dropped it failed on good backups. Shown
+      on a local cluster of two nodes: the copy ran on the tainted one it was
+      given, the drill passed after the first database was dropped, and a label
+      that no node has was reported as that.
 - [x] §3 CNPG failover proven (memql#3850). `make db-failover-litmus` killed the
       primary of a two-instance cluster: promoted in **2s**, the write committed
       before the kill survived, and both instances were back at **17s**.
@@ -406,7 +432,8 @@ an hours-long recovery for no reason.
       like the one above and rolled forward through 21 hours of log. It answered
       after **9 min 13 s** and matched the live database in every table.
 - [ ] The restore **drill** run against real Blob backups, and its timings
-      recorded here. The script is ready and takes no arguments.
+      recorded here. The script is ready; `NODE_POOL` keeps its copy off the
+      machines of the live services.
 - [ ] Quarterly drill scheduled (CI schedule or cron automation consuming the
       drill's JSON envelope and alerting on `ok: false`).
 - [ ] Prod RTO/RPO targets agreed with the owner; prod Key Vault + the 30-day

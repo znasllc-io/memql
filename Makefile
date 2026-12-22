@@ -462,6 +462,12 @@ db-backup-verify:
 ## the database operator connect to it, where the cluster enforces such rules.
 ## Store, series, image and disk size are read from the live Cluster.
 ##
+## NODE_POOL=<label>=<value> puts the copy on the nodes with that label, past a
+## taint of the same key and value, so that it takes nothing from the live
+## services; without it the scheduler picks any node. DATABASE= checks one
+## database; without it the drill checks every one in the copy that has MemQL's
+## critical tables.
+##
 ## SAFE BY CONSTRUCTION: it never changes the live server, never repoints a DSN,
 ## and the copy archives NOWHERE -- given a WAL archiver it would write its own
 ## timeline into the very store it was restored from, and that corruption stays
@@ -471,11 +477,15 @@ db-backup-verify:
 ##   make db-restore-drill AT=2026-08-16T04:30:00Z   # point-in-time
 ##   make db-restore-drill CLUSTER_NAME=memql-db-recovered   # another server
 ##   make db-restore-drill MAX_AGE_HOURS=48   # allow an older last backup (default 26)
+##   make db-restore-drill NODE_POOL=example.com/pool=spare   # where the copy runs
+##   make db-restore-drill DATABASE=example   # check only this database
 db-restore-drill:
 	@bash scripts/deploy/db-restore-drill.sh \
 		--sourceNamespace="$${NAMESPACE:-memql}" \
 		$${CLUSTER_NAME:+--cluster=$${CLUSTER_NAME}} \
 		$${AT:+--recoveryTarget=$${AT}} \
+		$${NODE_POOL:+--nodePool="$${NODE_POOL}"} \
+		$${DATABASE:+--database="$${DATABASE}"} \
 		$${KEEP:+--keep=$${KEEP}} \
 		$${MAX_AGE_HOURS:+--maxAgeHours=$${MAX_AGE_HOURS}} \
 		$${TIMEOUT:+--timeout=$${TIMEOUT}}

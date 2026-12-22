@@ -119,6 +119,7 @@ def restored(copy):
     if trust and (value('serviceAccountName', copy['manifest']) != trust or value('azure.workload.identity/use', copy['manifest']) != 'true'):
         return False
     return int(re.match(r'\d+', value('size', copy['manifest'])).group(0)) >= s['sizeGi']
+unplaced = os.environ.get('DRILL_TEST_UNPLACED')
 verb = args[0] if args else ''
 if verb == 'get':
     kind, name = target(args[1:])
@@ -147,7 +148,12 @@ elif verb in ('create', 'apply') and stdin:
             die('Error from server (AlreadyExists): %s "%s" already exists' % (kind, name))
         objects.append({'kind': kind, 'metadata': {'name': name, 'namespace': ns}, 'manifest': doc})
         if kind == 'Cluster':
-            objects.append({'kind': 'Pod', 'metadata': {'name': name + '-1', 'namespace': ns, 'labels': {'cnpg.io/cluster': name}}})
+            pod = {'kind': 'Pod', 'metadata': {'name': name + '-1', 'namespace': ns, 'labels': {'cnpg.io/cluster': name}}}
+            if unplaced:
+                pod['status'] = {'conditions': [{'type': 'PodScheduled', 'status': 'False', 'reason': 'Unschedulable', 'message': unplaced}]}
+            else:
+                pod['spec'] = {'nodeName': 'node-7'}
+            objects.append(pod)
         save()
         print('%s/%s created' % (kind.lower(), name))
 elif verb == 'create':
@@ -175,7 +181,7 @@ elif verb == 'wait' and os.environ.get('DRILL_TEST_STOP') and '--for=condition=R
 elif verb == 'wait' and '--for=condition=Ready' in flags:
     kind, name = target(args[1:])
     copy = find(kind, name)
-    if not copy or not restored(copy[0]):
+    if not copy or unplaced or not restored(copy[0]):
         die('error: timed out waiting for the condition on %s/%s' % (kind, name))
 elif verb == 'wait' and '--for=delete' in flags:
     if find(*target(args[1:])):
@@ -185,13 +191,19 @@ elif verb == 'exec' and 'psql' in args:
     copy = find('cluster', pod[:-2])
     if not copy or 'manifest' not in copy[0]:
         die('fake kubectl: psql on something that is not the copy', 9)
-    s, sql = series_of(copy[0]), args[-1]
-    for mark, fact in (('pg_control_system', 'systemID'), ('.history', 'history'), ('max(', 'newestRow'),
+    s, sql, name = series_of(copy[0]), args[-1], args[args.index('-d') + 1]
+    # The operator adds an empty "app" to every server it recovers.
+    databases = {'postgres': {'tables': '0'}, 'app': {'tables': '0'}, s['database']: s, **(s['others'] or {})}
+    if name not in databases:
+        die('psql: error: FATAL:  database "%s" does not exist' % name, 2)
+    server = {'names': '' if s['noNames'] else '\n'.join(sorted(databases)), 'systemID': s['systemID'], 'history': s['history']}
+    for mark, fact in (('pg_control_system', 'systemID'), ('.history', 'history'), ('pg_database', 'names'), ('max(', 'newestRow'),
                        ('information_schema.tables', 'tables'), ('continuous_aggregates', 'aggregates'), ('"MemoryNodes"', 'rows')):
         if mark in sql:
-            if s[fact] == '':
+            answer = server[fact] if fact in server else databases[name].get(fact, '')
+            if answer == '':
                 die('ERROR:  the restored database would not say')
-            print(s[fact])
+            print(answer)
             break
     else:
         die('fake kubectl: unexpected SQL: ' + sql, 9)
@@ -199,16 +211,24 @@ else:
     die('fake kubectl: unexpected call: ' + ' '.join(argv), 9)
 `
 
-// drillSeriesFacts is what one series holds, as the database restored from it
-// answers. An empty answer is a query that fails.
+// drillSeriesFacts is what one series holds, as the server restored from it
+// answers: about itself, about its database called Database, and about the
+// Others. An empty answer is a query that fails.
 type drillSeriesFacts struct {
-	SystemID   string `json:"systemID"`
-	History    string `json:"history"` // the timeline history file: where recovery ended
+	SystemID string `json:"systemID"`
+	History  string `json:"history"` // the timeline history file: where recovery ended
+	SizeGi   int    `json:"sizeGi"`
+	NoNames  bool   `json:"noNames"` // it will not say which databases it has
+	Database string `json:"database"`
+	drillDatabaseFacts
+	Others map[string]*drillDatabaseFacts `json:"others"`
+}
+
+type drillDatabaseFacts struct {
 	NewestRow  string `json:"newestRow"`
 	Tables     string `json:"tables"`
 	Aggregates string `json:"aggregates"`
 	Rows       string `json:"rows"`
-	SizeGi     int    `json:"sizeGi"`
 }
 
 type object = map[string]any
@@ -271,8 +291,10 @@ func newDrillFixture(t *testing.T) *drillFixture {
 	f.backups = append(f.backups, failed, running, snapshot)
 	f.series = map[string]*drillSeriesFacts{
 		// The generation before: complete, restorable, and months old.
-		drillStore + "/" + drillServer: {SystemID: "7550000000000000001", History: endedAt("1", "91/30000000"), NewestRow: "2026-09-09T05:20:00Z", Tables: "2", Aggregates: "3", Rows: "900", SizeGi: 8},
-		drillStore + "/" + drillSeries: {SystemID: drillSystem, History: endedAt("1", "E3/777607F0"), NewestRow: "2026-12-22T00:35:58Z", Tables: "2", Aggregates: "3", Rows: "1200", SizeGi: 8},
+		drillStore + "/" + drillServer: {SystemID: "7550000000000000001", History: endedAt("1", "91/30000000"), SizeGi: 8, Database: "memql",
+			drillDatabaseFacts: drillDatabaseFacts{NewestRow: "2026-09-09T05:20:00Z", Tables: "2", Aggregates: "3", Rows: "900"}},
+		drillStore + "/" + drillSeries: {SystemID: drillSystem, History: endedAt("1", "E3/777607F0"), SizeGi: 8, Database: "memql",
+			drillDatabaseFacts: drillDatabaseFacts{NewestRow: "2026-12-22T00:35:58Z", Tables: "2", Aggregates: "3", Rows: "1200"}},
 	}
 	return f
 }
@@ -304,6 +326,16 @@ func (f *drillFixture) archiver() object {
 // live is what the series the server archives into holds.
 func (f *drillFixture) live() *drillSeriesFacts { return f.series[drillStore+"/"+drillSeries] }
 
+// shared puts two more databases on the live server: a second installation's,
+// and one that is not MemQL's.
+func (f *drillFixture) shared() *drillFixture {
+	f.live().Others = map[string]*drillDatabaseFacts{
+		"acme": {NewestRow: "2026-12-22T00:30:00Z", Tables: "2", Aggregates: "0", Rows: "34"},
+		"wiki": {Tables: "0"},
+	}
+	return f
+}
+
 // trustOnly makes the store answer one service account and its workload
 // identity, as Azure Blob does for the account its federated credential names.
 func (f *drillFixture) trustOnly(account string) {
@@ -325,6 +357,12 @@ func (f *drillFixture) write(name string, v any) {
 // run runs the drill once and returns its envelope, its exit code and its log.
 func (f *drillFixture) run(args ...string) (capabilityresult.CapabilityResult, int, string) {
 	f.t.Helper()
+	return f.runAs("bash", append([]string{aksScript(f.t, "db-restore-drill.sh")}, args...)...)
+}
+
+// runAs is run, for whatever command starts the drill.
+func (f *drillFixture) runAs(name string, args ...string) (capabilityresult.CapabilityResult, int, string) {
+	f.t.Helper()
 	objects := append([]object{
 		f.server,
 		{"kind": "ObjectStore", "metadata": object{"name": drillStore}, "spec": object{}},
@@ -336,7 +374,7 @@ func (f *drillFixture) run(args ...string) (capabilityresult.CapabilityResult, i
 	f.write("objects", objects)
 	f.write("series", f.series)
 	_ = os.Remove(filepath.Join(f.dir, "calls"))
-	cmd := exec.Command("bash", append([]string{aksScript(f.t, "db-restore-drill.sh")}, args...)...)
+	cmd := exec.Command(name, args...)
 	cmd.Env = append(os.Environ(), "PATH="+f.dir+":"+os.Getenv("PATH"), "DRILL_TEST_STATE="+f.dir, "KUBECONFIG=/dev/null")
 	cmd.Env = append(cmd.Env, f.env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -366,6 +404,11 @@ func (f *drillFixture) passes(args ...string) object {
 	if code != 0 {
 		f.t.Fatalf("exit %d: %v\n%s", code, env.Err(), logs)
 	}
+	return f.result(env)
+}
+
+func (f *drillFixture) result(env capabilityresult.CapabilityResult) object {
+	f.t.Helper()
 	var result object
 	if err := json.Unmarshal(env.Result, &result); err != nil {
 		f.t.Fatal(err)
@@ -666,8 +709,8 @@ func TestDBRestoreDrillPassesACopyThatReachesTheLastBackup(t *testing.T) {
 			if result["lastBackup"] != "last-night" || result["lastBackupCompletedAt"] != drillBackupDone {
 				t.Errorf("measured against %v of %v, want last-night of %s", result["lastBackup"], result["lastBackupCompletedAt"], drillBackupDone)
 			}
-			if result["newestRowAt"] != f.live().NewestRow {
-				t.Errorf("the newest row is reported at %v, want %s", result["newestRowAt"], f.live().NewestRow)
+			if got := dig(result, "databases", 0, "newestRowAt"); got != f.live().NewestRow {
+				t.Errorf("the newest row is reported at %v, want %s", got, f.live().NewestRow)
 			}
 		})
 	}
@@ -1057,6 +1100,166 @@ func TestDBRestoreDrillSaysWhichCheckFailed(t *testing.T) {
 				t.Errorf("the drill left %v behind", left)
 			}
 		})
+	}
+}
+
+// Left alone, the copy goes wherever ordinary pods go, which is beside the live
+// site. Given a pool it goes there and nowhere else, past the taint that keeps
+// others out.
+func TestDBRestoreDrillRunsOnThePoolItIsGiven(t *testing.T) {
+	pool := func(label, value string) any {
+		return object{"nodeSelector": object{label: value},
+			"tolerations": []any{object{"key": label, "operator": "Equal", "value": value}}}
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want any
+	}{
+		"no pool":        {nil, nil},
+		"a pool":         {[]string{"--nodePool=example.com/pool=spare"}, pool("example.com/pool", "spare")},
+		"without prefix": {[]string{"--nodePool=pool=Spare_2.b"}, pool("pool", "Spare_2.b")},
+		// Both have to reach Kubernetes as text.
+		"a number for a value": {[]string{"--nodePool=pool=1"}, pool("pool", "1")},
+		"no value":             {[]string{"--nodePool=node-role.example.com/spare="}, pool("node-role.example.com/spare", "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDrillFixture(t)
+			f.passes(tc.args...)
+			if got := f.copySpec()["affinity"]; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("the copy asks for %v, want %v", got, tc.want)
+			}
+		})
+	}
+	for _, bad := range []string{
+		"spare", "=spare", "/pool=spare", "Example.com/pool=spare", "a/b/pool=spare", "pool=-spare", "pool==spare",
+		"pool=spare,zone=1", "pool=two words", `pool=spare"`, "pool=spare\nplugins=x", strings.Repeat("p", 64) + "=spare", "pool=" + strings.Repeat("s", 64),
+	} {
+		t.Run("not a label: "+bad, func(t *testing.T) {
+			f := newDrillFixture(t)
+			if msg := f.fails(2, "--nodePool="+bad); !strings.Contains(msg, "--nodePool") {
+				t.Errorf("the message does not name the option: %s", msg)
+			}
+			f.madeNothing()
+		})
+	}
+}
+
+// How long a restore takes depends on the machine, so the result says which one
+// it was.
+func TestDBRestoreDrillSaysWhereItRan(t *testing.T) {
+	if result := newDrillFixture(t).passes(); result["node"] != "node-7" {
+		t.Errorf("the result names node %v, want node-7", result["node"])
+	}
+}
+
+// A pool that does not exist, or is full, leaves the copy waiting for a node
+// until the time is up. That says nothing about the backups, and the drill must
+// not say it does.
+func TestDBRestoreDrillDoesNotBlameTheBackupsForAMissingNode(t *testing.T) {
+	const why = "0/4 nodes are available: 4 node(s) didn't match Pod's node affinity/selector."
+	f := newDrillFixture(t)
+	f.env = []string{"DRILL_TEST_UNPLACED=" + why}
+	if msg := f.fails(4, "--nodePool=example.com/pool=typo"); !strings.Contains(msg, why) || strings.Contains(msg, "no working database") {
+		t.Errorf("the message does not say why no node took the copy, or blames the backups: %s", msg)
+	}
+	if left := f.left(); len(left) != 0 {
+		t.Errorf("the drill left %v behind", left)
+	}
+}
+
+// Several installations can share a server, and none of its definitions lists
+// their databases. The drill finds them in the copy, checks each, and says what
+// each one holds.
+func TestDBRestoreDrillChecksEveryDatabaseOfMemQL(t *testing.T) {
+	result := newDrillFixture(t).shared().passes()
+	want := []any{
+		object{"name": "acme", "criticalTables": 2.0, "continuousAggregates": 0.0, "memoryNodeRows": 34.0, "newestRowAt": "2026-12-22T00:30:00Z"},
+		object{"name": "memql", "criticalTables": 2.0, "continuousAggregates": 3.0, "memoryNodeRows": 1200.0, "newestRowAt": "2026-12-22T00:35:58Z"},
+	}
+	if !reflect.DeepEqual(result["databases"], want) {
+		t.Errorf("the drill checked %v, want %v", result["databases"], want)
+	}
+}
+
+// The installation a server was made for can be retired, and its database
+// dropped. The others' backups are as good as before.
+func TestDBRestoreDrillNeedsNoDatabaseCalledMemql(t *testing.T) {
+	f := newDrillFixture(t)
+	f.live().Database = "acme"
+	if result := f.passes(); dig(result, "databases", 0, "name") != "acme" {
+		t.Errorf("the drill checked %v, want acme", result["databases"])
+	}
+}
+
+// One good database does not make up for another that is not, and one that will
+// not answer is not taken for somebody else's.
+func TestDBRestoreDrillFailsOnOneBadDatabaseOfSeveral(t *testing.T) {
+	for name, change := range map[string]func(*drillDatabaseFacts){
+		"whose rows cannot be read":            func(d *drillDatabaseFacts) { d.Rows = "" },
+		"without TimescaleDB":                  func(d *drillDatabaseFacts) { d.Aggregates = "" },
+		"that will not say what tables it has": func(d *drillDatabaseFacts) { d.Tables = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDrillFixture(t).shared()
+			change(f.live().Others["acme"])
+			if msg := f.fails(5); !strings.Contains(msg, "acme") {
+				t.Errorf("the message does not name the database: %s", msg)
+			}
+			if left := f.left(); len(left) != 0 {
+				t.Errorf("the drill left %v behind", left)
+			}
+		})
+	}
+	t.Run("when it will not say which it has", func(t *testing.T) {
+		f := newDrillFixture(t)
+		f.live().NoNames = true
+		if msg := f.fails(5); !strings.Contains(msg, "which databases") {
+			t.Errorf("the message does not say what could not be read: %s", msg)
+		}
+	})
+}
+
+// Given one database the drill checks that one and no other, and is strict
+// about it: it has to be there, under its whole name, with its schema.
+func TestDBRestoreDrillChecksTheDatabaseItIsGiven(t *testing.T) {
+	t.Run("and no other", func(t *testing.T) {
+		f := newDrillFixture(t).shared()
+		f.live().Rows = ""
+		result := f.passes("--database=acme")
+		if got, _ := result["databases"].([]any); len(got) != 1 || dig(got, 0, "name") != "acme" {
+			t.Errorf("the drill checked %v, want acme alone", result["databases"])
+		}
+	})
+	for given, says := range map[string]string{"nowhere": "acme, app, memql, postgres, wiki", "mem": "acme, app, memql, postgres, wiki", "wiki": "critical tables"} {
+		t.Run(given, func(t *testing.T) {
+			f := newDrillFixture(t).shared()
+			if msg := f.fails(5, "--database="+given); !strings.Contains(msg, given) || !strings.Contains(msg, says) {
+				t.Errorf("the message does not name %s and say %q: %s", given, says, msg)
+			}
+			if left := f.left(); len(left) != 0 {
+				t.Errorf("the drill left %v behind", left)
+			}
+		})
+	}
+}
+
+// The make target hands both options on, whatever is in them.
+func TestMakePassesTheRestoreDrillItsPoolAndDatabase(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not available")
+	}
+	f := newDrillFixture(t)
+	f.live().Others = map[string]*drillDatabaseFacts{"two words": {NewestRow: "2026-12-22T00:30:00Z", Tables: "2", Aggregates: "0", Rows: "34"}}
+	env, code, logs := f.runAs("make", "--no-print-directory", "-C", filepath.Join("..", ".."), "db-restore-drill",
+		"NODE_POOL=example.com/pool=spare", "DATABASE=two words")
+	if code != 0 {
+		t.Fatalf("exit %d: %v\n%s", code, env.Err(), logs)
+	}
+	if got := dig(f.copySpec(), "affinity", "nodeSelector"); !reflect.DeepEqual(got, object{"example.com/pool": "spare"}) {
+		t.Errorf("the copy runs on nodes with %v, want example.com/pool=spare", got)
+	}
+	if got, _ := f.result(env)["databases"].([]any); len(got) != 1 || dig(got, 0, "name") != "two words" {
+		t.Errorf("the drill checked %v, want the database it was given", got)
 	}
 }
 
