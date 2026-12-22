@@ -276,18 +276,32 @@ The check that means something reads the container:
 ```bash
 make db-backup-verify ACCOUNT=<storage-account>
 make db-backup-verify ACCOUNT=<storage-account> MAX_AGE_HOURS=48
+make db-backup-verify ACCOUNT=<storage-account> CLUSTER_NAME=<cluster>
 make db-backup-verify ACCOUNT=<storage-account> SERVER=<series>
 ```
 
-The store keeps one series of backups per server name. The check looks at the
-series called `memql-db`, the Cluster's name; when the archiver plugin of your
-Cluster sets `serverName`, give it that name with `SERVER`.
+The store keeps one series of backups per server name, and a database rebuilt
+under the same Cluster name writes into a new one. The check reads from the live
+Cluster which series that is, so `kubectl` has to point at it: `memql-db` in the
+namespace `memql`, unless you give `CLUSTER_NAME` or `NAMESPACE`. If that Cluster
+archives into another account or container, the check stops and names both. When
+the Cluster is gone, name the series with `SERVER`; the check then needs no
+cluster. If the store's address ends in a folder, that comes first:
+`SERVER=<folder>/<series>`.
 
 It reports base-backup and WAL-archive ages separately (they fail
-independently), and it distinguishes *"nothing has ever been written"* from
+independently), and it distinguishes *"no backup was ever completed"* from
 *"I was not allowed to look"* — Azure storage RBAC is data-plane, so
 subscription **Owner grants no read on blobs**, and a refused listing must
 never be reported as a missing backup.
+
+A base backup counts once its data is complete. An attempt that failed leaves
+only its `backup.info`, and that does not count. (Above 100 GB the data comes in
+parts, and the first part of a failed attempt does.) The backup also needs the
+WAL written while it was taken: the check fails when the archive has no WAL at
+all, and warns when the newest WAL file is older than the newest base backup. It
+opens no file, though: whether a backup can really be restored is what
+`make db-restore-drill` proves.
 
 ### Grafana dashboard
 

@@ -225,11 +225,18 @@ of discovering the restore path is broken during an incident.
 ### Before the drill: prove there is something to restore
 
 ```bash
-make db-backup-verify ACCOUNT=<storage-account> SERVER=<series>
+make db-backup-verify ACCOUNT=<storage-account>
 ```
 
-Without `SERVER` it looks at the series called `memql-db`; give it the name the
-live server archives into (above).
+It asks the live server which series it archives into, as the drill does, and
+reports how old that series' newest base backup and newest log file are. So
+`kubectl` has to point at the live server. If the server it finds archives into
+another account or container, the check stops and names both. After a recovery
+the live server has another name: give it as `CLUSTER_NAME`. When the Cluster is
+gone, take the series' name from one of the other sources above and give it as
+`SERVER=<series>`; the check then needs no cluster. If the store's address ends
+in a folder, that comes first: `SERVER=<folder>/<series>`. When there is nothing
+under the name, the check says what the container holds instead.
 
 A restore drill that fails because **no backup was ever written** looks, from
 the transcript, very like a broken restore path — and the two need completely
@@ -238,6 +245,13 @@ configuration, which is the distinction that matters: an `ObjectStore` reports
 whether it parsed, never whether a byte was written, and one live instance ran
 its whole life with a valid-looking one and an empty container (memql#4460 →
 memql#4468).
+
+A base backup counts once its data is complete. An attempt that failed leaves
+only its `backup.info`, and that does not count. (Above 100 GB the data comes in
+parts, and the first part of a failed attempt does.) The backup also needs the
+log written while it was taken: the check fails when the archive has no log at
+all, and warns when the newest log file is older than the newest base backup. It
+opens no file, though, so a check that passes does not replace the drill.
 
 It also refuses to guess. Azure storage RBAC is **data-plane**, so subscription
 Owner grants no read on blobs; a refused listing exits 3 saying so, rather than

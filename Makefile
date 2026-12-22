@@ -437,13 +437,20 @@ db-image:
 ## what MemQL uses. A rule built on it fires forever or never. See
 ## scripts/deploy/db-backup-verify.sh.
 ##
+## The container keeps one series of backups per server name. The live Cluster
+## says which one it archives into, so kubectl has to point at it.
+##
 ##   make db-backup-verify ACCOUNT=stexamplebackup
 ##   make db-backup-verify ACCOUNT=stexamplebackup MAX_AGE_HOURS=48
+##   make db-backup-verify ACCOUNT=stexamplebackup CLUSTER_NAME=memql-db-recovered   # another server
+##   make db-backup-verify ACCOUNT=stexamplebackup SERVER=memql-db-gen2   # this series, no cluster needed
 db-backup-verify:
 	@bash scripts/deploy/db-backup-verify.sh \
 		--account="$${ACCOUNT:?set ACCOUNT=<storage account holding the backup container>}" \
 		$${CONTAINER:+--container=$${CONTAINER}} \
 		$${SERVER:+--server=$${SERVER}} \
+		$${NAMESPACE:+--namespace=$${NAMESPACE}} \
+		$${CLUSTER_NAME:+--cluster=$${CLUSTER_NAME}} \
 		$${MAX_AGE_HOURS:+--max-age-hours=$${MAX_AGE_HOURS}} \
 		$${AUTH:+--auth=$${AUTH}}
 
